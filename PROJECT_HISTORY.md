@@ -192,3 +192,22 @@ stateDiagram-v2
 - **Rules Hardened**:
   - Server-side token validation: `request.auth.token.email.lower() == 'raghurl.2072@gmail.com'`.
   - Client-side code injection cannot bypass rules.
+
+---
+
+## 6. Emergency Fixes & Production Hardening (2026-11-29)
+
+### 1. Admin Products Crash Fix (`/admin`)
+- **Root Cause**: Missing `Sparkles` icon import in `ProductsModule.tsx` threw a client-side ReferenceError when `products.length === 0` (or during initial collection load).
+- **Hardening Added**:
+  - Imported `Sparkles` icon properly.
+  - Implemented `AdminErrorBoundary.tsx` wrapping all tabs (`LiveOrdersModule`, `OverviewModule`, `SectionsModule`, `ProductsModule`, `FinanceModule`, `RidersModule`, `OrderHistoryModule`, `SettingsModule`) so any rendering fault presents an isolated retry card rather than halting the entire Next.js application.
+  - Stripped out all hardcoded unplash stock placeholder URLs on product creation; if no image is uploaded, clean placeholder styling is rendered.
+  - Added safe nullish coalescing on all product fields (`images`, `mrp`, `sellingPrice`, `costPrice`, `name`, `productNumber`).
+
+### 2. Image Upload Guidelines & Dimensions Display
+- Direct image file upload interfaces in both `ProductsModule` and `SectionsModule` now display explicit recommended dimension badges:
+  - **Categories**: `512 x 512 px` (1:1 Aspect Ratio).
+  - **Products**: `800 x 800 px` (1:1 or 4:3 Aspect Ratio).
+  - **Banners**: `16:9 Aspect Ratio`.
+- Plain white background surface with readable dark text rendered for category tiles whenever an image has not yet been uploaded.

@@ -15,7 +15,8 @@ import {
   Upload,
   X,
   ExternalLink,
-  DollarSign
+  DollarSign,
+  Sparkles
 } from 'lucide-react';
 import {
   collection,
@@ -389,7 +390,7 @@ export const ProductsModule: React.FC = () => {
     setIsComboInput(false);
     setIsFrozenInput(false);
     setFeedPriorityInput(50);
-    setImageUrls(['https://images.unsplash.com/photo-1542838132-92c53300491e?w=400&auto=format&fit=crop&q=80']);
+    setImageUrls([]);
     setShowProductModal(true);
   };
 
@@ -461,7 +462,7 @@ export const ProductsModule: React.FC = () => {
           isCombo: isComboInput,
           isFrozen: isFrozenInput,
           feedPriority: Number(feedPriorityInput),
-          images: imageUrls.length > 0 ? imageUrls : ['https://images.unsplash.com/photo-1542838132-92c53300491e?w=400&auto=format&fit=crop&q=80'],
+          images: imageUrls.filter((u) => u && u.trim().length > 0),
           updatedAt: now,
         });
       } else {
@@ -487,7 +488,7 @@ export const ProductsModule: React.FC = () => {
           isCombo: isComboInput,
           isFrozen: isFrozenInput,
           feedPriority: Number(feedPriorityInput),
-          images: imageUrls.length > 0 ? imageUrls : ['https://images.unsplash.com/photo-1542838132-92c53300491e?w=400&auto=format&fit=crop&q=80'],
+          images: imageUrls.filter((u) => u && u.trim().length > 0),
           totalSold: 0,
           totalRevenue: 0,
           createdAt: now,
@@ -682,13 +683,17 @@ export const ProductsModule: React.FC = () => {
                       {/* ID & Thumbnail */}
                       <td className="py-3 px-4">
                         <div className="flex items-center gap-3">
-                          <div className="w-12 h-12 rounded-xl overflow-hidden bg-gray-100 shrink-0 border relative">
-                            {/* eslint-disable-next-line @next/next/no-img-element */}
-                            <img
-                              src={p.images?.[0] || 'https://images.unsplash.com/photo-1542838132-92c53300491e?w=400&auto=format&fit=crop&q=80'}
-                              alt={p.name}
-                              className="w-full h-full object-cover"
-                            />
+                          <div className="w-12 h-12 rounded-xl overflow-hidden bg-gray-50 shrink-0 border relative flex items-center justify-center">
+                            {p.images && p.images[0] ? (
+                              /* eslint-disable-next-line @next/next/no-img-element */
+                              <img
+                                src={p.images[0]}
+                                alt={p.name || 'Product'}
+                                className="w-full h-full object-cover"
+                              />
+                            ) : (
+                              <Package size={20} className="text-gray-300" />
+                            )}
                           </div>
                           <div>
                             <span className="font-mono text-[11px] font-black text-gray-700 bg-gray-100 px-1.5 py-0.5 rounded">
@@ -1022,15 +1027,27 @@ export const ProductsModule: React.FC = () => {
 
             {/* Direct Image Upload (No URL required) */}
             <div>
-              <label className="text-[11px] font-bold text-gray-600 uppercase">
-                Product Image (Upload from phone/PC or paste URL)
-              </label>
+              <div className="flex items-center justify-between">
+                <label className="text-[11px] font-bold text-gray-600 uppercase">
+                  Product Image
+                </label>
+                <span className="text-[10px] font-semibold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-full border border-emerald-100">
+                  Recommended: 800x800 (1:1 or 4:3)
+                </span>
+              </div>
 
               <div className="mt-2 flex items-center gap-3">
                 {imageUrls[0] && (
-                  <div className="w-14 h-14 rounded-xl overflow-hidden border shrink-0 bg-gray-50">
+                  <div className="w-14 h-14 rounded-xl overflow-hidden border shrink-0 bg-gray-50 relative group">
                     {/* eslint-disable-next-line @next/next/no-img-element */}
                     <img src={imageUrls[0]} alt="preview" className="w-full h-full object-cover" />
+                    <button
+                      type="button"
+                      onClick={() => setImageUrls([])}
+                      className="absolute top-0.5 right-0.5 w-4 h-4 bg-red-600 text-white rounded-full flex items-center justify-center text-[10px] opacity-80 hover:opacity-100"
+                    >
+                      ✕
+                    </button>
                   </div>
                 )}
                 <label className="flex-1 cursor-pointer flex items-center justify-center gap-2 p-3 border-2 border-dashed border-gray-200 hover:border-emerald-400 rounded-xl bg-gray-50 hover:bg-emerald-50/30 transition text-xs font-bold text-gray-600">
@@ -1048,9 +1065,9 @@ export const ProductsModule: React.FC = () => {
 
               <input
                 type="text"
-                placeholder="Or paste external image URL"
+                placeholder="Or paste direct image URL (Optional)"
                 value={imageUrls[0] || ''}
-                onChange={(e) => setImageUrls([e.target.value])}
+                onChange={(e) => setImageUrls(e.target.value ? [e.target.value] : [])}
                 className="w-full mt-2 p-2 bg-gray-50 border border-gray-200 rounded-xl text-[11px]"
               />
             </div>

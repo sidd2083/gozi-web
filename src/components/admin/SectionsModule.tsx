@@ -600,12 +600,24 @@ export const SectionsModule: React.FC<SectionsModuleProps> = () => {
 
             {/* Direct Image Upload (No URL required) */}
             <div>
-              <label className="text-[11px] font-bold text-gray-600 uppercase">Category Image (Upload or URL)</label>
+              <div className="flex items-center justify-between">
+                <label className="text-[11px] font-bold text-gray-600 uppercase">Category Image</label>
+                <span className="text-[10px] font-semibold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-full border border-emerald-100">
+                  Recommended: 512x512 (1:1)
+                </span>
+              </div>
               <div className="mt-1 flex items-center gap-3">
                 {categoryImageUrl && (
-                  <div className="w-14 h-14 rounded-xl overflow-hidden border shrink-0 bg-gray-50">
+                  <div className="w-14 h-14 rounded-xl overflow-hidden border shrink-0 bg-gray-50 relative group">
                     {/* eslint-disable-next-line @next/next/no-img-element */}
                     <img src={categoryImageUrl} alt="preview" className="w-full h-full object-cover" />
+                    <button
+                      type="button"
+                      onClick={() => setCategoryImageUrl('')}
+                      className="absolute top-0.5 right-0.5 w-4 h-4 bg-red-600 text-white rounded-full flex items-center justify-center text-[10px] opacity-80 hover:opacity-100"
+                    >
+                      ✕
+                    </button>
                   </div>
                 )}
                 <label className="flex-1 cursor-pointer flex items-center justify-center gap-2 p-3 border-2 border-dashed border-gray-200 hover:border-emerald-400 rounded-xl bg-gray-50 hover:bg-emerald-50/30 transition text-xs font-bold text-gray-600">
@@ -623,7 +635,7 @@ export const SectionsModule: React.FC<SectionsModuleProps> = () => {
 
               <input
                 type="text"
-                placeholder="Or paste external image URL"
+                placeholder="Or paste external image URL (Optional)"
                 value={categoryImageUrl}
                 onChange={(e) => setCategoryImageUrl(e.target.value)}
                 className="w-full mt-2 p-2 bg-gray-50 border border-gray-200 rounded-xl text-[11px] focus:ring-2 focus:ring-emerald-500 focus:outline-none"

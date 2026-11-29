@@ -21,6 +21,7 @@ import {
 } from 'lucide-react';
 import { AdminAuthProvider, useAdminAuth } from '@/lib/AdminAuthContext';
 import { AdminLogin } from '@/components/admin/AdminLogin';
+import { AdminErrorBoundary } from '@/components/admin/AdminErrorBoundary';
 import { OverviewModule } from '@/components/admin/OverviewModule';
 import { LiveOrdersModule } from '@/components/admin/LiveOrdersModule';
 import { SectionsModule } from '@/components/admin/SectionsModule';
@@ -251,42 +252,68 @@ const AdminDashboard: React.FC = () => {
           </button>
         </header>
 
-        {/* Dynamic Page Component */}
+        {/* Dynamic Page Component with Error Boundaries */}
         <div className="flex-1 p-4 sm:p-6 lg:p-8 max-w-7xl w-full mx-auto">
           {activeTab === 'orders' && (
-            <LiveOrdersModule
-              riders={riders}
-              onActiveCountChange={setActiveOrdersCount}
-            />
+            <AdminErrorBoundary moduleName="Live Orders">
+              <LiveOrdersModule
+                riders={riders}
+                onActiveCountChange={setActiveOrdersCount}
+              />
+            </AdminErrorBoundary>
           )}
 
           {activeTab === 'overview' && (
-            <OverviewModule
-              activeOrdersCount={activeOrdersCount}
-              onlineRidersCount={onlineRidersCount}
-              onNavigateTab={(tab) => {
-                if (tab === 'orders') setActiveTab('orders');
-                else if (tab === 'products') setActiveTab('products');
-                else if (tab === 'riders') setActiveTab('riders');
-                else if (tab === 'sections') setActiveTab('sections');
-                else if (tab === 'finance') setActiveTab('finance');
-              }}
-            />
+            <AdminErrorBoundary moduleName="Executive Dashboard">
+              <OverviewModule
+                activeOrdersCount={activeOrdersCount}
+                onlineRidersCount={onlineRidersCount}
+                onNavigateTab={(tab) => {
+                  if (tab === 'orders') setActiveTab('orders');
+                  else if (tab === 'products') setActiveTab('products');
+                  else if (tab === 'riders') setActiveTab('riders');
+                  else if (tab === 'sections') setActiveTab('sections');
+                  else if (tab === 'finance') setActiveTab('finance');
+                }}
+              />
+            </AdminErrorBoundary>
           )}
 
-          {activeTab === 'sections' && <SectionsModule />}
+          {activeTab === 'sections' && (
+            <AdminErrorBoundary moduleName="Sections & Categories">
+              <SectionsModule />
+            </AdminErrorBoundary>
+          )}
 
-          {activeTab === 'products' && <ProductsModule />}
+          {activeTab === 'products' && (
+            <AdminErrorBoundary moduleName="Products & Stock">
+              <ProductsModule />
+            </AdminErrorBoundary>
+          )}
 
-          {activeTab === 'finance' && <FinanceModule />}
+          {activeTab === 'finance' && (
+            <AdminErrorBoundary moduleName="Finance & Profit">
+              <FinanceModule />
+            </AdminErrorBoundary>
+          )}
 
           {activeTab === 'riders' && (
-            <RidersModule onOnlineCountChange={setOnlineRidersCount} />
+            <AdminErrorBoundary moduleName="Riders & Ledger">
+              <RidersModule onOnlineCountChange={setOnlineRidersCount} />
+            </AdminErrorBoundary>
           )}
 
-          {activeTab === 'history' && <OrderHistoryModule />}
+          {activeTab === 'history' && (
+            <AdminErrorBoundary moduleName="Order History">
+              <OrderHistoryModule />
+            </AdminErrorBoundary>
+          )}
 
-          {activeTab === 'settings' && <SettingsModule />}
+          {activeTab === 'settings' && (
+            <AdminErrorBoundary moduleName="Store Settings">
+              <SettingsModule />
+            </AdminErrorBoundary>
+          )}
         </div>
       </main>
     </div>

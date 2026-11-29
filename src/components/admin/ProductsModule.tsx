@@ -54,6 +54,7 @@ export const ProductsModule: React.FC = () => {
   const [descInput, setDescInput] = useState('');
   const [sectionIdInput, setSectionIdInput] = useState('');
   const [categoryIdInput, setCategoryIdInput] = useState('');
+  const [subCategoryInput, setSubCategoryInput] = useState('');
   const [unitInput, setUnitInput] = useState('');
   const [mrpInput, setMrpInput] = useState<number>(0);
   const [sellingPriceInput, setSellingPriceInput] = useState<number>(0);
@@ -381,6 +382,7 @@ export const ProductsModule: React.FC = () => {
     setSectionIdInput(firstSec);
     const availableCats = categories.filter((c) => c.sectionId === firstSec);
     setCategoryIdInput(availableCats[0]?.id || '');
+    setSubCategoryInput('');
     setUnitInput('1 Pack');
     setMrpInput(100);
     setSellingPriceInput(90);
@@ -401,6 +403,7 @@ export const ProductsModule: React.FC = () => {
     setDescInput(p.description || '');
     setSectionIdInput(p.sectionId || sections[0]?.id || '');
     setCategoryIdInput(p.categoryId || '');
+    setSubCategoryInput(p.subCategory || '');
     setUnitInput(p.unit || '1 Pack');
     setMrpInput(p.mrp || 0);
     setSellingPriceInput(p.sellingPrice || 0);
@@ -451,6 +454,8 @@ export const ProductsModule: React.FC = () => {
           sectionName: parentSec?.name || '',
           categoryId: categoryIdInput,
           categoryName: parentCat?.name || '',
+          subCategory: subCategoryInput.trim(),
+          isHidden: false,
           unit: unitInput.trim(),
           mrp: Number(mrpInput),
           sellingPrice: Number(sellingPriceInput),
@@ -477,6 +482,8 @@ export const ProductsModule: React.FC = () => {
           sectionName: parentSec?.name || '',
           categoryId: categoryIdInput,
           categoryName: parentCat?.name || '',
+          subCategory: subCategoryInput.trim(),
+          isHidden: false,
           unit: unitInput.trim(),
           mrp: Number(mrpInput),
           sellingPrice: Number(sellingPriceInput),
@@ -974,6 +981,36 @@ export const ProductsModule: React.FC = () => {
                       </option>
                     ))}
                 </select>
+              </div>
+            </div>
+
+            {/* Sub-Category (e.g. Daal, Moong ko Dal, Basmati Rice) */}
+            <div>
+              <div className="flex items-center justify-between">
+                <label className="text-[11px] font-bold text-gray-600 uppercase">Sub-Category (Optional)</label>
+                <span className="text-[10px] text-gray-400">e.g. Daal, Moong ko Dal, Basmati Rice</span>
+              </div>
+              <div className="flex gap-2 mt-1">
+                <input
+                  type="text"
+                  placeholder="Type or pick sub-category..."
+                  value={subCategoryInput}
+                  onChange={(e) => setSubCategoryInput(e.target.value)}
+                  className="flex-1 p-2.5 bg-gray-50 border border-gray-200 rounded-xl text-xs font-semibold focus:ring-2 focus:ring-emerald-500 focus:outline-none"
+                />
+                {categories.find((c) => c.id === categoryIdInput)?.subCategories && (categories.find((c) => c.id === categoryIdInput)?.subCategories?.length || 0) > 0 && (
+                  <select
+                    onChange={(e) => {
+                      if (e.target.value) setSubCategoryInput(e.target.value);
+                    }}
+                    className="p-2.5 bg-gray-50 border border-gray-200 rounded-xl text-xs font-semibold"
+                  >
+                    <option value="">Quick Pick</option>
+                    {categories.find((c) => c.id === categoryIdInput)?.subCategories?.map((sc) => (
+                      <option key={sc} value={sc}>{sc}</option>
+                    ))}
+                  </select>
+                )}
               </div>
             </div>
 

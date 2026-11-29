@@ -95,6 +95,7 @@ export interface Category {
   sectionId: string; // Parent Section ID
   sectionName?: string; // Cached Section Name
   imageUrl: string;
+  subCategories?: string[]; // e.g. ["Daal", "Moong ko Dal", "Basmati Rice"]
   displayOrder: number;
   isActive: boolean;
   createdAt?: string;
@@ -110,6 +111,7 @@ export interface Product {
   sectionName?: string;
   categoryId: string; // Parent Category
   categoryName?: string;
+  subCategory?: string; // Sub-category e.g. "Moong ko Dal"
   unit: string; // e.g. "500g", "1L", "1 Pack", "Combo Set"
   mrp: number; // MRP in Rs.
   sellingPrice: number; // Selling Price in Rs.

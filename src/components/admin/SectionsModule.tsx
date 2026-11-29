@@ -69,6 +69,7 @@ export const SectionsModule: React.FC<SectionsModuleProps> = () => {
   const [categoryNameInput, setCategoryNameInput] = useState('');
   const [categorySectionId, setCategorySectionId] = useState('');
   const [categoryImageUrl, setCategoryImageUrl] = useState('');
+  const [categorySubCatsInput, setCategorySubCatsInput] = useState('');
   const [uploadingImage, setUploadingImage] = useState(false);
   const [uploadingCatId, setUploadingCatId] = useState<string | null>(null);
 
@@ -211,6 +212,10 @@ export const SectionsModule: React.FC<SectionsModuleProps> = () => {
 
     const parentSec = sections.find((s) => s.id === categorySectionId);
     const slug = categoryNameInput.toLowerCase().trim().replace(/[^a-z0-9]+/g, '-');
+    const subCats = categorySubCatsInput
+      .split(',')
+      .map((s) => s.trim())
+      .filter((s) => s.length > 0);
 
     if (editingCategory) {
       await updateDoc(doc(db, 'categories', editingCategory.id), {
@@ -219,6 +224,7 @@ export const SectionsModule: React.FC<SectionsModuleProps> = () => {
         sectionId: categorySectionId,
         sectionName: parentSec?.name || '',
         imageUrl: categoryImageUrl.trim(),
+        subCategories: subCats,
         updatedAt: new Date().toISOString(),
       });
     } else {
@@ -230,6 +236,7 @@ export const SectionsModule: React.FC<SectionsModuleProps> = () => {
         sectionId: categorySectionId,
         sectionName: parentSec?.name || '',
         imageUrl: categoryImageUrl.trim(),
+        subCategories: subCats,
         displayOrder: categories.filter((c) => c.sectionId === categorySectionId).length + 1,
         isActive: true,
         createdAt: new Date().toISOString(),
@@ -307,6 +314,7 @@ export const SectionsModule: React.FC<SectionsModuleProps> = () => {
               setCategoryNameInput('');
               setCategorySectionId(sections[0]?.id || '');
               setCategoryImageUrl('');
+              setCategorySubCatsInput('');
               setShowCategoryModal(true);
             }}
             className="flex items-center gap-1.5 px-4 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold rounded-xl transition shadow-sm"
@@ -521,6 +529,7 @@ export const SectionsModule: React.FC<SectionsModuleProps> = () => {
                                   setCategoryNameInput(cat.name);
                                   setCategorySectionId(cat.sectionId);
                                   setCategoryImageUrl(cat.imageUrl || '');
+                                  setCategorySubCatsInput(cat.subCategories ? cat.subCategories.join(', ') : '');
                                   setShowCategoryModal(true);
                                 }}
                                 className="p-1.5 rounded-lg text-gray-400 hover:text-gray-900 hover:bg-gray-100 transition"
@@ -737,6 +746,7 @@ export const SectionsModule: React.FC<SectionsModuleProps> = () => {
                         setCategoryNameInput(cat.name);
                         setCategorySectionId(cat.sectionId);
                         setCategoryImageUrl(cat.imageUrl || '');
+                        setCategorySubCatsInput(cat.subCategories ? cat.subCategories.join(', ') : '');
                         setShowCategoryModal(true);
                       }}
                       className="text-emerald-700 hover:text-emerald-900 text-[11px] font-bold"
@@ -867,6 +877,21 @@ export const SectionsModule: React.FC<SectionsModuleProps> = () => {
                   </option>
                 ))}
               </select>
+            </div>
+
+            {/* Sub-Categories */}
+            <div>
+              <div className="flex items-center justify-between">
+                <label className="text-[11px] font-bold text-gray-600 uppercase">Sub-Categories (Optional)</label>
+                <span className="text-[10px] text-gray-400">Comma-separated</span>
+              </div>
+              <input
+                type="text"
+                placeholder="e.g. Daal, Moong ko Dal, Basmati Rice, Chana Dal..."
+                value={categorySubCatsInput}
+                onChange={(e) => setCategorySubCatsInput(e.target.value)}
+                className="w-full mt-1 p-3 bg-gray-50 border border-gray-200 rounded-xl text-xs font-semibold focus:ring-2 focus:ring-emerald-500 focus:outline-none"
+              />
             </div>
 
             {/* Direct Image Upload */}

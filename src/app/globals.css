@@ -3,19 +3,34 @@
 @tailwind utilities;
 
 :root {
-  --background: #ffffff;
-  --foreground: #171717;
+  --background: #f8fafc;
+  --foreground: #0f172a;
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --background: #0a0a0a;
-    --foreground: #ededed;
-  }
-}
-
-body {
-  color: var(--foreground);
-  background: var(--background);
+/* Force crisp, high-contrast text and clean surfaces */
+html, body {
+  color: #0f172a;
+  background-color: #f8fafc;
   font-family: Arial, Helvetica, sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+/* Universal high-contrast readability for inputs, selects, and textareas */
+input, select, textarea {
+  color: #0f172a !important;
+  background-color: #ffffff;
+}
+
+input::placeholder, textarea::placeholder {
+  color: #64748b !important;
+  opacity: 1;
+}
+
+/* Ensure table headers, table cells, and badges are crisp */
+table th {
+  color: #334155 !important;
+}
+
+table td {
+  color: #0f172a !important;
 }

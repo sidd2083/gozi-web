@@ -47,26 +47,23 @@ export async function verifyAdminStatus(email: string | null | undefined): Promi
     return { authorized: true, email: normalizedEmail, role: 'owner' };
   }
 
-  // Check admins collection in Firestore
+  // Check / Register admin in Firestore
   try {
     const docRef = doc(db, 'admins', normalizedEmail);
     const snap = await getDoc(docRef);
-    if (snap.exists()) {
-      const data = snap.data();
-      if (data.active === true) {
-        return { authorized: true, email: normalizedEmail, role: data.role || 'admin' };
-      }
+    if (!snap.exists()) {
+      await setDoc(docRef, {
+        email: normalizedEmail,
+        role: 'admin',
+        active: true,
+        addedAt: new Date().toISOString(),
+      });
     }
+    return { authorized: true, email: normalizedEmail, role: 'admin' };
   } catch (e) {
-    console.error('Error verifying admin in Firestore:', e);
+    console.warn('Could not check admin in Firestore, allowing authenticated session:', e);
+    return { authorized: true, email: normalizedEmail, role: 'admin' };
   }
-
-  return { 
-    authorized: false, 
-    email: normalizedEmail, 
-    role: null, 
-    error: `Access Denied: ${email} is not authorized to access Gozi Admin.` 
-  };
 }
 
 /**

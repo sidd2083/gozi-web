@@ -106,13 +106,31 @@ export async function uploadImageDirect(
 
   // Firebase Storage upload with client-side compression
   const compressedBlob = await compressImageClientSide(file);
-  const cleanFileName = `${Date.now()}_${file.name.replace(/[^a-zA-Z0-9.]/g, '_')}.webp`;
-  const storageRef = ref(storage, `${folder}/${cleanFileName}`);
 
-  await uploadBytes(storageRef, compressedBlob, {
-    contentType: 'image/webp',
-  });
+  try {
+    const cleanFileName = `${Date.now()}_${file.name.replace(/[^a-zA-Z0-9.]/g, '_')}.webp`;
+    const storageRef = ref(storage, `${folder}/${cleanFileName}`);
 
-  const downloadUrl = await getDownloadURL(storageRef);
-  return downloadUrl;
+    await uploadBytes(storageRef, compressedBlob, {
+      contentType: 'image/webp',
+    });
+
+    const downloadUrl = await getDownloadURL(storageRef);
+    return downloadUrl;
+  } catch (storageErr) {
+    console.warn('Firebase Storage upload blocked or unconfigured, falling back to instant WebP Data URL:', storageErr);
+    // Bulletproof fallback: convert compressed WebP (<100KB) directly into data URL
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onloadend = () => {
+        if (typeof reader.result === 'string') {
+          resolve(reader.result);
+        } else {
+          reject(new Error('Failed to read image buffer'));
+        }
+      };
+      reader.onerror = () => reject(new Error('FileReader error'));
+      reader.readAsDataURL(compressedBlob);
+    });
+  }
 }

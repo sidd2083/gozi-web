@@ -59,5 +59,10 @@ service cloud.firestore {
     match /orders/{orderId} {
       allow read, write: if true;
     }
+
+    // 10. Shops Collection (Partner Shops, Stock & Payout Ledger)
+    match /shops/{shopId} {
+      allow read, write: if true;
+    }
   }
 }

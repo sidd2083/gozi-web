@@ -33,7 +33,13 @@ import {
   runTransaction
 } from 'firebase/firestore';
 import { db } from '@/lib/firebase';
-import { Order, OrderStatus, Rider, DailyAnalytics, GlobalAnalytics } from '@/types';
+import { Order, OrderStatus, Rider } from '@/types';
+import { useGlobalLoading } from '@/lib/loadingBar';
+import {
+  assignRiderTx,
+  markOrderDeliveredTx,
+  cancelOrderTx,
+} from '@/services/orderTransactionService';
 import {
   playFiveSecondBuzzAlert,
   unlockAudio,
@@ -55,6 +61,12 @@ const STATUS_CONFIG: Record<
     color: 'text-amber-700',
     bg: 'bg-amber-50',
     border: 'border-amber-300',
+  },
+  queued_for_rider: {
+    label: 'Queued for Rider',
+    color: 'text-orange-700',
+    bg: 'bg-orange-50',
+    border: 'border-orange-300',
   },
   ready_to_deliver: {
     label: 'Ready to Deliver',
@@ -103,6 +115,7 @@ export const LiveOrdersModule: React.FC<LiveOrdersModuleProps> = ({
   riders,
   onActiveCountChange,
 }) => {
+  const { withLoading } = useGlobalLoading();
   // Tabs: all, pending, ready_to_deliver, handover, delivered (today)
   const [activeTab, setActiveTab] = useState<
     'all' | 'pending' | 'ready_to_deliver' | 'handover' | 'delivered'
@@ -125,7 +138,16 @@ export const LiveOrdersModule: React.FC<LiveOrdersModuleProps> = ({
   useEffect(() => {
     const q = query(
       collection(db, 'orders'),
-      where('status', 'in', ['pending', 'ready_to_deliver', 'handover', 'on_the_way', 'reached'])
+      where('status', 'in', [
+        'pending',
+        'queued_for_rider',
+        'placed',
+        'packing',
+        'ready_to_deliver',
+        'handover',
+        'on_the_way',
+        'reached',
+      ])
     );
 
     const unsubscribe = onSnapshot(
@@ -154,13 +176,16 @@ export const LiveOrdersModule: React.FC<LiveOrdersModuleProps> = ({
           playFiveSecondBuzzAlert();
         }
 
-        // Sort: pending first, then ready, then handover, then by createdAt desc
+        // Sort: queued/pending first, then ready, then handover, then by createdAt desc
         const priority: Record<string, number> = {
-          pending: 1,
-          ready_to_deliver: 2,
-          handover: 3,
-          on_the_way: 4,
-          reached: 5,
+          queued_for_rider: 1,
+          pending: 2,
+          placed: 2,
+          packing: 3,
+          ready_to_deliver: 3,
+          handover: 4,
+          on_the_way: 5,
+          reached: 6,
         };
         liveOrders.sort((a, b) => {
           const pA = priority[a.status] || 99;
@@ -242,37 +267,16 @@ export const LiveOrdersModule: React.FC<LiveOrdersModuleProps> = ({
     }
   };
 
-  // Step 3: Assign Rider & Handover (ready_to_deliver -> handover)
+  // Step 3: Assign Rider & Handover (atomic transaction)
   const handleAssignRiderAndHandover = async (orderId: string, rider: Rider) => {
     try {
       setIsProcessing(true);
-      const now = new Date().toISOString();
-      await updateDoc(doc(db, 'orders', orderId), {
-        status: 'handover',
-        riderId: rider.id,
-        riderName: rider.name,
-        riderPhone: rider.phone,
-        riderDetails: {
-          id: rider.riderNumber || rider.id,
-          name: rider.name,
-          phone: rider.phone,
-          vehicleNumber: rider.vehicleNumber,
-        },
-        handoverAt: now,
-        updatedAt: now,
-      });
-
-      // Mark rider busy
-      await updateDoc(doc(db, 'riders', rider.id), {
-        status: 'busy',
-        currentOrderId: orderId,
-        updatedAt: now,
-      });
-
+      await withLoading(() => assignRiderTx(orderId, rider.id, 'handover'));
       setAssigningRiderOrder(null);
-      setIsProcessing(false);
-    } catch (err) {
+    } catch (err: any) {
       console.error('Failed to assign rider:', err);
+      alert(err?.message || 'Failed to assign rider');
+    } finally {
       setIsProcessing(false);
     }
   };
@@ -292,211 +296,33 @@ export const LiveOrdersModule: React.FC<LiveOrdersModuleProps> = ({
     }
   };
 
-  // Step 5: Mark Order Delivered
+  // Step 5: Mark Order Delivered (atomic transaction: shop stats + rider free + queued auto-dispatch)
   const handleMarkDelivered = async (order: Order) => {
     try {
       setIsProcessing(true);
-      const todayStr = todayKey();
-      const now = new Date().toISOString();
-
-      await runTransaction(db, async (transaction) => {
-        const orderRef = doc(db, 'orders', order.id);
-        const dailyAnalyticsRef = doc(db, 'analytics', `daily_${todayStr}`);
-        const globalAnalyticsRef = doc(db, 'analytics', 'global');
-
-        // Read daily analytics
-        const dailySnap = await transaction.get(dailyAnalyticsRef);
-        const globalSnap = await transaction.get(globalAnalyticsRef);
-
-        // Calculate order financials
-        const grandTotal = order.bill?.grandTotal || 0;
-        const deliveryFee = order.bill?.deliveryFee || 0;
-
-        let totalPieces = 0;
-        let totalCost = 0;
-        const itemsBreakdown: Record<string, any> = {};
-
-        if (order.items && order.items.length > 0) {
-          order.items.forEach((item) => {
-            const qty = item.qty || 1;
-            const price = item.price || 0;
-            const cost = item.costPrice || price * 0.8; // Fallback 20% margin if cost not set
-            const itemRevenue = price * qty;
-            const itemProfit = (price - cost) * qty;
-
-            totalPieces += qty;
-            totalCost += cost * qty;
-
-            itemsBreakdown[item.productId || item.name] = {
-              productId: item.productId || 'UNKNOWN',
-              name: item.name,
-              categoryName: item.categoryName || 'General',
-              qty,
-              revenue: itemRevenue,
-              profit: itemProfit,
-            };
-          });
-        }
-
-        const orderProfit = grandTotal - totalCost;
-
-        // 1. Update Order
-        transaction.update(orderRef, {
-          status: 'delivered',
-          deliveredAt: now,
-          deliveredDate: todayStr,
-          updatedAt: now,
-        });
-
-        // 2. Update Daily Analytics
-        let currentDaily = {
-          date: todayStr,
-          totalOrders: 1,
-          deliveredOrders: 0,
-          cancelledOrders: 0,
-          totalRevenue: 0,
-          totalDeliveryFees: 0,
-          totalProfit: 0,
-          totalPiecesSold: 0,
-          productsSold: {} as Record<string, any>,
-        };
-
-        if (dailySnap.exists()) {
-          const dData = dailySnap.data();
-          currentDaily = {
-            ...currentDaily,
-            ...dData,
-            productsSold: dData.productsSold || {},
-          };
-        }
-
-        // Merge product counts
-        const mergedProducts = { ...currentDaily.productsSold };
-        Object.keys(itemsBreakdown).forEach((pId) => {
-          const item = itemsBreakdown[pId];
-          if (mergedProducts[pId]) {
-            mergedProducts[pId].qty += item.qty;
-            mergedProducts[pId].revenue += item.revenue;
-            mergedProducts[pId].profit += item.profit;
-          } else {
-            mergedProducts[pId] = item;
-          }
-        });
-
-        transaction.set(
-          dailyAnalyticsRef,
-          {
-            date: todayStr,
-            deliveredOrders: (currentDaily.deliveredOrders || 0) + 1,
-            totalRevenue: (currentDaily.totalRevenue || 0) + grandTotal,
-            totalDeliveryFees: (currentDaily.totalDeliveryFees || 0) + deliveryFee,
-            totalProfit: (currentDaily.totalProfit || 0) + orderProfit,
-            totalPiecesSold: (currentDaily.totalPiecesSold || 0) + totalPieces,
-            productsSold: mergedProducts,
-            updatedAt: now,
-          },
-          { merge: true }
-        );
-
-        // 3. Update Global Analytics
-        let currentGlobal = {
-          allTimeOrders: 1,
-          allTimeDelivered: 0,
-          allTimeRevenue: 0,
-          allTimeProfit: 0,
-          allTimePiecesSold: 0,
-        };
-        if (globalSnap.exists()) {
-          currentGlobal = { ...currentGlobal, ...globalSnap.data() };
-        }
-
-        transaction.set(
-          globalAnalyticsRef,
-          {
-            allTimeDelivered: (currentGlobal.allTimeDelivered || 0) + 1,
-            allTimeRevenue: (currentGlobal.allTimeRevenue || 0) + grandTotal,
-            allTimeProfit: (currentGlobal.allTimeProfit || 0) + orderProfit,
-            allTimePiecesSold: (currentGlobal.allTimePiecesSold || 0) + totalPieces,
-            lastUpdated: now,
-          },
-          { merge: true }
-        );
-
-        // 4. Update Rider deliveries & commission if assigned
-        if (order.riderId) {
-          const riderRef = doc(db, 'riders', order.riderId);
-          transaction.update(riderRef, {
-            status: 'online',
-            currentOrderId: null,
-            todayDeliveries: increment(1),
-            totalDeliveries: increment(1),
-            todayEarnings: increment(35), // Default per-delivery commission
-            unpaidBalance: increment(35),
-            totalEarnings: increment(35),
-            updatedAt: now,
-          });
-        }
-      });
-
+      await withLoading(() => markOrderDeliveredTx(order.id));
       setSelectedOrder(null);
-      setIsProcessing(false);
-    } catch (err) {
+    } catch (err: any) {
       console.error('Failed to mark delivered:', err);
+      alert(err?.message || 'Failed to mark order delivered');
+    } finally {
       setIsProcessing(false);
     }
   };
 
-  // Cancel Order
+  // Cancel Order (atomic transaction: restore stock + free rider + shop cancelledOrders)
   const handleCancelOrder = async () => {
     if (!cancelModalOrder || !cancelReasonText.trim()) return;
     try {
       setIsProcessing(true);
-      const now = new Date().toISOString();
-      const todayStr = todayKey();
-
-      await updateDoc(doc(db, 'orders', cancelModalOrder.id), {
-        status: 'cancelled',
-        cancelReason: cancelReasonText.trim(),
-        updatedAt: now,
-      });
-
-      // Free rider if one was assigned
-      if (cancelModalOrder.riderId) {
-        await updateDoc(doc(db, 'riders', cancelModalOrder.riderId), {
-          status: 'online',
-          currentOrderId: null,
-          updatedAt: now,
-        });
-      }
-
-      // Record in daily analytics
-      const dailyRef = doc(db, 'analytics', `daily_${todayStr}`);
-      const dailySnap = await getDoc(dailyRef);
-      if (dailySnap.exists()) {
-        await updateDoc(dailyRef, {
-          cancelledOrders: increment(1),
-          updatedAt: now,
-        });
-      } else {
-        await setDoc(dailyRef, {
-          date: todayStr,
-          totalOrders: 1,
-          deliveredOrders: 0,
-          cancelledOrders: 1,
-          totalRevenue: 0,
-          totalDeliveryFees: 0,
-          totalProfit: 0,
-          totalPiecesSold: 0,
-          updatedAt: now,
-        });
-      }
-
+      await withLoading(() => cancelOrderTx(cancelModalOrder.id, cancelReasonText.trim()));
       setCancelModalOrder(null);
       setCancelReasonText('');
       setSelectedOrder(null);
-      setIsProcessing(false);
-    } catch (err) {
+    } catch (err: any) {
       console.error('Failed to cancel order:', err);
+      alert(err?.message || 'Failed to cancel order');
+    } finally {
       setIsProcessing(false);
     }
   };
@@ -712,6 +538,21 @@ export const LiveOrdersModule: React.FC<LiveOrdersModuleProps> = ({
                     )}
                   </div>
                 </div>
+
+                {/* Pickup Stops (Single or Multi-Shop Routing) */}
+                {order.pickupStops && order.pickupStops.length > 0 && (
+                  <div className="bg-emerald-50/70 border border-emerald-200/80 rounded-2xl p-2.5 text-[11px] space-y-1">
+                    <p className="font-bold text-emerald-900">
+                      Pickup Route ({order.pickupStops.length}{' '}
+                      {order.pickupStops.length === 1 ? 'Shop' : 'Stops'})
+                    </p>
+                    {order.pickupStops.map((stop) => (
+                      <p key={stop.shopId} className="text-emerald-800 truncate">
+                        {stop.stopOrder}. {stop.shopName} ({stop.items.length} items)
+                      </p>
+                    ))}
+                  </div>
+                )}
 
                 {/* Assigned Rider Banner (if any) */}
                 {order.riderName && (

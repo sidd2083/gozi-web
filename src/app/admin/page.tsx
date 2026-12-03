@@ -28,8 +28,10 @@ import { SectionsModule } from '@/components/admin/SectionsModule';
 import { ProductsModule } from '@/components/admin/ProductsModule';
 import { FinanceModule } from '@/components/admin/FinanceModule';
 import { RidersModule } from '@/components/admin/RidersModule';
+import { ShopsModule } from '@/components/admin/ShopsModule';
 import { OrderHistoryModule } from '@/components/admin/OrderHistoryModule';
 import { SettingsModule } from '@/components/admin/SettingsModule';
+import { LoadingBarProvider, useGlobalLoading } from '@/lib/loadingBar';
 import { setAudioMuted, isAudioMuted, unlockAudio } from '@/lib/soundAlert';
 import { Rider } from '@/types';
 import { collection, onSnapshot, doc } from 'firebase/firestore';
@@ -39,6 +41,7 @@ import { seedDefaultGoziCatalog } from '@/services/catalogSeeder';
 type TabId =
   | 'orders'
   | 'overview'
+  | 'shops'
   | 'sections'
   | 'products'
   | 'finance'
@@ -55,8 +58,9 @@ interface TabItem {
 const TABS: TabItem[] = [
   { id: 'orders', label: 'Live Orders', icon: <ShoppingBag size={18} /> },
   { id: 'overview', label: 'Executive Dashboard', icon: <LayoutDashboard size={18} /> },
+  { id: 'shops', label: 'Partner Shops', icon: <Store size={18} /> },
   { id: 'sections', label: 'Sections & Categories', icon: <Layers size={18} /> },
-  { id: 'products', label: 'Products & Stock', icon: <Package size={18} /> },
+  { id: 'products', label: 'Master Products', icon: <Package size={18} /> },
   { id: 'finance', label: 'Finance & Profit', icon: <DollarSign size={18} /> },
   { id: 'riders', label: 'Riders & Ledger', icon: <Bike size={18} /> },
   { id: 'history', label: 'Order History', icon: <Clock size={18} /> },
@@ -65,6 +69,7 @@ const TABS: TabItem[] = [
 
 const AdminDashboard: React.FC = () => {
   const { adminStatus, logout } = useAdminAuth();
+  const { startLoading, stopLoading } = useGlobalLoading();
   const [activeTab, setActiveTab] = useState<TabId>('orders');
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [muted, setMuted] = useState(false);
@@ -112,8 +117,13 @@ const AdminDashboard: React.FC = () => {
   };
 
   const handleTabChange = (tabId: TabId) => {
-    setActiveTab(tabId);
-    setSidebarOpen(false);
+    startLoading();
+    try {
+      setActiveTab(tabId);
+      setSidebarOpen(false);
+    } finally {
+      setTimeout(() => stopLoading(), 180);
+    }
   };
 
   return (
@@ -279,6 +289,12 @@ const AdminDashboard: React.FC = () => {
             </AdminErrorBoundary>
           )}
 
+          {activeTab === 'shops' && (
+            <AdminErrorBoundary moduleName="Partner Shops">
+              <ShopsModule />
+            </AdminErrorBoundary>
+          )}
+
           {activeTab === 'sections' && (
             <AdminErrorBoundary moduleName="Sections & Categories">
               <SectionsModule />
@@ -350,8 +366,10 @@ const AdminPageInner: React.FC = () => {
 
 export default function AdminPage() {
   return (
-    <AdminAuthProvider>
-      <AdminPageInner />
-    </AdminAuthProvider>
+    <LoadingBarProvider>
+      <AdminAuthProvider>
+        <AdminPageInner />
+      </AdminAuthProvider>
+    </LoadingBarProvider>
   );
 }

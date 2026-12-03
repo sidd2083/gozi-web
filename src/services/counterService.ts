@@ -92,3 +92,34 @@ export async function getNextRiderNumber(): Promise<string> {
   const padded = nextNumber.toString().padStart(2, '0');
   return `RIDER-${padded}`;
 }
+
+/**
+ * Atomically generates the next sequential Shop ID: "SHOP-01", "SHOP-02", etc.
+ */
+export async function getNextShopNumber(): Promise<string> {
+  const counterRef = doc(db, 'settings', 'counters');
+
+  const nextNumber = await runTransaction(db, async (transaction) => {
+    const counterSnap = await transaction.get(counterRef);
+
+    let current = 0;
+    if (counterSnap.exists()) {
+      current = counterSnap.data().lastShopNumber || 0;
+    }
+
+    const next = current + 1;
+    transaction.set(
+      counterRef,
+      {
+        lastShopNumber: next,
+        updatedAt: new Date().toISOString(),
+      },
+      { merge: true }
+    );
+
+    return next;
+  });
+
+  const padded = nextNumber.toString().padStart(2, '0');
+  return `SHOP-${padded}`;
+}

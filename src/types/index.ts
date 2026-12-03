@@ -3,9 +3,10 @@
 // =====================================================================
 
 // Exact cross-app Order Lifecycle Statuses:
-// pending -> ready_to_deliver -> handover -> on_the_way -> reached -> delivered | cancelled
+// pending | queued_for_rider -> ready_to_deliver -> handover -> on_the_way -> reached -> delivered | cancelled
 export type OrderStatus =
   | 'pending'
+  | 'queued_for_rider'
   | 'ready_to_deliver'
   | 'handover'
   | 'on_the_way'
@@ -21,7 +22,30 @@ export interface OrderItem {
   costPrice?: number; // Cost Price for profit calculation (Rs.)
   qty: number;
   imageUrl: string;
+  categoryId?: string;
   categoryName?: string;
+  shopId?: string;
+  shopName?: string;
+}
+
+export interface PickupStop {
+  stopOrder: number;
+  shopId: string;
+  shopName: string;
+  address: string;
+  lat: number;
+  lng: number;
+  phone?: string;
+  items: Array<{
+    productId: string;
+    name: string;
+    qty: number;
+    unitPrice: number;
+  }>;
+  subtotal: number;
+  platformFee: number;
+  shopPayout: number;
+  pickedUp?: boolean;
 }
 
 export interface OrderBill {
@@ -62,6 +86,9 @@ export interface Order {
   riderPhone?: string | null;
   riderDetails?: RiderDetails | null;
   storeId?: string;
+  shopIds?: string[];
+  pickupStops?: PickupStop[];
+  platformFeeTotal?: number;
   cancelReason?: string;
   placedAt?: any;
   packedAt?: any;
@@ -255,4 +282,57 @@ export interface GlobalAnalytics {
   allTimeProfit: number;
   allTimePiecesSold: number;
   lastUpdated?: string;
+}
+
+// ---------------------------------------------------------------------
+// Partner Shops & Master Catalog Mapping
+// ---------------------------------------------------------------------
+
+export interface ShopStockEntry {
+  inStock: boolean;
+  stockCount: number;
+  priceOverride?: number | null;
+  updatedAt?: string;
+}
+
+export interface ShopPayoutRecord {
+  id: string;
+  amount: number;
+  paymentMethod: 'Cash' | 'eSewa' | 'Khalti' | 'Bank Transfer';
+  note?: string;
+  recordedBy: string;
+  createdAt: string;
+}
+
+export interface Shop {
+  id: string;
+  shopNumber?: string; // e.g. "SHOP-01"
+  name: string;
+  ownerName: string;
+  phone: string;
+  openTime: string; // e.g. "06:00"
+  closeTime: string; // e.g. "23:00"
+  isOpen: boolean;
+  isActive: boolean;
+  latitude: number;
+  longitude: number;
+  address: string;
+  landmark?: string;
+  // Category & Single-Product Mapping from Master Catalog
+  assignedCategories: string[]; // Array of Category IDs
+  assignedProductIds: string[]; // Array of Master Product IDs
+  shopStock: Record<string, ShopStockEntry>; // Map of productId -> stock entry
+  // Platform Fee Settings
+  platformFeePercent: number; // e.g. 10 (%)
+  platformFeeFlat?: number; // optional flat Rs. per order
+  // Financial & Order Stats
+  grossSales: number;
+  completedOrders: number;
+  cancelledOrders: number;
+  platformFeesOwed: number;
+  pendingPayout: number;
+  totalPaidOut: number;
+  payoutHistory?: ShopPayoutRecord[];
+  createdAt: string;
+  updatedAt: string;
 }

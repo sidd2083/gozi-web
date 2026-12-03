@@ -1,0 +1,855 @@
+'use client';
+
+import React, { useState, useEffect, useMemo } from 'react';
+import {
+  ArrowLeft,
+  Store,
+  Phone,
+  MapPin,
+  Clock,
+  DollarSign,
+  CheckCircle,
+  XCircle,
+  Package,
+  Layers,
+  Plus,
+  Search,
+  Upload,
+  ExternalLink,
+  CreditCard,
+  AlertTriangle,
+} from 'lucide-react';
+import {
+  collection,
+  doc,
+  onSnapshot,
+  query,
+  updateDoc,
+  where,
+  limit,
+} from 'firebase/firestore';
+import { db } from '@/lib/firebase';
+import { useAdminAuth } from '@/lib/AdminAuthContext';
+import { useGlobalLoading } from '@/lib/loadingBar';
+import { formatRs, toSafeNumber, toSafePositiveInt } from '@/lib/numberUtils';
+import { settleShopPayoutTx } from '@/services/orderTransactionService';
+import { uploadImageDirect } from '@/services/uploadService';
+import { Category, Order, Product, Shop, ShopPayoutRecord, ShopStockEntry } from '@/types';
+
+interface ShopDetailViewProps {
+  shop: Shop;
+  categories: Category[];
+  products: Product[];
+  onBack: () => void;
+  onEditShop: (shop: Shop) => void;
+}
+
+export const ShopDetailView: React.FC<ShopDetailViewProps> = ({
+  shop: initialShop,
+  categories,
+  products,
+  onBack,
+  onEditShop,
+}) => {
+  const { adminStatus } = useAdminAuth();
+  const { withLoading } = useGlobalLoading();
+
+  const [shop, setShop] = useState<Shop>(initialShop);
+  const [shopOrders, setShopOrders] = useState<Order[]>([]);
+  const [activeSection, setActiveSection] = useState<'catalog' | 'orders' | 'payouts'>('catalog');
+
+  // Catalog Manager State
+  const [productSearch, setProductSearch] = useState('');
+  const [showAddProductPicker, setShowAddProductPicker] = useState(false);
+  const [uploadingProductId, setUploadingProductId] = useState<string | null>(null);
+  const [savingStockId, setSavingStockId] = useState<string | null>(null);
+
+  // Settle Payout Modal
+  const [showPayoutModal, setShowPayoutModal] = useState(false);
+  const [payoutAmount, setPayoutAmount] = useState<string>(
+    String(Math.round(toSafeNumber(initialShop.pendingPayout, 0)))
+  );
+  const [payoutMethod, setPayoutMethod] = useState<ShopPayoutRecord['paymentMethod']>('Cash');
+  const [payoutNote, setPayoutNote] = useState('');
+  const [isSettling, setIsSettling] = useState(false);
+
+  // Live subscribe to this shop document
+  useEffect(() => {
+    const unsub = onSnapshot(doc(db, 'shops', initialShop.id), (snap) => {
+      if (snap.exists()) {
+        const updated = { id: snap.id, ...(snap.data() as Omit<Shop, 'id'>) } as Shop;
+        setShop(updated);
+      }
+    });
+    return () => unsub();
+  }, [initialShop.id]);
+
+  // Live subscribe to orders involving this shop
+  useEffect(() => {
+    const q = query(
+      collection(db, 'orders'),
+      where('shopIds', 'array-contains', initialShop.id),
+      limit(50)
+    );
+    const unsub = onSnapshot(q, (snap) => {
+      const list = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Order, 'id'>) })) as Order[];
+      list.sort(
+        (a, b) =>
+          new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime()
+      );
+      setShopOrders(list);
+    });
+    return () => unsub();
+  }, [initialShop.id]);
+
+  const assignedCategories = useMemo(
+    () => (Array.isArray(shop.assignedCategories) ? shop.assignedCategories : []),
+    [shop.assignedCategories]
+  );
+
+  const assignedProductIds = useMemo(
+    () => (Array.isArray(shop.assignedProductIds) ? shop.assignedProductIds : []),
+    [shop.assignedProductIds]
+  );
+
+  // Union of products via assignedCategories OR assignedProductIds
+  const effectiveProducts = useMemo(() => {
+    const catSet = new Set(assignedCategories);
+    const prodSet = new Set(assignedProductIds);
+    return products.filter((p) => catSet.has(p.categoryId) || prodSet.has(p.id));
+  }, [products, assignedCategories, assignedProductIds]);
+
+  const filteredEffectiveProducts = useMemo(() => {
+    const q = productSearch.trim().toLowerCase();
+    if (!q) return effectiveProducts;
+    return effectiveProducts.filter(
+      (p) =>
+        p.name.toLowerCase().includes(q) ||
+        (p.categoryName || '').toLowerCase().includes(q) ||
+        (p.productNumber || '').toLowerCase().includes(q)
+    );
+  }, [effectiveProducts, productSearch]);
+
+  const unassignedProducts = useMemo(() => {
+    const effectiveSet = new Set(effectiveProducts.map((p) => p.id));
+    const q = productSearch.trim().toLowerCase();
+    return products.filter((p) => {
+      if (effectiveSet.has(p.id)) return false;
+      if (!q) return true;
+      return (
+        p.name.toLowerCase().includes(q) ||
+        (p.categoryName || '').toLowerCase().includes(q)
+      );
+    });
+  }, [products, effectiveProducts, productSearch]);
+
+  const handleToggleShopFlag = async (field: 'isOpen' | 'isActive') => {
+    await withLoading(async () => {
+      await updateDoc(doc(db, 'shops', shop.id), {
+        [field]: !shop[field],
+        updatedAt: new Date().toISOString(),
+      });
+    });
+  };
+
+  const handleToggleCategory = async (categoryId: string) => {
+    await withLoading(async () => {
+      const exists = assignedCategories.includes(categoryId);
+      const next = exists
+        ? assignedCategories.filter((id) => id !== categoryId)
+        : [...assignedCategories, categoryId];
+      await updateDoc(doc(db, 'shops', shop.id), {
+        assignedCategories: next,
+        updatedAt: new Date().toISOString(),
+      });
+    });
+  };
+
+  const handleAddSingleProduct = async (productId: string) => {
+    if (assignedProductIds.includes(productId)) return;
+    await withLoading(async () => {
+      const nextIds = [...assignedProductIds, productId];
+      const currentStock = { ...(shop.shopStock || {}) };
+      if (!currentStock[productId]) {
+        currentStock[productId] = {
+          inStock: true,
+          stockCount: 20,
+          priceOverride: null,
+          updatedAt: new Date().toISOString(),
+        };
+      }
+      await updateDoc(doc(db, 'shops', shop.id), {
+        assignedProductIds: nextIds,
+        shopStock: currentStock,
+        updatedAt: new Date().toISOString(),
+      });
+    });
+  };
+
+  const handleRemoveSingleProduct = async (productId: string) => {
+    await withLoading(async () => {
+      const nextIds = assignedProductIds.filter((id) => id !== productId);
+      await updateDoc(doc(db, 'shops', shop.id), {
+        assignedProductIds: nextIds,
+        updatedAt: new Date().toISOString(),
+      });
+    });
+  };
+
+  const handleUpdateStockEntry = async (
+    productId: string,
+    patch: Partial<ShopStockEntry>
+  ) => {
+    setSavingStockId(productId);
+    try {
+      const existing: ShopStockEntry = shop.shopStock?.[productId] || {
+        inStock: true,
+        stockCount: 20,
+        priceOverride: null,
+      };
+      const nextEntry: ShopStockEntry = {
+        ...existing,
+        ...patch,
+        stockCount: toSafePositiveInt(
+          patch.stockCount !== undefined ? patch.stockCount : existing.stockCount,
+          0
+        ),
+        updatedAt: new Date().toISOString(),
+      };
+      await updateDoc(doc(db, 'shops', shop.id), {
+        [`shopStock.${productId}`]: nextEntry,
+        updatedAt: new Date().toISOString(),
+      });
+    } finally {
+      setSavingStockId(null);
+    }
+  };
+
+  const handleReplaceMasterProductImage = async (
+    productId: string,
+    file: File | undefined
+  ) => {
+    if (!file) return;
+    setUploadingProductId(productId);
+    try {
+      await withLoading(async () => {
+        const url = await uploadImageDirect(file, 'products');
+        await updateDoc(doc(db, 'products', productId), {
+          images: [url],
+          updatedAt: new Date().toISOString(),
+        });
+      });
+    } catch (err: any) {
+      alert(err?.message || 'Failed to upload product image');
+    } finally {
+      setUploadingProductId(null);
+    }
+  };
+
+  const handleSettlePayout = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const amount = toSafeNumber(payoutAmount, 0);
+    if (amount <= 0) {
+      alert('Enter a valid payout amount greater than 0.');
+      return;
+    }
+
+    setIsSettling(true);
+    try {
+      await withLoading(async () => {
+        await settleShopPayoutTx(
+          shop.id,
+          amount,
+          payoutMethod,
+          adminStatus?.email || 'admin',
+          payoutNote
+        );
+      });
+      setShowPayoutModal(false);
+      setPayoutNote('');
+    } catch (err: any) {
+      alert(err?.message || 'Failed to settle payout');
+    } finally {
+      setIsSettling(false);
+    }
+  };
+
+  const grossSales = toSafeNumber(shop.grossSales, 0);
+  const completedOrders = toSafePositiveInt(shop.completedOrders, 0);
+  const cancelledOrders = toSafePositiveInt(shop.cancelledOrders, 0);
+  const platformFeesOwed = toSafeNumber(shop.platformFeesOwed, 0);
+  const pendingPayout = toSafeNumber(shop.pendingPayout, 0);
+  const totalPaidOut = toSafeNumber(shop.totalPaidOut, 0);
+
+  return (
+    <div className="space-y-6">
+      {/* Top Bar */}
+      <div className="flex flex-wrap items-center justify-between gap-4 bg-white p-5 rounded-2xl border border-gray-200 shadow-sm">
+        <div className="flex items-center gap-3">
+          <button
+            onClick={onBack}
+            className="p-2 rounded-xl border border-gray-200 hover:bg-gray-50 text-slate-700"
+            title="Back to Shops"
+          >
+            <ArrowLeft size={18} />
+          </button>
+          <div className="w-11 h-11 rounded-2xl bg-emerald-50 border border-emerald-200 flex items-center justify-center text-[#25A689]">
+            <Store size={22} />
+          </div>
+          <div>
+            <div className="flex items-center gap-2 flex-wrap">
+              <h2 className="text-xl font-black text-slate-900">{shop.name}</h2>
+              {shop.shopNumber && (
+                <span className="text-xs font-bold px-2 py-0.5 rounded-md bg-slate-100 text-slate-600">
+                  {shop.shopNumber}
+                </span>
+              )}
+              <span
+                className={`text-xs font-bold px-2.5 py-0.5 rounded-full ${
+                  shop.isOpen && shop.isActive
+                    ? 'bg-emerald-100 text-emerald-700'
+                    : 'bg-red-100 text-red-700'
+                }`}
+              >
+                {!shop.isActive ? 'Suspended' : shop.isOpen ? 'Open' : 'Closed'}
+              </span>
+            </div>
+            <p className="text-xs text-slate-500 font-medium mt-0.5">
+              Owner: {shop.ownerName} • {shop.phone} • Hours: {shop.openTime} - {shop.closeTime}
+            </p>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            onClick={() => handleToggleShopFlag('isOpen')}
+            className={`px-3 py-2 rounded-xl text-xs font-bold border ${
+              shop.isOpen
+                ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                : 'bg-slate-100 text-slate-700 border-slate-200'
+            }`}
+          >
+            {shop.isOpen ? 'Mark Closed' : 'Mark Open'}
+          </button>
+          <button
+            onClick={() => onEditShop(shop)}
+            className="px-3 py-2 rounded-xl text-xs font-bold bg-slate-100 hover:bg-slate-200 text-slate-800"
+          >
+            Edit Shop Details
+          </button>
+          <button
+            onClick={() => {
+              setPayoutAmount(String(Math.round(pendingPayout)));
+              setShowPayoutModal(true);
+            }}
+            className="px-4 py-2 rounded-xl text-xs font-bold bg-[#25A689] hover:bg-[#1e8c73] text-white inline-flex items-center gap-1.5"
+          >
+            <CreditCard size={14} />
+            Settle Payout
+          </button>
+        </div>
+      </div>
+
+      {/* Location & Fee Info Strip */}
+      <div className="bg-white p-4 rounded-2xl border border-gray-200 flex flex-wrap items-center justify-between gap-4 text-xs">
+        <div className="flex items-center gap-2 text-slate-700 font-medium">
+          <MapPin size={15} className="text-[#F26A1B] shrink-0" />
+          <span>
+            {shop.address}
+            {shop.landmark ? ` (Near ${shop.landmark})` : ''} •{' '}
+            <span className="font-mono text-slate-500">
+              {toSafeNumber(shop.latitude, 27.4287).toFixed(5)},{' '}
+              {toSafeNumber(shop.longitude, 85.0331).toFixed(5)}
+            </span>
+          </span>
+          <a
+            href={`https://www.google.com/maps?q=${toSafeNumber(shop.latitude, 27.4287)},${toSafeNumber(
+              shop.longitude,
+              85.0331
+            )}`}
+            target="_blank"
+            rel="noreferrer"
+            className="inline-flex items-center gap-1 text-[#25A689] font-bold hover:underline ml-1"
+          >
+            Map <ExternalLink size={12} />
+          </a>
+        </div>
+        <div className="flex items-center gap-4 text-slate-600 font-semibold">
+          <span>Platform Fee: {toSafeNumber(shop.platformFeePercent, 10)}%</span>
+          {toSafeNumber(shop.platformFeeFlat, 0) > 0 && (
+            <span>+ {formatRs(shop.platformFeeFlat)}/order</span>
+          )}
+        </div>
+      </div>
+
+      {/* KPI Grid */}
+      <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3">
+        <div className="bg-white p-4 rounded-2xl border border-gray-200">
+          <p className="text-[11px] font-bold text-slate-500 uppercase">Gross Sales</p>
+          <p className="text-lg font-black text-slate-900 mt-1">{formatRs(grossSales)}</p>
+        </div>
+        <div className="bg-white p-4 rounded-2xl border border-gray-200">
+          <p className="text-[11px] font-bold text-slate-500 uppercase">Completed</p>
+          <p className="text-lg font-black text-emerald-700 mt-1">{completedOrders}</p>
+        </div>
+        <div className="bg-white p-4 rounded-2xl border border-gray-200">
+          <p className="text-[11px] font-bold text-slate-500 uppercase">Cancelled</p>
+          <p className="text-lg font-black text-red-600 mt-1">{cancelledOrders}</p>
+        </div>
+        <div className="bg-white p-4 rounded-2xl border border-gray-200">
+          <p className="text-[11px] font-bold text-slate-500 uppercase">Platform Fees</p>
+          <p className="text-lg font-black text-slate-900 mt-1">{formatRs(platformFeesOwed)}</p>
+        </div>
+        <div className="bg-amber-50 p-4 rounded-2xl border border-amber-200">
+          <p className="text-[11px] font-bold text-amber-800 uppercase">Pending Payout</p>
+          <p className="text-lg font-black text-amber-900 mt-1">{formatRs(pendingPayout)}</p>
+        </div>
+        <div className="bg-emerald-50 p-4 rounded-2xl border border-emerald-200">
+          <p className="text-[11px] font-bold text-emerald-800 uppercase">Total Paid Out</p>
+          <p className="text-lg font-black text-emerald-900 mt-1">{formatRs(totalPaidOut)}</p>
+        </div>
+      </div>
+
+      {/* Sub-Tabs */}
+      <div className="flex gap-2 border-b border-gray-200 pb-2">
+        <button
+          onClick={() => setActiveSection('catalog')}
+          className={`px-4 py-2 rounded-xl text-xs font-bold transition-colors ${
+            activeSection === 'catalog'
+              ? 'bg-slate-900 text-white'
+              : 'bg-white text-slate-600 border border-gray-200 hover:bg-gray-50'
+          }`}
+        >
+          Assigned Categories & Stock ({effectiveProducts.length})
+        </button>
+        <button
+          onClick={() => setActiveSection('orders')}
+          className={`px-4 py-2 rounded-xl text-xs font-bold transition-colors ${
+            activeSection === 'orders'
+              ? 'bg-slate-900 text-white'
+              : 'bg-white text-slate-600 border border-gray-200 hover:bg-gray-50'
+          }`}
+        >
+          Shop Orders ({shopOrders.length})
+        </button>
+        <button
+          onClick={() => setActiveSection('payouts')}
+          className={`px-4 py-2 rounded-xl text-xs font-bold transition-colors ${
+            activeSection === 'payouts'
+              ? 'bg-slate-900 text-white'
+              : 'bg-white text-slate-600 border border-gray-200 hover:bg-gray-50'
+          }`}
+        >
+          Payout Ledger ({(shop.payoutHistory || []).length})
+        </button>
+      </div>
+
+      {/* SECTION 1: CATALOG & STOCK MANAGER */}
+      {activeSection === 'catalog' && (
+        <div className="space-y-5">
+          {/* Assigned Categories */}
+          <div className="bg-white p-5 rounded-2xl border border-gray-200 space-y-3">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <Layers size={16} className="text-[#25A689]" />
+                <h3 className="text-sm font-black text-slate-900">
+                  Assigned Categories (Auto-includes all products in category)
+                </h3>
+              </div>
+              <span className="text-xs font-bold text-slate-500">
+                {assignedCategories.length} selected
+              </span>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              {categories.map((cat) => {
+                const selected = assignedCategories.includes(cat.id);
+                return (
+                  <button
+                    key={cat.id}
+                    type="button"
+                    onClick={() => handleToggleCategory(cat.id)}
+                    className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition-colors ${
+                      selected
+                        ? 'bg-[#25A689] text-white border-[#25A689]'
+                        : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                    }`}
+                  >
+                    {cat.name}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Products & Per-Shop Stock Table */}
+          <div className="bg-white p-5 rounded-2xl border border-gray-200 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2">
+                <Package size={16} className="text-[#F26A1B]" />
+                <h3 className="text-sm font-black text-slate-900">
+                  Shop Inventory & Master Image Manager
+                </h3>
+              </div>
+
+              <div className="flex items-center gap-2">
+                <div className="relative">
+                  <Search size={14} className="absolute left-3 top-2.5 text-slate-400" />
+                  <input
+                    type="text"
+                    value={productSearch}
+                    onChange={(e) => setProductSearch(e.target.value)}
+                    placeholder="Search products..."
+                    className="pl-8 pr-3 py-1.5 text-xs border border-gray-200 rounded-xl w-52"
+                  />
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowAddProductPicker(!showAddProductPicker)}
+                  className="px-3 py-1.5 rounded-xl text-xs font-bold bg-[#F26A1B] text-white inline-flex items-center gap-1"
+                >
+                  <Plus size={14} />
+                  Assign Single Product
+                </button>
+              </div>
+            </div>
+
+            {showAddProductPicker && (
+              <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-2">
+                <p className="text-xs font-bold text-slate-700">
+                  Pick individual products from Master Catalog ({unassignedProducts.length} available):
+                </p>
+                <div className="max-h-48 overflow-y-auto grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                  {unassignedProducts.slice(0, 30).map((p) => (
+                    <button
+                      key={p.id}
+                      type="button"
+                      onClick={() => handleAddSingleProduct(p.id)}
+                      className="flex items-center justify-between p-2 rounded-lg bg-white border border-gray-200 hover:border-[#25A689] text-left"
+                    >
+                      <div className="min-w-0 pr-2">
+                        <p className="text-xs font-bold text-slate-900 truncate">{p.name}</p>
+                        <p className="text-[11px] text-slate-500">
+                          {formatRs(p.sellingPrice)} • {p.unit}
+                        </p>
+                      </div>
+                      <Plus size={14} className="text-[#25A689] shrink-0" />
+                    </button>
+                  ))}
+                  {unassignedProducts.length === 0 && (
+                    <p className="text-xs text-slate-500">All matching master products are already assigned.</p>
+                  )}
+                </div>
+              </div>
+            )}
+
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead>
+                  <tr className="border-b border-gray-200 text-slate-500 uppercase text-[11px]">
+                    <th className="py-2.5 pr-3">Master Product</th>
+                    <th className="py-2.5 px-3">Master Price</th>
+                    <th className="py-2.5 px-3">Shop Price Override</th>
+                    <th className="py-2.5 px-3">Stock Count</th>
+                    <th className="py-2.5 px-3">In Stock</th>
+                    <th className="py-2.5 pl-3 text-right">Actions</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-gray-100">
+                  {filteredEffectiveProducts.map((p) => {
+                    const stockEntry = shop.shopStock?.[p.id] || {
+                      inStock: true,
+                      stockCount: 20,
+                      priceOverride: null,
+                    };
+                    const isDirectlyAssigned = assignedProductIds.includes(p.id);
+                    return (
+                      <tr key={p.id} className="hover:bg-slate-50">
+                        <td className="py-3 pr-3">
+                          <div className="flex items-center gap-3">
+                            <div className="w-10 h-10 rounded-lg border border-gray-200 bg-white overflow-hidden shrink-0 flex items-center justify-center">
+                              {p.images?.[0] ? (
+                                <img
+                                  src={p.images[0]}
+                                  alt={p.name}
+                                  className="w-full h-full object-contain"
+                                />
+                              ) : (
+                                <Package size={16} className="text-slate-300" />
+                              )}
+                            </div>
+                            <div className="min-w-0">
+                              <p className="font-bold text-slate-900 truncate max-w-[200px]">
+                                {p.name}
+                              </p>
+                              <p className="text-[11px] text-slate-500">
+                                {p.unit} • {p.categoryName || 'Uncategorized'}
+                              </p>
+                            </div>
+                          </div>
+                        </td>
+                        <td className="py-3 px-3 font-bold text-slate-800">
+                          {formatRs(p.sellingPrice)}
+                        </td>
+                        <td className="py-3 px-3">
+                          <input
+                            type="number"
+                            min={0}
+                            placeholder={String(toSafeNumber(p.sellingPrice, 0))}
+                            defaultValue={
+                              stockEntry.priceOverride != null
+                                ? String(stockEntry.priceOverride)
+                                : ''
+                            }
+                            onBlur={(e) => {
+                              const val = e.target.value.trim();
+                              const nextOverride = val === '' ? null : toSafeNumber(val, 0);
+                              if (nextOverride !== (stockEntry.priceOverride ?? null)) {
+                                handleUpdateStockEntry(p.id, { priceOverride: nextOverride });
+                              }
+                            }}
+                            className="w-24 px-2 py-1 border border-gray-200 rounded-lg text-xs"
+                          />
+                        </td>
+                        <td className="py-3 px-3">
+                          <input
+                            type="number"
+                            min={0}
+                            defaultValue={String(toSafePositiveInt(stockEntry.stockCount, 0))}
+                            onBlur={(e) => {
+                              const nextCount = toSafePositiveInt(e.target.value, 0);
+                              if (nextCount !== stockEntry.stockCount) {
+                                handleUpdateStockEntry(p.id, {
+                                  stockCount: nextCount,
+                                  inStock: nextCount > 0 ? stockEntry.inStock : false,
+                                });
+                              }
+                            }}
+                            className="w-20 px-2 py-1 border border-gray-200 rounded-lg text-xs font-bold"
+                          />
+                        </td>
+                        <td className="py-3 px-3">
+                          <button
+                            type="button"
+                            disabled={savingStockId === p.id}
+                            onClick={() =>
+                              handleUpdateStockEntry(p.id, { inStock: !stockEntry.inStock })
+                            }
+                            className={`px-2.5 py-1 rounded-full text-[11px] font-bold ${
+                              stockEntry.inStock
+                                ? 'bg-emerald-100 text-emerald-700'
+                                : 'bg-red-100 text-red-700'
+                            }`}
+                          >
+                            {stockEntry.inStock ? 'In Stock' : 'Out'}
+                          </button>
+                        </td>
+                        <td className="py-3 pl-3 text-right">
+                          <div className="inline-flex items-center gap-2">
+                            <label className="cursor-pointer inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold">
+                              <Upload size={12} />
+                              <span>
+                                {uploadingProductId === p.id ? 'Uploading...' : 'Image'}
+                              </span>
+                              <input
+                                type="file"
+                                accept="image/*"
+                                className="hidden"
+                                onChange={(e) =>
+                                  handleReplaceMasterProductImage(p.id, e.target.files?.[0])
+                                }
+                              />
+                            </label>
+                            {isDirectlyAssigned && (
+                              <button
+                                type="button"
+                                onClick={() => handleRemoveSingleProduct(p.id)}
+                                className="px-2 py-1 rounded-lg bg-red-50 hover:bg-red-100 text-red-700 font-semibold"
+                              >
+                                Unassign
+                              </button>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                  {filteredEffectiveProducts.length === 0 && (
+                    <tr>
+                      <td colSpan={6} className="py-8 text-center text-slate-500">
+                        No categories or products assigned to this shop yet.
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* SECTION 2: SHOP ORDERS */}
+      {activeSection === 'orders' && (
+        <div className="bg-white p-5 rounded-2xl border border-gray-200">
+          <h3 className="text-sm font-black text-slate-900 mb-3">
+            Orders Routed Through {shop.name}
+          </h3>
+          {shopOrders.length === 0 ? (
+            <p className="text-xs text-slate-500 py-6 text-center">No orders recorded for this shop yet.</p>
+          ) : (
+            <div className="space-y-2.5">
+              {shopOrders.map((ord) => (
+                <div
+                  key={ord.id}
+                  className="p-3.5 rounded-xl border border-gray-200 flex flex-wrap items-center justify-between gap-3 text-xs"
+                >
+                  <div>
+                    <p className="font-black text-slate-900">
+                      #{ord.orderNumber} • {ord.customerName}
+                    </p>
+                    <p className="text-slate-500">
+                      {new Date(ord.createdAt).toLocaleString()} • {ord.items?.length || 0} items
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-3">
+                    <span className="font-bold text-slate-900">
+                      {formatRs(ord.bill?.grandTotal)}
+                    </span>
+                    <span
+                      className={`px-2.5 py-1 rounded-full font-bold uppercase text-[10px] ${
+                        ord.status === 'delivered'
+                          ? 'bg-emerald-100 text-emerald-700'
+                          : ord.status === 'cancelled'
+                          ? 'bg-red-100 text-red-700'
+                          : 'bg-amber-100 text-amber-800'
+                      }`}
+                    >
+                      {ord.status}
+                    </span>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* SECTION 3: PAYOUT LEDGER */}
+      {activeSection === 'payouts' && (
+        <div className="bg-white p-5 rounded-2xl border border-gray-200 space-y-4">
+          <div className="flex items-center justify-between">
+            <h3 className="text-sm font-black text-slate-900">Payout Settlement History</h3>
+            <button
+              onClick={() => {
+                setPayoutAmount(String(Math.round(pendingPayout)));
+                setShowPayoutModal(true);
+              }}
+              className="px-3 py-1.5 rounded-xl text-xs font-bold bg-[#25A689] text-white"
+            >
+              Settle Payout
+            </button>
+          </div>
+          {(shop.payoutHistory || []).length === 0 ? (
+            <p className="text-xs text-slate-500 py-6 text-center">No payouts recorded yet.</p>
+          ) : (
+            <div className="divide-y divide-gray-100 text-xs">
+              {(shop.payoutHistory || []).map((rec) => (
+                <div key={rec.id} className="py-3 flex items-center justify-between">
+                  <div>
+                    <p className="font-bold text-slate-900">
+                      {formatRs(rec.amount)} via {rec.paymentMethod}
+                    </p>
+                    <p className="text-slate-500">
+                      {new Date(rec.createdAt).toLocaleString()} • By {rec.recordedBy}
+                      {rec.note ? ` • ${rec.note}` : ''}
+                    </p>
+                  </div>
+                  <span className="px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-700 font-bold">
+                    Paid
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Settle Payout Modal */}
+      {showPayoutModal && (
+        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
+          <form
+            onSubmit={handleSettlePayout}
+            className="bg-white rounded-2xl max-w-md w-full p-6 space-y-4 shadow-xl"
+          >
+            <h3 className="text-lg font-black text-slate-900">Settle Shop Payout</h3>
+            <p className="text-xs text-slate-500">
+              Pending balance for <strong>{shop.name}</strong>: {formatRs(pendingPayout)}
+            </p>
+
+            <div>
+              <label className="block text-xs font-bold text-slate-700 mb-1">
+                Payout Amount (Rs.)
+              </label>
+              <input
+                type="number"
+                min={1}
+                step="any"
+                required
+                value={payoutAmount}
+                onChange={(e) => setPayoutAmount(e.target.value)}
+                className="w-full px-3 py-2 border border-gray-200 rounded-xl text-sm font-bold"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-bold text-slate-700 mb-1">
+                Payment Method
+              </label>
+              <select
+                value={payoutMethod}
+                onChange={(e) =>
+                  setPayoutMethod(e.target.value as ShopPayoutRecord['paymentMethod'])
+                }
+                className="w-full px-3 py-2 border border-gray-200 rounded-xl text-sm"
+              >
+                <option value="Cash">Cash</option>
+                <option value="eSewa">eSewa</option>
+                <option value="Khalti">Khalti</option>
+                <option value="Bank Transfer">Bank Transfer</option>
+              </select>
+            </div>
+
+            <div>
+              <label className="block text-xs font-bold text-slate-700 mb-1">
+                Note (Optional)
+              </label>
+              <input
+                type="text"
+                value={payoutNote}
+                onChange={(e) => setPayoutNote(e.target.value)}
+                placeholder="Weekly settlement reference..."
+                className="w-full px-3 py-2 border border-gray-200 rounded-xl text-sm"
+              />
+            </div>
+
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setShowPayoutModal(false)}
+                className="px-4 py-2 rounded-xl text-xs font-bold bg-slate-100 text-slate-700"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={isSettling}
+                className="px-4 py-2 rounded-xl text-xs font-bold bg-[#25A689] text-white disabled:opacity-60"
+              >
+                {isSettling ? 'Recording...' : 'Confirm Payout'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+    </div>
+  );
+};

@@ -79,6 +79,13 @@ export const ShopDetailView: React.FC<ShopDetailViewProps> = ({
   const [payoutNote, setPayoutNote] = useState('');
   const [isSettling, setIsSettling] = useState(false);
 
+  // Credentials Modal
+  const [showCredModal, setShowCredModal] = useState(false);
+  const [credLoginId, setCredLoginId] = useState(initialShop.loginId || '');
+  const [credPassword, setCredPassword] = useState('');
+  const [credSuccess, setCredSuccess] = useState<string | null>(null);
+  const [savingCreds, setSavingCreds] = useState(false);
+
   // Live subscribe to this shop document
   useEffect(() => {
     const unsub = onSnapshot(doc(db, 'shops', initialShop.id), (snap) => {
@@ -162,38 +169,38 @@ export const ShopDetailView: React.FC<ShopDetailViewProps> = ({
     });
   };
 
-  const handleResetOrReissueCredentials = async () => {
-    if (shop.loginId && shop.loginId.includes('@')) {
-      try {
-        await withLoading(() => triggerShopPasswordReset(shop.loginId!));
-        alert(`Password reset email sent to ${shop.loginId}`);
-        return;
-      } catch (err: any) {
-        alert(err?.message || 'Failed to send reset email');
-        return;
-      }
-    }
-
-    const nextLogin = window.prompt(
-      'Enter new Shop Login ID to issue fresh portal credentials:',
-      shop.loginId ? `${shop.loginId}_2` : `shop_${Math.floor(100 + Math.random() * 900)}`
+  const handleResetOrReissueCredentials = () => {
+    setCredLoginId(
+      shop.loginId ? `${shop.loginId}_2` : `shop_${Math.floor(1000 + Math.random() * 9000)}`
     );
-    if (!nextLogin?.trim()) return;
-    const tempPw = generateTempPassword();
+    setCredPassword(generateTempPassword());
+    setCredSuccess(null);
+    setShowCredModal(true);
+  };
+
+  const handleSubmitNewCreds = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!credLoginId.trim() || credPassword.length < 6) {
+      alert('Login ID and Password (min 6 chars) are required.');
+      return;
+    }
+    setSavingCreds(true);
     try {
       await withLoading(() =>
         provisionShopAuthAccount({
           shopId: shop.id,
-          loginId: nextLogin.trim(),
-          password: tempPw,
+          loginId: credLoginId.trim(),
+          password: credPassword,
           isActive: shop.isActive,
         })
       );
-      alert(
-        `New credentials issued!\nLogin ID: ${nextLogin.trim()}\nTemporary Password: ${tempPw}\n(Copy now — not stored in Firestore)`
+      setCredSuccess(
+        `Credentials active! Login ID: ${credLoginId.trim()} | Password: ${credPassword}`
       );
     } catch (err: any) {
-      alert(err?.message || 'Failed to provision new credentials');
+      alert(err?.message || 'Failed to provision credentials');
+    } finally {
+      setSavingCreds(false);
     }
   };
 
@@ -411,35 +418,49 @@ export const ShopDetailView: React.FC<ShopDetailViewProps> = ({
         </div>
       </div>
 
-      {/* Location & Fee Info Strip */}
-      <div className="bg-white p-4 rounded-2xl border border-gray-200 flex flex-wrap items-center justify-between gap-4 text-xs">
-        <div className="flex items-center gap-2 text-slate-700 font-medium">
-          <MapPin size={15} className="text-[#F26A1B] shrink-0" />
-          <span>
-            {shop.address}
-            {shop.landmark ? ` (Near ${shop.landmark})` : ''} •{' '}
-            <span className="font-mono text-slate-500">
-              {toSafeNumber(shop.latitude, 27.4287).toFixed(5)},{' '}
-              {toSafeNumber(shop.longitude, 85.0331).toFixed(5)}
+      {/* Location, Google Maps Preview & Fee Info Strip */}
+      <div className="bg-white p-4 rounded-2xl border border-gray-200 space-y-3 text-xs">
+        <div className="flex flex-wrap items-center justify-between gap-4">
+          <div className="flex items-center gap-2 text-slate-700 font-medium">
+            <MapPin size={15} className="text-[#F26A1B] shrink-0" />
+            <span>
+              {shop.address}
+              {shop.landmark ? ` (Near ${shop.landmark})` : ''} •{' '}
+              <span className="font-mono text-slate-500">
+                {toSafeNumber(shop.latitude, 27.4287).toFixed(5)},{' '}
+                {toSafeNumber(shop.longitude, 85.0331).toFixed(5)}
+              </span>
             </span>
-          </span>
-          <a
-            href={`https://www.google.com/maps?q=${toSafeNumber(shop.latitude, 27.4287)},${toSafeNumber(
+            <a
+              href={`https://www.google.com/maps?q=${toSafeNumber(shop.latitude, 27.4287)},${toSafeNumber(
+                shop.longitude,
+                85.0331
+              )}`}
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex items-center gap-1 text-[#25A689] font-bold hover:underline ml-1"
+            >
+              Open Google Maps <ExternalLink size={12} />
+            </a>
+          </div>
+          <div className="flex items-center gap-4 text-slate-600 font-semibold">
+            <span>Login ID: <strong className="font-mono text-slate-900">{shop.loginId || 'Not provisioned'}</strong></span>
+            <span>Platform Fee: {toSafeNumber(shop.platformFeePercent, 10)}%</span>
+            {toSafeNumber(shop.platformFeeFlat, 0) > 0 && (
+              <span>+ {formatRs(shop.platformFeeFlat)}/order</span>
+            )}
+          </div>
+        </div>
+        <div className="w-full h-44 rounded-xl overflow-hidden border border-gray-200">
+          <iframe
+            title="Shop Google Maps View"
+            src={`https://maps.google.com/maps?q=${toSafeNumber(shop.latitude, 27.4287)},${toSafeNumber(
               shop.longitude,
               85.0331
-            )}`}
-            target="_blank"
-            rel="noreferrer"
-            className="inline-flex items-center gap-1 text-[#25A689] font-bold hover:underline ml-1"
-          >
-            Map <ExternalLink size={12} />
-          </a>
-        </div>
-        <div className="flex items-center gap-4 text-slate-600 font-semibold">
-          <span>Platform Fee: {toSafeNumber(shop.platformFeePercent, 10)}%</span>
-          {toSafeNumber(shop.platformFeeFlat, 0) > 0 && (
-            <span>+ {formatRs(shop.platformFeeFlat)}/order</span>
-          )}
+            )}&z=16&output=embed`}
+            className="w-full h-full border-0"
+            loading="lazy"
+          />
         </div>
       </div>
 
@@ -906,6 +927,82 @@ export const ShopDetailView: React.FC<ShopDetailViewProps> = ({
                 className="px-4 py-2 rounded-xl text-xs font-bold bg-[#25A689] text-white disabled:opacity-60"
               >
                 {isSettling ? 'Recording...' : 'Confirm Payout'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Credentials / Password Reset Modal */}
+      {showCredModal && (
+        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
+          <form
+            onSubmit={handleSubmitNewCreds}
+            className="bg-white rounded-2xl max-w-md w-full p-6 space-y-4 shadow-xl"
+          >
+            <h3 className="text-lg font-bold text-slate-900">
+              Issue Shop Portal Credentials
+            </h3>
+            <p className="text-xs text-slate-500">
+              Current Login ID: <strong className="font-mono">{shop.loginId || 'None'}</strong>.
+              Set a new Login ID and visible password for <strong>{shop.name}</strong>.
+            </p>
+
+            {credSuccess && (
+              <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-xs font-mono text-emerald-900">
+                {credSuccess}
+              </div>
+            )}
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                Shop Login ID
+              </label>
+              <input
+                type="text"
+                required
+                value={credLoginId}
+                onChange={(e) => setCredLoginId(e.target.value)}
+                className="w-full px-3 py-2 border border-gray-200 rounded-xl text-sm font-mono"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                Temporary Password (Visible)
+              </label>
+              <div className="flex gap-2">
+                <input
+                  type="text"
+                  required
+                  value={credPassword}
+                  onChange={(e) => setCredPassword(e.target.value)}
+                  className="flex-1 px-3 py-2 border border-gray-200 rounded-xl text-sm font-mono"
+                />
+                <button
+                  type="button"
+                  onClick={() => setCredPassword(generateTempPassword())}
+                  className="px-3 py-2 rounded-xl bg-slate-900 text-white text-xs font-semibold"
+                >
+                  Generate
+                </button>
+              </div>
+            </div>
+
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setShowCredModal(false)}
+                className="px-4 py-2 rounded-xl text-xs font-semibold bg-slate-100 text-slate-700"
+              >
+                Close
+              </button>
+              <button
+                type="submit"
+                disabled={savingCreds}
+                className="px-4 py-2 rounded-xl text-xs font-bold bg-[#25A689] text-white disabled:opacity-60"
+              >
+                {savingCreds ? 'Creating...' : 'Save & Activate Login'}
               </button>
             </div>
           </form>

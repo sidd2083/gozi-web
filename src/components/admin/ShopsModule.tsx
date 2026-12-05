@@ -8,12 +8,16 @@ import {
   MapPin,
   Clock,
   Search,
-  CheckCircle,
-  XCircle,
   ArrowRight,
+  ArrowLeft,
   Layers,
   Package,
   X,
+  Eye,
+  EyeOff,
+  Copy,
+  Check,
+  KeyRound,
 } from 'lucide-react';
 import {
   collection,
@@ -27,9 +31,10 @@ import { useGlobalLoading } from '@/lib/loadingBar';
 import { formatRs, toSafeNumber, toSafePositiveInt } from '@/lib/numberUtils';
 import { getNextShopNumber } from '@/services/counterService';
 import {
+  createShopAuthUserOnly,
   generateTempPassword,
+  linkShopAccountRecords,
   normalizeLoginId,
-  provisionShopAuthAccount,
 } from '@/services/shopAuthService';
 import { Category, Product, Shop, ShopStockEntry } from '@/types';
 import { ShopMapPicker } from './ShopMapPicker';
@@ -44,10 +49,12 @@ export const ShopsModule: React.FC = () => {
   const [selectedShop, setSelectedShop] = useState<Shop | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
 
-  // Add / Edit Shop Modal
+  // Add / Edit Shop Modal (Clean 3-step wizard)
   const [showShopForm, setShowShopForm] = useState(false);
+  const [formStep, setFormStep] = useState<1 | 2 | 3>(1);
   const [editingShop, setEditingShop] = useState<Shop | null>(null);
   const [isSaving, setIsSaving] = useState(false);
+  const [formError, setFormError] = useState<string | null>(null);
 
   // Form Fields
   const [nameInput, setNameInput] = useState('');
@@ -66,11 +73,15 @@ export const ShopsModule: React.FC = () => {
   const [prepTimeInput, setPrepTimeInput] = useState('10');
   const [loginIdInput, setLoginIdInput] = useState('');
   const [tempPasswordInput, setTempPasswordInput] = useState('');
+  const [showPassword, setShowPassword] = useState(true);
+  const [copiedCreds, setCopiedCreds] = useState(false);
+
   const [provisionedNotice, setProvisionedNotice] = useState<{
     shopName: string;
     loginId: string;
     password: string;
   } | null>(null);
+
   const [assignedCategoriesInput, setAssignedCategoriesInput] = useState<string[]>([]);
   const [assignedProductIdsInput, setAssignedProductIdsInput] = useState<string[]>([]);
   const [productPickerSearch, setProductPickerSearch] = useState('');
@@ -116,21 +127,18 @@ export const ShopsModule: React.FC = () => {
     };
   }, []);
 
-  // Handle browser back button when full-page ShopDetailView is open
   useEffect(() => {
     if (!selectedShop) return;
     window.history.pushState({ goziShopDetail: selectedShop.id }, '');
-    const handlePop = () => {
-      setSelectedShop(null);
-    };
+    const handlePop = () => setSelectedShop(null);
     window.addEventListener('popstate', handlePop);
-    return () => {
-      window.removeEventListener('popstate', handlePop);
-    };
+    return () => window.removeEventListener('popstate', handlePop);
   }, [selectedShop]);
 
   const handleOpenAdd = () => {
     setEditingShop(null);
+    setFormStep(1);
+    setFormError(null);
     setNameInput('');
     setOwnerNameInput('');
     setPhoneInput('+977 98');
@@ -145,8 +153,9 @@ export const ShopsModule: React.FC = () => {
     setLandmarkInput('');
     setOperationalZoneInput('Hetauda Core');
     setPrepTimeInput('10');
-    setLoginIdInput(`shop_${Math.floor(100 + Math.random() * 900)}`);
+    setLoginIdInput(`shop_${Math.floor(1000 + Math.random() * 9000)}`);
     setTempPasswordInput(generateTempPassword());
+    setShowPassword(true);
     setAssignedCategoriesInput([]);
     setAssignedProductIdsInput([]);
     setProductPickerSearch('');
@@ -157,6 +166,8 @@ export const ShopsModule: React.FC = () => {
 
   const handleOpenEdit = (shop: Shop) => {
     setEditingShop(shop);
+    setFormStep(1);
+    setFormError(null);
     setNameInput(shop.name || '');
     setOwnerNameInput(shop.ownerName || '');
     setPhoneInput(shop.phone || '+977 98');
@@ -171,8 +182,9 @@ export const ShopsModule: React.FC = () => {
     setLandmarkInput(shop.landmark || '');
     setOperationalZoneInput(shop.operationalZone || 'Hetauda Core');
     setPrepTimeInput(String(toSafePositiveInt(shop.prepTimeMinutes, 10)));
-    setLoginIdInput(shop.loginId || '');
-    setTempPasswordInput('');
+    setLoginIdInput(shop.loginId || `shop_${Math.floor(1000 + Math.random() * 9000)}`);
+    setTempPasswordInput(shop.authUid ? '' : generateTempPassword());
+    setShowPassword(true);
     setAssignedCategoriesInput(shop.assignedCategories || []);
     setAssignedProductIdsInput(shop.assignedProductIds || []);
     setProductPickerSearch('');
@@ -214,10 +226,40 @@ export const ShopsModule: React.FC = () => {
     }
   };
 
+  const handleNextStep = () => {
+    setFormError(null);
+    if (formStep === 1) {
+      if (!nameInput.trim() || !ownerNameInput.trim() || !phoneInput.trim()) {
+        setFormError('Shop Name, Owner Name, and Phone Number are required.');
+        return;
+      }
+      if (!editingShop || !editingShop.authUid) {
+        if (normalizeLoginId(loginIdInput).length < 3) {
+          setFormError('Shop Login ID must be at least 3 characters.');
+          return;
+        }
+        if (tempPasswordInput.length < 6) {
+          setFormError('Temporary Password must be at least 6 characters.');
+          return;
+        }
+      }
+      setFormStep(2);
+    } else if (formStep === 2) {
+      if (!addressInput.trim()) {
+        setFormError('Street / Ward Address is required.');
+        return;
+      }
+      setFormStep(3);
+    }
+  };
+
   const handleSaveShop = async (e: React.FormEvent) => {
     e.preventDefault();
+    setFormError(null);
+
     if (!nameInput.trim() || !ownerNameInput.trim() || !phoneInput.trim()) {
-      alert('Shop Name, Owner Name, and Phone Number are required.');
+      setFormError('Shop Name, Owner Name, and Phone Number are required.');
+      setFormStep(1);
       return;
     }
 
@@ -228,7 +270,6 @@ export const ShopsModule: React.FC = () => {
         const feePercent = toSafeNumber(platformFeePercentInput, 10);
         const feeFlat = toSafeNumber(platformFeeFlatInput, 0);
 
-        // Build initial shopStock map for assigned products and assigned category products
         const catSet = new Set(assignedCategoriesInput);
         const prodSet = new Set(assignedProductIdsInput);
         const existingStock: Record<string, ShopStockEntry> = {
@@ -271,25 +312,26 @@ export const ShopsModule: React.FC = () => {
             platformFeeFlat: feeFlat,
             updatedAt: now,
           });
+
           if (!editingShop.authUid && loginIdInput.trim() && tempPasswordInput.trim()) {
-            const creds = await provisionShopAuthAccount({
+            const authCreds = await createShopAuthUserOnly(loginIdInput, tempPasswordInput);
+            await linkShopAccountRecords({
+              ...authCreds,
               shopId: editingShop.id,
-              loginId: loginIdInput,
-              password: tempPasswordInput,
               isActive: isActiveInput,
             });
             setProvisionedNotice({
               shopName: nameInput.trim(),
-              loginId: creds.loginId,
+              loginId: authCreds.loginId,
               password: tempPasswordInput,
             });
           }
         } else {
-          if (!loginIdInput.trim() || tempPasswordInput.length < 6) {
-            throw new Error('Shop Login ID and a temporary password (min 6 chars) are required.');
-          }
+          // Create Auth account FIRST so we never create a shop without working login
+          const authCreds = await createShopAuthUserOnly(loginIdInput, tempPasswordInput);
           const shopNumber = await getNextShopNumber();
           const shopId = `shop-${Date.now()}`;
+
           const newShop: Shop = {
             id: shopId,
             shopNumber,
@@ -307,7 +349,9 @@ export const ShopsModule: React.FC = () => {
             landmark: landmarkInput.trim(),
             operationalZone: operationalZoneInput.trim() || 'Hetauda Core',
             prepTimeMinutes: toSafePositiveInt(prepTimeInput, 10),
-            loginId: normalizeLoginId(loginIdInput),
+            loginId: authCreds.loginId,
+            authUid: authCreds.uid,
+            mustChangePassword: true,
             assignedCategories: assignedCategoriesInput,
             assignedProductIds: assignedProductIdsInput,
             shopStock: existingStock,
@@ -323,16 +367,17 @@ export const ShopsModule: React.FC = () => {
             createdAt: now,
             updatedAt: now,
           };
+
           await setDoc(doc(db, 'shops', shopId), newShop);
-          const creds = await provisionShopAuthAccount({
+          await linkShopAccountRecords({
+            ...authCreds,
             shopId,
-            loginId: loginIdInput,
-            password: tempPasswordInput,
             isActive: isActiveInput,
           });
+
           setProvisionedNotice({
             shopName: newShop.name,
-            loginId: creds.loginId,
+            loginId: authCreds.loginId,
             password: tempPasswordInput,
           });
         }
@@ -340,7 +385,7 @@ export const ShopsModule: React.FC = () => {
         setShowShopForm(false);
       });
     } catch (err: any) {
-      alert(err?.message || 'Failed to save shop');
+      setFormError(err?.message || 'Failed to save shop');
     } finally {
       setIsSaving(false);
     }
@@ -366,11 +411,11 @@ export const ShopsModule: React.FC = () => {
         s.name.toLowerCase().includes(q) ||
         s.ownerName.toLowerCase().includes(q) ||
         (s.address || '').toLowerCase().includes(q) ||
+        (s.loginId || '').toLowerCase().includes(q) ||
         (s.shopNumber || '').toLowerCase().includes(q)
     );
   }, [shops, searchQuery]);
 
-  // Full-Page Shop Detail View
   if (selectedShop) {
     return (
       <>
@@ -391,12 +436,23 @@ export const ShopsModule: React.FC = () => {
       <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4 overflow-y-auto">
         <form
           onSubmit={handleSaveShop}
-          className="bg-white rounded-2xl max-w-3xl w-full max-h-[92vh] overflow-y-auto p-6 space-y-5 shadow-2xl"
+          className="bg-white rounded-3xl max-w-2xl w-full max-h-[92vh] overflow-y-auto p-6 space-y-5 shadow-2xl"
         >
+          {/* Modal Header */}
           <div className="flex items-center justify-between border-b border-gray-100 pb-3">
-            <h3 className="text-lg font-black text-slate-900">
-              {editingShop ? `Edit Shop: ${editingShop.name}` : 'Add New Partner Shop'}
-            </h3>
+            <div>
+              <h3 className="text-lg font-bold text-slate-900">
+                {editingShop ? `Edit Shop: ${editingShop.name}` : 'Add Partner Shop'}
+              </h3>
+              <p className="text-xs text-slate-500">
+                Step {formStep} of 3 —{' '}
+                {formStep === 1
+                  ? 'Shop Details & Portal Login'
+                  : formStep === 2
+                  ? 'Real Google Maps Location'
+                  : 'Assign Categories & Products'}
+              </p>
+            </div>
             <button
               type="button"
               onClick={() => setShowShopForm(false)}
@@ -406,387 +462,462 @@ export const ShopsModule: React.FC = () => {
             </button>
           </div>
 
-          {/* Basic Info */}
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-            <div>
-              <label className="block text-xs font-bold text-slate-700 mb-1">
-                Shop Name *
-              </label>
-              <input
-                type="text"
-                required
-                value={nameInput}
-                onChange={(e) => setNameInput(e.target.value)}
-                placeholder="e.g. Hetauda Mart"
-                className="w-full px-3 py-2 border border-gray-200 rounded-xl text-sm"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-bold text-slate-700 mb-1">
-                Owner Name *
-              </label>
-              <input
-                type="text"
-                required
-                value={ownerNameInput}
-                onChange={(e) => setOwnerNameInput(e.target.value)}
-                placeholder="e.g. Ramesh Adhikari"
-                className="w-full px-3 py-2 border border-gray-200 rounded-xl text-sm"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-bold text-slate-700 mb-1">
-                Phone Number *
-              </label>
-              <input
-                type="text"
-                required
-                value={phoneInput}
-                onChange={(e) => setPhoneInput(e.target.value)}
-                placeholder="+977 98XXXXXXXX"
-                className="w-full px-3 py-2 border border-gray-200 rounded-xl text-sm"
-              />
-            </div>
+          {/* Stepper Pills */}
+          <div className="grid grid-cols-3 gap-2">
+            {[
+              { step: 1 as const, label: '1. Details & Login' },
+              { step: 2 as const, label: '2. Google Maps' },
+              { step: 3 as const, label: '3. Catalog' },
+            ].map((s) => (
+              <button
+                key={s.step}
+                type="button"
+                onClick={() => setFormStep(s.step)}
+                className={`py-2 px-3 rounded-xl text-xs font-semibold border transition-colors ${
+                  formStep === s.step
+                    ? 'bg-slate-900 text-white border-slate-900'
+                    : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
+                }`}
+              >
+                {s.label}
+              </button>
+            ))}
           </div>
 
-          {/* Hours, Status & Fees */}
-          <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
-            <div>
-              <label className="block text-xs font-bold text-slate-700 mb-1">
-                Open Time
-              </label>
-              <input
-                type="time"
-                value={openTimeInput}
-                onChange={(e) => setOpenTimeInput(e.target.value)}
-                className="w-full px-3 py-2 border border-gray-200 rounded-xl text-sm"
-              />
+          {formError && (
+            <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-xs font-semibold text-red-700">
+              {formError}
             </div>
-            <div>
-              <label className="block text-xs font-bold text-slate-700 mb-1">
-                Close Time
-              </label>
-              <input
-                type="time"
-                value={closeTimeInput}
-                onChange={(e) => setCloseTimeInput(e.target.value)}
-                className="w-full px-3 py-2 border border-gray-200 rounded-xl text-sm"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-bold text-slate-700 mb-1">
-                Platform Fee (%)
-              </label>
-              <input
-                type="number"
-                min={0}
-                max={100}
-                step="0.5"
-                value={platformFeePercentInput}
-                onChange={(e) => setPlatformFeePercentInput(e.target.value)}
-                className="w-full px-3 py-2 border border-gray-200 rounded-xl text-sm"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-bold text-slate-700 mb-1">
-                Flat Fee / Order (Rs.)
-              </label>
-              <input
-                type="number"
-                min={0}
-                value={platformFeeFlatInput}
-                onChange={(e) => setPlatformFeeFlatInput(e.target.value)}
-                className="w-full px-3 py-2 border border-gray-200 rounded-xl text-sm"
-              />
-            </div>
-          </div>
+          )}
 
-          <div className="flex flex-wrap gap-4">
-            <label className="inline-flex items-center gap-2 text-xs font-bold text-slate-800 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={isOpenInput}
-                onChange={(e) => setIsOpenInput(e.target.checked)}
-                className="w-4 h-4 accent-[#25A689]"
-              />
-              Shop is Currently Open
-            </label>
-            <label className="inline-flex items-center gap-2 text-xs font-bold text-slate-800 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={isAcceptingInput}
-                onChange={(e) => setIsAcceptingInput(e.target.checked)}
-                className="w-4 h-4 accent-[#25A689]"
-              />
-              Accepting New Orders
-            </label>
-            <label className="inline-flex items-center gap-2 text-xs font-bold text-slate-800 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={isActiveInput}
-                onChange={(e) => setIsActiveInput(e.target.checked)}
-                className="w-4 h-4 accent-[#25A689]"
-              />
-              Shop Account Active
-            </label>
-          </div>
-
-          {/* Operational Zone, Prep Time & Independent Shop Login Credentials */}
-          <div className="p-4 rounded-2xl bg-emerald-50/50 border border-emerald-200 space-y-3">
-            <p className="text-xs font-black text-emerald-900">
-              Operational Zone &amp; Shop Portal Account (Firebase Auth — Password is never stored in Firestore)
-            </p>
-            <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
-              <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1">
-                  Operational Zone
-                </label>
-                <input
-                  type="text"
-                  value={operationalZoneInput}
-                  onChange={(e) => setOperationalZoneInput(e.target.value)}
-                  placeholder="e.g. Hetauda Core"
-                  className="w-full px-3 py-2 border border-gray-200 rounded-xl text-sm bg-white"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1">
-                  Avg Prep Time (min)
-                </label>
-                <input
-                  type="number"
-                  min={2}
-                  max={60}
-                  value={prepTimeInput}
-                  onChange={(e) => setPrepTimeInput(e.target.value)}
-                  className="w-full px-3 py-2 border border-gray-200 rounded-xl text-sm bg-white"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1">
-                  Shop Login ID {editingShop?.authUid ? '(Provisioned)' : '*'}
-                </label>
-                <input
-                  type="text"
-                  disabled={!!editingShop?.authUid}
-                  required={!editingShop}
-                  value={loginIdInput}
-                  onChange={(e) => setLoginIdInput(e.target.value)}
-                  placeholder="e.g. hetauda_mart"
-                  className="w-full px-3 py-2 border border-gray-200 rounded-xl text-sm bg-white font-mono disabled:bg-slate-100"
-                />
-              </div>
-              {(!editingShop || !editingShop.authUid) && (
+          {/* STEP 1: DETAILS & PORTAL LOGIN */}
+          {formStep === 1 && (
+            <div className="space-y-4">
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-xs font-bold text-slate-700 mb-1">
-                    Temp Password *
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Shop Name *
                   </label>
-                  <div className="flex gap-1">
+                  <input
+                    type="text"
+                    required
+                    value={nameInput}
+                    onChange={(e) => setNameInput(e.target.value)}
+                    placeholder="e.g. Hetauda Mart"
+                    className="w-full px-3 py-2 border border-gray-200 rounded-xl text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Owner Name *
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={ownerNameInput}
+                    onChange={(e) => setOwnerNameInput(e.target.value)}
+                    placeholder="e.g. Ramesh Adhikari"
+                    className="w-full px-3 py-2 border border-gray-200 rounded-xl text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Phone Number *
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={phoneInput}
+                    onChange={(e) => setPhoneInput(e.target.value)}
+                    placeholder="+977 98XXXXXXXX"
+                    className="w-full px-3 py-2 border border-gray-200 rounded-xl text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Operational Zone
+                  </label>
+                  <input
+                    type="text"
+                    value={operationalZoneInput}
+                    onChange={(e) => setOperationalZoneInput(e.target.value)}
+                    placeholder="Hetauda Core"
+                    className="w-full px-3 py-2 border border-gray-200 rounded-xl text-sm"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Open Time
+                  </label>
+                  <input
+                    type="time"
+                    value={openTimeInput}
+                    onChange={(e) => setOpenTimeInput(e.target.value)}
+                    className="w-full px-3 py-2 border border-gray-200 rounded-xl text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Close Time
+                  </label>
+                  <input
+                    type="time"
+                    value={closeTimeInput}
+                    onChange={(e) => setCloseTimeInput(e.target.value)}
+                    className="w-full px-3 py-2 border border-gray-200 rounded-xl text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Prep Time (min)
+                  </label>
+                  <input
+                    type="number"
+                    min={2}
+                    max={60}
+                    value={prepTimeInput}
+                    onChange={(e) => setPrepTimeInput(e.target.value)}
+                    className="w-full px-3 py-2 border border-gray-200 rounded-xl text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Platform Fee (%)
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    max={100}
+                    step="0.5"
+                    value={platformFeePercentInput}
+                    onChange={(e) => setPlatformFeePercentInput(e.target.value)}
+                    className="w-full px-3 py-2 border border-gray-200 rounded-xl text-sm"
+                  />
+                </div>
+              </div>
+
+              {/* Shop Portal Login Box */}
+              <div className="p-4 rounded-2xl bg-emerald-50/70 border border-emerald-200 space-y-3">
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-1.5 text-xs font-bold text-emerald-900">
+                    <KeyRound size={15} />
+                    <span>Shop Portal Login Credentials (Firebase Auth)</span>
+                  </div>
+                  {editingShop?.authUid && (
+                    <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800">
+                      Auth Linked
+                    </span>
+                  )}
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">
+                      Shop Login ID *
+                    </label>
                     <input
                       type="text"
-                      required={!editingShop}
-                      value={tempPasswordInput}
-                      onChange={(e) => setTempPasswordInput(e.target.value)}
-                      placeholder="Min 6 chars"
-                      className="w-full px-2.5 py-2 border border-gray-200 rounded-xl text-sm bg-white font-mono"
+                      disabled={!!editingShop?.authUid}
+                      value={loginIdInput}
+                      onChange={(e) => setLoginIdInput(e.target.value)}
+                      placeholder="e.g. hetauda_mart"
+                      className="w-full px-3 py-2 border border-gray-200 rounded-xl text-sm bg-white font-mono disabled:bg-slate-100"
+                    />
+                  </div>
+
+                  {(!editingShop || !editingShop.authUid) && (
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 mb-1">
+                        Password (Visible — copy before saving) *
+                      </label>
+                      <div className="flex gap-1.5">
+                        <div className="relative flex-1">
+                          <input
+                            type={showPassword ? 'text' : 'password'}
+                            value={tempPasswordInput}
+                            onChange={(e) => setTempPasswordInput(e.target.value)}
+                            placeholder="Min 6 chars"
+                            className="w-full pl-3 pr-9 py-2 border border-gray-200 rounded-xl text-sm bg-white font-mono"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => setShowPassword((v) => !v)}
+                            className="absolute right-2.5 top-2.5 text-slate-400 hover:text-slate-700"
+                            title={showPassword ? 'Hide' : 'Show'}
+                          >
+                            {showPassword ? <EyeOff size={15} /> : <Eye size={15} />}
+                          </button>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setTempPasswordInput(generateTempPassword())}
+                          className="px-3 py-2 rounded-xl bg-slate-900 text-white text-xs font-semibold shrink-0"
+                        >
+                          Generate
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              <div className="flex flex-wrap gap-4">
+                <label className="inline-flex items-center gap-2 text-xs font-semibold text-slate-800 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={isOpenInput}
+                    onChange={(e) => setIsOpenInput(e.target.checked)}
+                    className="w-4 h-4 accent-[#25A689]"
+                  />
+                  Shop Open
+                </label>
+                <label className="inline-flex items-center gap-2 text-xs font-semibold text-slate-800 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={isAcceptingInput}
+                    onChange={(e) => setIsAcceptingInput(e.target.checked)}
+                    className="w-4 h-4 accent-[#25A689]"
+                  />
+                  Accepting Orders
+                </label>
+                <label className="inline-flex items-center gap-2 text-xs font-semibold text-slate-800 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={isActiveInput}
+                    onChange={(e) => setIsActiveInput(e.target.checked)}
+                    className="w-4 h-4 accent-[#25A689]"
+                  />
+                  Account Active
+                </label>
+              </div>
+            </div>
+          )}
+
+          {/* STEP 2: REAL GOOGLE MAPS LOCATION */}
+          {formStep === 2 && (
+            <div className="space-y-4">
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Street / Ward Address *
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={addressInput}
+                    onChange={(e) => setAddressInput(e.target.value)}
+                    placeholder="School Road, Hetauda-4"
+                    className="w-full px-3 py-2 border border-gray-200 rounded-xl text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Landmark (Optional)
+                  </label>
+                  <input
+                    type="text"
+                    value={landmarkInput}
+                    onChange={(e) => setLandmarkInput(e.target.value)}
+                    placeholder="Opposite Huprachaur Ground"
+                    className="w-full px-3 py-2 border border-gray-200 rounded-xl text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Latitude
+                  </label>
+                  <input
+                    type="number"
+                    step="any"
+                    value={latInput}
+                    onChange={(e) => setLatInput(toSafeNumber(e.target.value, 27.4287))}
+                    className="w-full px-3 py-2 border border-gray-200 rounded-xl text-sm font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Longitude
+                  </label>
+                  <input
+                    type="number"
+                    step="any"
+                    value={lngInput}
+                    onChange={(e) => setLngInput(toSafeNumber(e.target.value, 85.0331))}
+                    className="w-full px-3 py-2 border border-gray-200 rounded-xl text-sm font-mono"
+                  />
+                </div>
+              </div>
+
+              <ShopMapPicker
+                latitude={latInput}
+                longitude={lngInput}
+                onChange={(lat, lng, resolvedAddress) => {
+                  setLatInput(lat);
+                  setLngInput(lng);
+                  if (resolvedAddress) setAddressInput(resolvedAddress);
+                }}
+              />
+            </div>
+          )}
+
+          {/* STEP 3: ASSIGN CATEGORIES & PRODUCTS */}
+          {formStep === 3 && (
+            <div className="space-y-4">
+              <div className="p-4 rounded-2xl border border-gray-200 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5">
+                    <Layers size={15} className="text-[#25A689]" />
+                    <span className="text-xs font-bold text-slate-900">
+                      Assign Categories ({assignedCategoriesInput.length} selected)
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <input
+                      type="text"
+                      value={inlineCategoryName}
+                      onChange={(e) => setInlineCategoryName(e.target.value)}
+                      placeholder="New category name..."
+                      className="px-2.5 py-1 text-xs border border-gray-200 rounded-lg"
                     />
                     <button
                       type="button"
-                      onClick={() => setTempPasswordInput(generateTempPassword())}
-                      className="px-2 py-1 rounded-xl bg-slate-900 text-white text-[10px] font-bold shrink-0"
+                      disabled={creatingInlineCat || !inlineCategoryName.trim()}
+                      onClick={handleCreateInlineCategory}
+                      className="px-2.5 py-1 text-xs font-semibold rounded-lg bg-slate-900 text-white disabled:opacity-50"
                     >
-                      Gen
+                      {creatingInlineCat ? 'Adding...' : '+ Create'}
                     </button>
                   </div>
                 </div>
-              )}
-            </div>
-          </div>
 
-          {/* Exact Location & Interactive Map Pin */}
-          <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200 space-y-3">
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-              <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1">
-                  Street / Ward Address *
-                </label>
-                <input
-                  type="text"
-                  required
-                  value={addressInput}
-                  onChange={(e) => setAddressInput(e.target.value)}
-                  placeholder="School Road, Hetauda-4"
-                  className="w-full px-3 py-2 border border-gray-200 rounded-xl text-sm bg-white"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1">
-                  Landmark (Optional)
-                </label>
-                <input
-                  type="text"
-                  value={landmarkInput}
-                  onChange={(e) => setLandmarkInput(e.target.value)}
-                  placeholder="Opposite Huprachaur Ground"
-                  className="w-full px-3 py-2 border border-gray-200 rounded-xl text-sm bg-white"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1">
-                  Latitude
-                </label>
-                <input
-                  type="number"
-                  step="any"
-                  value={latInput}
-                  onChange={(e) => setLatInput(toSafeNumber(e.target.value, 27.4287))}
-                  className="w-full px-3 py-2 border border-gray-200 rounded-xl text-sm bg-white font-mono"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1">
-                  Longitude
-                </label>
-                <input
-                  type="number"
-                  step="any"
-                  value={lngInput}
-                  onChange={(e) => setLngInput(toSafeNumber(e.target.value, 85.0331))}
-                  className="w-full px-3 py-2 border border-gray-200 rounded-xl text-sm bg-white font-mono"
-                />
-              </div>
-            </div>
-
-            <ShopMapPicker
-              latitude={latInput}
-              longitude={lngInput}
-              onChange={(lat, lng) => {
-                setLatInput(lat);
-                setLngInput(lng);
-              }}
-            />
-          </div>
-
-          {/* Assign Categories + Inline Create */}
-          <div className="p-4 rounded-2xl border border-gray-200 space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-1.5">
-                <Layers size={15} className="text-[#25A689]" />
-                <span className="text-xs font-black text-slate-900">
-                  Assign Categories ({assignedCategoriesInput.length} selected)
-                </span>
-              </div>
-              <div className="flex items-center gap-1.5">
-                <input
-                  type="text"
-                  value={inlineCategoryName}
-                  onChange={(e) => setInlineCategoryName(e.target.value)}
-                  placeholder="New category name..."
-                  className="px-2.5 py-1 text-xs border border-gray-200 rounded-lg"
-                />
-                <button
-                  type="button"
-                  disabled={creatingInlineCat || !inlineCategoryName.trim()}
-                  onClick={handleCreateInlineCategory}
-                  className="px-2.5 py-1 text-xs font-bold rounded-lg bg-slate-900 text-white disabled:opacity-50"
-                >
-                  {creatingInlineCat ? 'Adding...' : '+ Create'}
-                </button>
-              </div>
-            </div>
-
-            <div className="flex flex-wrap gap-1.5 max-h-32 overflow-y-auto">
-              {categories.map((cat) => {
-                const selected = assignedCategoriesInput.includes(cat.id);
-                return (
-                  <button
-                    key={cat.id}
-                    type="button"
-                    onClick={() =>
-                      setAssignedCategoriesInput((prev) =>
-                        selected ? prev.filter((id) => id !== cat.id) : [...prev, cat.id]
-                      )
-                    }
-                    className={`px-2.5 py-1 rounded-lg text-xs font-bold border ${
-                      selected
-                        ? 'bg-[#25A689] text-white border-[#25A689]'
-                        : 'bg-slate-50 text-slate-700 border-slate-200'
-                    }`}
-                  >
-                    {cat.name}
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-
-          {/* Assign Individual Master Products */}
-          <div className="p-4 rounded-2xl border border-gray-200 space-y-2.5">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-1.5">
-                <Package size={15} className="text-[#F26A1B]" />
-                <span className="text-xs font-black text-slate-900">
-                  Assign Individual Products ({assignedProductIdsInput.length} selected)
-                </span>
-              </div>
-              <input
-                type="text"
-                value={productPickerSearch}
-                onChange={(e) => setProductPickerSearch(e.target.value)}
-                placeholder="Search master products..."
-                className="px-2.5 py-1 text-xs border border-gray-200 rounded-lg w-52"
-              />
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 max-h-40 overflow-y-auto">
-              {filteredMasterProducts.map((p) => {
-                const checked = assignedProductIdsInput.includes(p.id);
-                return (
-                  <label
-                    key={p.id}
-                    className={`flex items-center justify-between p-2 rounded-lg border text-xs cursor-pointer ${
-                      checked
-                        ? 'bg-orange-50 border-[#F26A1B]'
-                        : 'bg-white border-gray-200'
-                    }`}
-                  >
-                    <div className="flex items-center gap-2 min-w-0">
-                      <input
-                        type="checkbox"
-                        checked={checked}
-                        onChange={() =>
-                          setAssignedProductIdsInput((prev) =>
-                            checked ? prev.filter((id) => id !== p.id) : [...prev, p.id]
+                <div className="flex flex-wrap gap-1.5 max-h-36 overflow-y-auto">
+                  {categories.map((cat) => {
+                    const selected = assignedCategoriesInput.includes(cat.id);
+                    return (
+                      <button
+                        key={cat.id}
+                        type="button"
+                        onClick={() =>
+                          setAssignedCategoriesInput((prev) =>
+                            selected ? prev.filter((id) => id !== cat.id) : [...prev, cat.id]
                           )
                         }
-                        className="accent-[#F26A1B]"
-                      />
-                      <span className="font-bold text-slate-800 truncate">{p.name}</span>
-                    </div>
-                    <span className="text-slate-500 font-semibold shrink-0 ml-2">
-                      {formatRs(p.sellingPrice)}
-                    </span>
-                  </label>
-                );
-              })}
-            </div>
-          </div>
+                        className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold border ${
+                          selected
+                            ? 'bg-[#25A689] text-white border-[#25A689]'
+                            : 'bg-slate-50 text-slate-700 border-slate-200'
+                        }`}
+                      >
+                        {cat.name}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
 
-          <div className="flex justify-end gap-2 pt-2 border-t border-gray-100">
-            <button
-              type="button"
-              onClick={() => setShowShopForm(false)}
-              className="px-4 py-2 rounded-xl text-xs font-bold bg-slate-100 text-slate-700"
-            >
-              Cancel
-            </button>
-            <button
-              type="submit"
-              disabled={isSaving}
-              className="px-5 py-2 rounded-xl text-xs font-bold bg-[#25A689] text-white disabled:opacity-60"
-            >
-              {isSaving ? 'Saving...' : editingShop ? 'Update Shop' : 'Create Shop'}
-            </button>
+              <div className="p-4 rounded-2xl border border-gray-200 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5">
+                    <Package size={15} className="text-[#F26A1B]" />
+                    <span className="text-xs font-bold text-slate-900">
+                      Assign Individual Products ({assignedProductIdsInput.length} selected)
+                    </span>
+                  </div>
+                  <input
+                    type="text"
+                    value={productPickerSearch}
+                    onChange={(e) => setProductPickerSearch(e.target.value)}
+                    placeholder="Search master products..."
+                    className="px-2.5 py-1 text-xs border border-gray-200 rounded-lg w-52"
+                  />
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 max-h-44 overflow-y-auto">
+                  {filteredMasterProducts.map((p) => {
+                    const checked = assignedProductIdsInput.includes(p.id);
+                    return (
+                      <label
+                        key={p.id}
+                        className={`flex items-center justify-between p-2 rounded-lg border text-xs cursor-pointer ${
+                          checked
+                            ? 'bg-orange-50 border-[#F26A1B]'
+                            : 'bg-white border-gray-200'
+                        }`}
+                      >
+                        <div className="flex items-center gap-2 min-w-0">
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={() =>
+                              setAssignedProductIdsInput((prev) =>
+                                checked ? prev.filter((id) => id !== p.id) : [...prev, p.id]
+                              )
+                            }
+                            className="accent-[#F26A1B]"
+                          />
+                          <span className="font-semibold text-slate-800 truncate">{p.name}</span>
+                        </div>
+                        <span className="text-slate-500 font-medium shrink-0 ml-2">
+                          {formatRs(p.sellingPrice)}
+                        </span>
+                      </label>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* Footer Navigation */}
+          <div className="flex items-center justify-between pt-3 border-t border-gray-100">
+            <div>
+              {formStep > 1 && (
+                <button
+                  type="button"
+                  onClick={() => setFormStep((formStep - 1) as 1 | 2)}
+                  className="px-4 py-2 rounded-xl text-xs font-semibold bg-slate-100 text-slate-700 inline-flex items-center gap-1"
+                >
+                  <ArrowLeft size={14} />
+                  Back
+                </button>
+              )}
+            </div>
+
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setShowShopForm(false)}
+                className="px-4 py-2 rounded-xl text-xs font-semibold bg-slate-100 text-slate-700"
+              >
+                Cancel
+              </button>
+
+              {formStep < 3 ? (
+                <button
+                  type="button"
+                  onClick={handleNextStep}
+                  className="px-5 py-2 rounded-xl text-xs font-bold bg-slate-900 text-white inline-flex items-center gap-1"
+                >
+                  Next
+                  <ArrowRight size={14} />
+                </button>
+              ) : (
+                <button
+                  type="submit"
+                  disabled={isSaving}
+                  className="px-5 py-2 rounded-xl text-xs font-bold bg-[#25A689] text-white disabled:opacity-60"
+                >
+                  {isSaving
+                    ? 'Saving...'
+                    : editingShop
+                    ? 'Save Shop Changes'
+                    : 'Create Shop & Account'}
+                </button>
+              )}
+            </div>
           </div>
         </form>
       </div>
@@ -798,31 +929,46 @@ export const ShopsModule: React.FC = () => {
       {provisionedNotice && (
         <div className="p-4 rounded-2xl bg-emerald-50 border border-emerald-300 flex flex-wrap items-center justify-between gap-3 text-xs">
           <div>
-            <p className="font-black text-emerald-900">
-              Shop Portal Account Created for {provisionedNotice.shopName}
+            <p className="font-bold text-emerald-900">
+              Shop Portal Account Ready for {provisionedNotice.shopName}
             </p>
-            <p className="text-emerald-800 mt-0.5 font-mono">
-              Login ID: <strong>{provisionedNotice.loginId}</strong> | Temporary Password:{' '}
-              <strong>{provisionedNotice.password}</strong> (Copy now — passwords are not stored in Firestore)
+            <p className="text-emerald-800 mt-1 font-mono">
+              Login ID: <strong>{provisionedNotice.loginId}</strong> | Password:{' '}
+              <strong>{provisionedNotice.password}</strong>
             </p>
           </div>
-          <button
-            onClick={() => setProvisionedNotice(null)}
-            className="px-3 py-1.5 rounded-xl bg-emerald-700 text-white font-bold"
-          >
-            Dismiss
-          </button>
+          <div className="flex items-center gap-2">
+            <button
+              onClick={() => {
+                navigator.clipboard?.writeText(
+                  `Gozi Shop Portal\nLogin ID: ${provisionedNotice.loginId}\nPassword: ${provisionedNotice.password}`
+                );
+                setCopiedCreds(true);
+                setTimeout(() => setCopiedCreds(false), 2000);
+              }}
+              className="px-3 py-1.5 rounded-xl bg-white border border-emerald-300 text-emerald-800 font-semibold inline-flex items-center gap-1"
+            >
+              {copiedCreds ? <Check size={13} /> : <Copy size={13} />}
+              {copiedCreds ? 'Copied' : 'Copy Credentials'}
+            </button>
+            <button
+              onClick={() => setProvisionedNotice(null)}
+              className="px-3 py-1.5 rounded-xl bg-emerald-700 text-white font-semibold"
+            >
+              Done
+            </button>
+          </div>
         </div>
       )}
 
       {/* Header */}
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
-          <h2 className="text-xl font-black text-slate-900">
-            Partner Shops & Master Catalog Mapping
+          <h2 className="text-xl font-bold text-slate-900">
+            Partner Shops &amp; Master Catalog Mapping
           </h2>
           <p className="text-xs text-slate-500 mt-0.5">
-            Assign categories or individual products from the Master Catalog to nearby partner shops.
+            Create partner shop accounts, pin exact Google Maps locations, and assign catalog items.
           </p>
         </div>
 
@@ -833,7 +979,7 @@ export const ShopsModule: React.FC = () => {
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Search shops..."
+              placeholder="Search shops or Login ID..."
               className="pl-8 pr-3 py-2 border border-gray-200 rounded-xl text-xs bg-white w-52"
             />
           </div>
@@ -853,7 +999,7 @@ export const ShopsModule: React.FC = () => {
           <div className="w-12 h-12 rounded-2xl bg-emerald-50 text-[#25A689] flex items-center justify-center mx-auto">
             <Store size={24} />
           </div>
-          <h3 className="text-base font-black text-slate-900">No Partner Shops Added Yet</h3>
+          <h3 className="text-base font-bold text-slate-900">No Partner Shops Added Yet</h3>
           <p className="text-xs text-slate-500 max-w-md mx-auto">
             Add your local Hetauda grocery, stationery, tech, or essentials shops and assign categories or products from your Master Catalog.
           </p>
@@ -882,11 +1028,9 @@ export const ShopsModule: React.FC = () => {
                       <Store size={20} />
                     </div>
                     <div className="min-w-0">
-                      <h3 className="text-sm font-black text-slate-900 truncate">
-                        {shop.name}
-                      </h3>
+                      <h3 className="text-sm font-bold text-slate-900 truncate">{shop.name}</h3>
                       <p className="text-[11px] text-slate-500 font-medium truncate">
-                        {shop.ownerName} • {shop.shopNumber || 'SHOP'}
+                        {shop.ownerName} • Login: <span className="font-mono">{shop.loginId || 'Not set'}</span>
                       </p>
                     </div>
                   </div>
@@ -897,7 +1041,7 @@ export const ShopsModule: React.FC = () => {
                         : 'bg-red-100 text-red-700'
                     }`}
                   >
-                    {!shop.isActive ? 'Suspended' : shop.isOpen ? 'Open' : 'Closed'}
+                    {!shop.isActive ? 'Deactivated' : shop.isOpen ? 'Open' : 'Closed'}
                   </span>
                 </div>
 
@@ -919,31 +1063,31 @@ export const ShopsModule: React.FC = () => {
 
                 <div className="grid grid-cols-3 gap-2 pt-2 border-t border-gray-100 text-center">
                   <div>
-                    <p className="text-[10px] font-bold text-slate-400 uppercase">Gross Sales</p>
-                    <p className="text-xs font-black text-slate-900">
+                    <p className="text-[10px] font-semibold text-slate-400 uppercase">Gross Sales</p>
+                    <p className="text-xs font-bold text-slate-900">
                       {formatRs(shop.grossSales)}
                     </p>
                   </div>
                   <div>
-                    <p className="text-[10px] font-bold text-slate-400 uppercase">Pending</p>
-                    <p className="text-xs font-black text-amber-700">
+                    <p className="text-[10px] font-semibold text-slate-400 uppercase">Pending</p>
+                    <p className="text-xs font-bold text-amber-700">
                       {formatRs(shop.pendingPayout)}
                     </p>
                   </div>
                   <div>
-                    <p className="text-[10px] font-bold text-slate-400 uppercase">Orders</p>
-                    <p className="text-xs font-black text-emerald-700">
+                    <p className="text-[10px] font-semibold text-slate-400 uppercase">Orders</p>
+                    <p className="text-xs font-bold text-emerald-700">
                       {toSafePositiveInt(shop.completedOrders, 0)}
                     </p>
                   </div>
                 </div>
 
-                <div className="flex items-center justify-between pt-2 border-t border-gray-100 text-[11px] font-bold text-slate-600">
+                <div className="flex items-center justify-between pt-2 border-t border-gray-100 text-[11px] font-semibold text-slate-600">
                   <span>
                     {catCount} Categories • {prodCount} Direct Items
                   </span>
                   <span className="inline-flex items-center gap-1 text-[#25A689]">
-                    Open Shop <ArrowRight size={13} />
+                    Manage Shop <ArrowRight size={13} />
                   </span>
                 </div>
               </div>

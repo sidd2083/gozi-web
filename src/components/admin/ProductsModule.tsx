@@ -696,7 +696,7 @@ export const ProductsModule: React.FC = () => {
                               <img
                                 src={p.images[0]}
                                 alt={p.name || 'Product'}
-                                className="w-full h-full object-cover"
+                                className="w-full h-full object-contain p-0.5 bg-white"
                               />
                             ) : (
                               <Package size={20} className="text-gray-300" />
@@ -846,7 +846,7 @@ export const ProductsModule: React.FC = () => {
                 <img
                   src={detailProduct.images?.[0] || ''}
                   alt={detailProduct.name}
-                  className="w-full h-full object-cover"
+                  className="w-full h-full object-contain p-1 bg-white"
                 />
               </div>
               <div className="text-xs space-y-1">
@@ -1077,7 +1077,7 @@ export const ProductsModule: React.FC = () => {
                 {imageUrls[0] && (
                   <div className="w-14 h-14 rounded-xl overflow-hidden border shrink-0 bg-gray-50 relative group">
                     {/* eslint-disable-next-line @next/next/no-img-element */}
-                    <img src={imageUrls[0]} alt="preview" className="w-full h-full object-cover" />
+                    <img src={imageUrls[0]} alt="preview" className="w-full h-full object-contain p-1 bg-white" />
                     <button
                       type="button"
                       onClick={() => setImageUrls([])}

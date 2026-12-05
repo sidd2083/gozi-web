@@ -7,6 +7,7 @@
 export type OrderStatus =
   | 'pending'
   | 'queued_for_rider'
+  | 'needs_admin_intervention'
   | 'ready_to_deliver'
   | 'handover'
   | 'on_the_way'
@@ -87,8 +88,12 @@ export interface Order {
   riderDetails?: RiderDetails | null;
   storeId?: string;
   shopIds?: string[];
+  subOrderIds?: string[];
   pickupStops?: PickupStop[];
   platformFeeTotal?: number;
+  specialInstructions?: string;
+  failureReason?: string;
+  idempotencyKey?: string;
   cancelReason?: string;
   placedAt?: any;
   packedAt?: any;
@@ -238,6 +243,13 @@ export interface AppConfig {
     lat: number;
     lng: number;
   };
+  routingConfig?: {
+    maxShopClusterDistanceKm: number;
+    maxCustomerDistanceKm: number;
+    maxDeliveryTimeMinutes: number;
+    maxShopsPerOrder: number;
+    maxRiderDetourKm: number;
+  };
   updatedAt?: string;
 }
 
@@ -291,6 +303,7 @@ export interface GlobalAnalytics {
 export interface ShopStockEntry {
   inStock: boolean;
   stockCount: number;
+  reservedCount?: number;
   priceOverride?: number | null;
   updatedAt?: string;
 }
@@ -313,11 +326,18 @@ export interface Shop {
   openTime: string; // e.g. "06:00"
   closeTime: string; // e.g. "23:00"
   isOpen: boolean;
+  isAcceptingOrders?: boolean;
   isActive: boolean;
   latitude: number;
   longitude: number;
   address: string;
   landmark?: string;
+  operationalZone?: string;
+  prepTimeMinutes?: number;
+  // Independent Shop Auth (no plaintext passwords ever stored!)
+  loginId?: string;
+  authUid?: string;
+  mustChangePassword?: boolean;
   // Category & Single-Product Mapping from Master Catalog
   assignedCategories: string[]; // Array of Category IDs
   assignedProductIds: string[]; // Array of Master Product IDs
@@ -335,4 +355,137 @@ export interface Shop {
   payoutHistory?: ShopPayoutRecord[];
   createdAt: string;
   updatedAt: string;
+}
+
+// ---------------------------------------------------------------------
+// Multi-Shop Sub-Orders, Shop Auth Mapping & Immutable Financial Ledger
+// ---------------------------------------------------------------------
+
+export type SubOrderStatus =
+  | 'PENDING_ACCEPTANCE'
+  | 'ACCEPTED'
+  | 'PREPARING'
+  | 'PACKED'
+  | 'ASSIGNED_TO_RIDER'
+  | 'PICKED_UP'
+  | 'DELIVERED'
+  | 'REJECTED'
+  | 'CANCELLED'
+  | 'FAILED';
+
+export interface SubOrderItem {
+  productId: string;
+  name: string;
+  imageUrl: string;
+  unit: string;
+  qty: number;
+  unitPrice: number;
+  costPrice?: number;
+  subtotal: number;
+  categoryId?: string;
+  categoryName?: string;
+}
+
+export interface ReassignmentHistoryEntry {
+  fromShopId: string;
+  fromShopName: string;
+  toShopId?: string;
+  toShopName?: string;
+  reason: string;
+  at: string;
+}
+
+export interface SubOrder {
+  id: string;
+  subOrderNumber: string; // e.g. "G-1001-S1"
+  parentOrderId: string;
+  parentOrderNumber: string;
+  shopId: string;
+  shopName: string;
+  shopPhone?: string;
+  shopAddress: string;
+  shopLat: number;
+  shopLng: number;
+  stopOrder: number;
+  customerName: string;
+  customerPhone: string;
+  deliveryAddress: {
+    fullAddress: string;
+    landmark?: string;
+    lat: number;
+    lng: number;
+  };
+  items: SubOrderItem[];
+  subtotal: number;
+  platformFee: number;
+  shopEarnings: number;
+  specialInstructions?: string;
+  status: SubOrderStatus;
+  rejectReason?: string;
+  failureReason?: string;
+  stockReserved?: boolean;
+  stockCommitted?: boolean;
+  riderId?: string | null;
+  riderName?: string | null;
+  riderPhone?: string | null;
+  reassignmentHistory?: ReassignmentHistoryEntry[];
+  acceptedAt?: string;
+  preparingAt?: string;
+  packedAt?: string;
+  pickedUpAt?: string;
+  deliveredAt?: string;
+  deliveredDate?: string;
+  cancelledAt?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ShopAccountMapping {
+  uid: string;
+  shopId: string;
+  loginId: string;
+  email: string;
+  isActive: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ShopLedgerEntry {
+  id: string;
+  shopId: string;
+  subOrderId: string;
+  subOrderNumber: string;
+  parentOrderId: string;
+  parentOrderNumber: string;
+  type: 'ORDER_DELIVERED' | 'REFUND_ADJUSTMENT' | 'PAYOUT_SETTLED';
+  grossSales: number;
+  commissionDeducted: number;
+  refundAdjustment: number;
+  netEarnings: number;
+  itemsSummary: Array<{
+    productId: string;
+    name: string;
+    qty: number;
+    revenue: number;
+  }>;
+  deliveredDate: string; // YYYY-MM-DD
+  createdAt: string;
+}
+
+export interface StockAdjustmentLog {
+  id: string;
+  shopId: string;
+  productId: string;
+  productName: string;
+  delta: number;
+  previousStock: number;
+  newStock: number;
+  reason:
+    | 'MANUAL_ADJUSTMENT'
+    | 'ORDER_ACCEPTED_RESERVE'
+    | 'ORDER_PICKED_UP_COMMIT'
+    | 'ORDER_RELEASE_RESERVATION';
+  actorUid: string;
+  referenceId?: string;
+  createdAt: string;
 }

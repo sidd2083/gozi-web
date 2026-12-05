@@ -1,19 +1,230 @@
 rules_version = '2';
+
+// ===============================================================
+// Assumed Data Model (Gozi Multi-Shop Platform)
+// ===============================================================
+//
+// Collection: shopAccounts/{uid}
+// Document ID: Firebase Auth UID of the partner shop account
+// Fields:
+//   - uid: string (required, immutable, matches document ID)
+//   - shopId: string (required, 1..128 chars)
+//   - loginId: string (required, 3..128 chars)
+//   - email: string (required, 3..254 chars)
+//   - isActive: bool (required)
+//   - createdAt: string (required, immutable, 1..64 chars)
+//   - updatedAt: string (required, 1..64 chars)
+//
+// Collection: shops/{shopId}
+// Document ID: Shop ID
+// Shop-owner updatable fields:
+//   - isAcceptingOrders: bool (optional)
+//   - isOpen: bool (optional)
+//   - shopStock: map (optional)
+//   - updatedAt: string (optional, <= 64 chars)
+//
+// Collection: subOrders/{subOrderId}
+// Document ID: Sub-order ID
+// Shop-owner updatable fields:
+//   - status: string (required, one of ['ACCEPTED', 'PREPARING', 'PACKED', 'REJECTED'])
+//   - rejectReason: string (optional, <= 500 chars)
+//   - stockReserved: bool (optional)
+//   - acceptedAt / preparingAt / packedAt / updatedAt: string (optional, <= 64 chars)
+//   - Immutable fields protected from shop-owner modification:
+//     id, subOrderNumber, parentOrderId, parentOrderNumber, shopId, items,
+//     subtotal, platformFee, shopEarnings, createdAt
+//
+// Collection: shopLedger/{entryId}
+// Document ID: Ledger entry ID (immutable financial ledger)
+// Fields:
+//   - id, shopId, subOrderId, subOrderNumber, parentOrderId, parentOrderNumber: string
+//   - type: string ('ORDER_DELIVERED' | 'REFUND_ADJUSTMENT' | 'PAYOUT_SETTLED')
+//   - grossSales, commissionDeducted, refundAdjustment, netEarnings: number
+//   - itemsSummary: list (<= 200 items)
+//   - deliveredDate, createdAt: string
+//
+// Collection: stockLogs/{logId}
+// Document ID: Stock adjustment audit log ID (immutable)
+// Fields:
+//   - id, shopId, productId, productName, actorUid, createdAt: string
+//   - delta, previousStock, newStock: number
+//   - reason: string ('MANUAL_ADJUSTMENT' | 'ORDER_ACCEPTED_RESERVE' | 'ORDER_PICKED_UP_COMMIT' | 'ORDER_RELEASE_RESERVATION')
+//   - referenceId: string (optional, <= 128 chars)
+//
+// ===============================================================
+
 service cloud.firestore {
   match /databases/{database}/documents {
 
-    // Helper functions
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+
     function isAuthenticated() {
       return request.auth != null;
     }
 
-    function isAdmin() {
-      return isAuthenticated();
+    function isAdminUser() {
+      return request.auth != null &&
+             request.auth.token.email != null &&
+             !request.auth.token.email.matches('.*@shop\\.gozi\\.app$');
     }
+
+    function hasShopAccount() {
+      return request.auth != null &&
+             exists(/databases/$(database)/documents/shopAccounts/$(request.auth.uid));
+    }
+
+    function shopAccountData() {
+      return get(/databases/$(database)/documents/shopAccounts/$(request.auth.uid)).data;
+    }
+
+    function isActiveShopOwner(shopId) {
+      return hasShopAccount() &&
+             shopAccountData().isActive == true &&
+             shopAccountData().shopId == shopId;
+    }
+
+    function hasRequiredFields(data, fields) {
+      return data.keys().hasAll(fields);
+    }
+
+    function hasOnlyAllowedFields(data, fields) {
+      return data.keys().hasOnly(fields);
+    }
+
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    function validStringLength(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isValidOptionalString(data, field, minLen, maxLen) {
+      return !(field in data) ||
+             (data[field] is string &&
+              data[field].size() >= minLen &&
+              data[field].size() <= maxLen);
+    }
+
+    // ===============================================================
+    // Domain Validators
+    // ===============================================================
+
+    function isValidShopAccount(data, uid) {
+      return hasRequiredFields(data, ['uid', 'shopId', 'loginId', 'email', 'isActive', 'createdAt', 'updatedAt']) &&
+             hasOnlyAllowedFields(data, ['uid', 'shopId', 'loginId', 'email', 'isActive', 'createdAt', 'updatedAt']) &&
+             data.uid == uid &&
+             validStringLength(data.uid, 1, 128) &&
+             validStringLength(data.shopId, 1, 128) &&
+             validStringLength(data.loginId, 3, 128) &&
+             validStringLength(data.email, 3, 254) &&
+             data.isActive is bool &&
+             validStringLength(data.createdAt, 1, 64) &&
+             validStringLength(data.updatedAt, 1, 64);
+    }
+
+    function isValidShopOwnerUpdate() {
+      let data = request.resource.data;
+      return request.resource.data.diff(resource.data).affectedKeys()
+               .hasOnly(['isAcceptingOrders', 'isOpen', 'shopStock', 'updatedAt']) &&
+             (!('isAcceptingOrders' in data) || data.isAcceptingOrders is bool) &&
+             (!('isOpen' in data) || data.isOpen is bool) &&
+             (!('shopStock' in data) || data.shopStock is map) &&
+             isValidOptionalString(data, 'updatedAt', 1, 64);
+    }
+
+    function isValidShopSubOrderUpdate() {
+      let data = request.resource.data;
+      return data.status in ['ACCEPTED', 'PREPARING', 'PACKED', 'REJECTED'] &&
+             areImmutableFieldsUnchanged([
+               'id',
+               'subOrderNumber',
+               'parentOrderId',
+               'parentOrderNumber',
+               'shopId',
+               'items',
+               'subtotal',
+               'platformFee',
+               'shopEarnings',
+               'createdAt'
+             ]) &&
+             isValidOptionalString(data, 'rejectReason', 0, 500) &&
+             isValidOptionalString(data, 'updatedAt', 1, 64) &&
+             isValidOptionalString(data, 'acceptedAt', 1, 64) &&
+             isValidOptionalString(data, 'preparingAt', 1, 64) &&
+             isValidOptionalString(data, 'packedAt', 1, 64) &&
+             (!('stockReserved' in data) || data.stockReserved is bool);
+    }
+
+    function isValidShopLedgerEntry(data) {
+      return hasRequiredFields(data, [
+               'id', 'shopId', 'subOrderId', 'subOrderNumber',
+               'parentOrderId', 'parentOrderNumber', 'type',
+               'grossSales', 'commissionDeducted', 'refundAdjustment',
+               'netEarnings', 'itemsSummary', 'deliveredDate', 'createdAt'
+             ]) &&
+             hasOnlyAllowedFields(data, [
+               'id', 'shopId', 'subOrderId', 'subOrderNumber',
+               'parentOrderId', 'parentOrderNumber', 'type',
+               'grossSales', 'commissionDeducted', 'refundAdjustment',
+               'netEarnings', 'itemsSummary', 'deliveredDate', 'createdAt'
+             ]) &&
+             validStringLength(data.id, 1, 128) &&
+             validStringLength(data.shopId, 1, 128) &&
+             validStringLength(data.subOrderId, 1, 128) &&
+             validStringLength(data.subOrderNumber, 1, 64) &&
+             validStringLength(data.parentOrderId, 1, 128) &&
+             validStringLength(data.parentOrderNumber, 1, 64) &&
+             data.type in ['ORDER_DELIVERED', 'REFUND_ADJUSTMENT', 'PAYOUT_SETTLED'] &&
+             data.grossSales is number &&
+             data.commissionDeducted is number &&
+             data.refundAdjustment is number &&
+             data.netEarnings is number &&
+             data.itemsSummary is list &&
+             data.itemsSummary.size() <= 200 &&
+             validStringLength(data.deliveredDate, 1, 32) &&
+             validStringLength(data.createdAt, 1, 64);
+    }
+
+    function isValidStockLog(data) {
+      return hasRequiredFields(data, [
+               'id', 'shopId', 'productId', 'productName',
+               'delta', 'previousStock', 'newStock',
+               'reason', 'actorUid', 'createdAt'
+             ]) &&
+             hasOnlyAllowedFields(data, [
+               'id', 'shopId', 'productId', 'productName',
+               'delta', 'previousStock', 'newStock',
+               'reason', 'actorUid', 'referenceId', 'createdAt'
+             ]) &&
+             validStringLength(data.id, 1, 128) &&
+             validStringLength(data.shopId, 1, 128) &&
+             validStringLength(data.productId, 1, 128) &&
+             validStringLength(data.productName, 1, 200) &&
+             data.delta is number &&
+             data.previousStock is number &&
+             data.newStock is number &&
+             data.reason in [
+               'MANUAL_ADJUSTMENT',
+               'ORDER_ACCEPTED_RESERVE',
+               'ORDER_PICKED_UP_COMMIT',
+               'ORDER_RELEASE_RESERVATION'
+             ] &&
+             validStringLength(data.actorUid, 1, 128) &&
+             (!hasShopAccount() || data.actorUid == request.auth.uid) &&
+             isValidOptionalString(data, 'referenceId', 0, 128) &&
+             validStringLength(data.createdAt, 1, 64);
+    }
+
+    // ===============================================================
+    // Existing Consumer / Admin / Rider Collections
+    // ===============================================================
 
     // 1. Admins Collection
     match /admins/{email} {
-      allow read, write: if isAuthenticated();
+      allow read, write: if isAdminUser();
     }
 
     // 2. Settings Collection (appConfig, counters, store status)
@@ -60,9 +271,71 @@ service cloud.firestore {
       allow read, write: if true;
     }
 
-    // 10. Shops Collection (Partner Shops, Stock & Payout Ledger)
+    // ===============================================================
+    // Shop Isolation & Multi-Shop Collections
+    // ===============================================================
+
+    // 10. Shop Accounts Collection (Firebase Auth UID -> Shop ID mapping)
+    match /shopAccounts/{uid} {
+      allow read: if isAuthenticated() && (request.auth.uid == uid || isAdminUser());
+      allow create: if isAdminUser() && isValidShopAccount(request.resource.data, uid);
+      allow update: if isAdminUser() &&
+                       isValidShopAccount(request.resource.data, uid) &&
+                       areImmutableFieldsUnchanged(['uid', 'createdAt']);
+      allow delete: if isAdminUser();
+    }
+
+    // 11. Shops Collection (Partner Shops, Stock & Payout Ledger)
+    // Authenticated shop owners are strictly isolated to their own shop and
+    // operational/stock fields; unauthenticated consumer checkout transactions
+    // (request.auth == null) and admins retain full transaction access.
     match /shops/{shopId} {
-      allow read, write: if true;
+      allow read: if true;
+      allow create, delete: if isAdminUser();
+      allow update: if isAdminUser() ||
+                       (hasShopAccount() &&
+                        isActiveShopOwner(shopId) &&
+                        isValidShopOwnerUpdate()) ||
+                       request.auth == null;
+    }
+
+    // 12. Sub-Orders Collection (Shop-scoped order fulfillment)
+    match /subOrders/{subOrderId} {
+      allow read: if isAdminUser() ||
+                     (hasShopAccount() ? isActiveShopOwner(resource.data.shopId) : true);
+      allow create: if true;
+      allow update: if isAdminUser() ||
+                       (hasShopAccount()
+                         ? (isActiveShopOwner(resource.data.shopId) && isValidShopSubOrderUpdate())
+                         : true);
+      allow delete: if isAdminUser();
+    }
+
+    // 13. Shop Ledger Collection (Immutable financial ledger)
+    match /shopLedger/{entryId} {
+      allow read: if isAdminUser() ||
+                     (hasShopAccount() && isActiveShopOwner(resource.data.shopId));
+      allow create: if isAdminUser() && isValidShopLedgerEntry(request.resource.data);
+      allow update: if isAdminUser() &&
+                       isValidShopLedgerEntry(request.resource.data) &&
+                       areImmutableFieldsUnchanged(['id', 'shopId', 'createdAt']);
+      allow delete: if false;
+    }
+
+    // 14. Stock Logs Collection (Immutable inventory audit trail)
+    match /stockLogs/{logId} {
+      allow read: if isAdminUser() ||
+                     (hasShopAccount() && isActiveShopOwner(resource.data.shopId));
+      allow create: if (isAdminUser() ||
+                        (hasShopAccount() && isActiveShopOwner(request.resource.data.shopId)) ||
+                        request.auth == null) &&
+                       isValidStockLog(request.resource.data);
+      allow update, delete: if false;
+    }
+
+    // Default deny for any unmatched collections
+    match /{document=**} {
+      allow read, write: if false;
     }
   }
 }

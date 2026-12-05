@@ -26,6 +26,11 @@ import { db } from '@/lib/firebase';
 import { useGlobalLoading } from '@/lib/loadingBar';
 import { formatRs, toSafeNumber, toSafePositiveInt } from '@/lib/numberUtils';
 import { getNextShopNumber } from '@/services/counterService';
+import {
+  generateTempPassword,
+  normalizeLoginId,
+  provisionShopAuthAccount,
+} from '@/services/shopAuthService';
 import { Category, Product, Shop, ShopStockEntry } from '@/types';
 import { ShopMapPicker } from './ShopMapPicker';
 import { ShopDetailView } from './ShopDetailView';
@@ -51,11 +56,21 @@ export const ShopsModule: React.FC = () => {
   const [openTimeInput, setOpenTimeInput] = useState('06:00');
   const [closeTimeInput, setCloseTimeInput] = useState('23:00');
   const [isOpenInput, setIsOpenInput] = useState(true);
+  const [isAcceptingInput, setIsAcceptingInput] = useState(true);
   const [isActiveInput, setIsActiveInput] = useState(true);
   const [latInput, setLatInput] = useState(27.4287);
   const [lngInput, setLngInput] = useState(85.0331);
   const [addressInput, setAddressInput] = useState('School Road, Hetauda-4');
   const [landmarkInput, setLandmarkInput] = useState('');
+  const [operationalZoneInput, setOperationalZoneInput] = useState('Hetauda Core');
+  const [prepTimeInput, setPrepTimeInput] = useState('10');
+  const [loginIdInput, setLoginIdInput] = useState('');
+  const [tempPasswordInput, setTempPasswordInput] = useState('');
+  const [provisionedNotice, setProvisionedNotice] = useState<{
+    shopName: string;
+    loginId: string;
+    password: string;
+  } | null>(null);
   const [assignedCategoriesInput, setAssignedCategoriesInput] = useState<string[]>([]);
   const [assignedProductIdsInput, setAssignedProductIdsInput] = useState<string[]>([]);
   const [productPickerSearch, setProductPickerSearch] = useState('');
@@ -122,11 +137,16 @@ export const ShopsModule: React.FC = () => {
     setOpenTimeInput('06:00');
     setCloseTimeInput('23:00');
     setIsOpenInput(true);
+    setIsAcceptingInput(true);
     setIsActiveInput(true);
     setLatInput(27.4287);
     setLngInput(85.0331);
     setAddressInput('School Road, Hetauda-4');
     setLandmarkInput('');
+    setOperationalZoneInput('Hetauda Core');
+    setPrepTimeInput('10');
+    setLoginIdInput(`shop_${Math.floor(100 + Math.random() * 900)}`);
+    setTempPasswordInput(generateTempPassword());
     setAssignedCategoriesInput([]);
     setAssignedProductIdsInput([]);
     setProductPickerSearch('');
@@ -143,11 +163,16 @@ export const ShopsModule: React.FC = () => {
     setOpenTimeInput(shop.openTime || '06:00');
     setCloseTimeInput(shop.closeTime || '23:00');
     setIsOpenInput(shop.isOpen ?? true);
+    setIsAcceptingInput(shop.isAcceptingOrders ?? true);
     setIsActiveInput(shop.isActive ?? true);
     setLatInput(toSafeNumber(shop.latitude, 27.4287));
     setLngInput(toSafeNumber(shop.longitude, 85.0331));
     setAddressInput(shop.address || '');
     setLandmarkInput(shop.landmark || '');
+    setOperationalZoneInput(shop.operationalZone || 'Hetauda Core');
+    setPrepTimeInput(String(toSafePositiveInt(shop.prepTimeMinutes, 10)));
+    setLoginIdInput(shop.loginId || '');
+    setTempPasswordInput('');
     setAssignedCategoriesInput(shop.assignedCategories || []);
     setAssignedProductIdsInput(shop.assignedProductIds || []);
     setProductPickerSearch('');
@@ -231,11 +256,14 @@ export const ShopsModule: React.FC = () => {
             openTime: openTimeInput,
             closeTime: closeTimeInput,
             isOpen: isOpenInput,
+            isAcceptingOrders: isAcceptingInput,
             isActive: isActiveInput,
             latitude: toSafeNumber(latInput, 27.4287),
             longitude: toSafeNumber(lngInput, 85.0331),
             address: addressInput.trim(),
             landmark: landmarkInput.trim(),
+            operationalZone: operationalZoneInput.trim() || 'Hetauda Core',
+            prepTimeMinutes: toSafePositiveInt(prepTimeInput, 10),
             assignedCategories: assignedCategoriesInput,
             assignedProductIds: assignedProductIdsInput,
             shopStock: existingStock,
@@ -243,7 +271,23 @@ export const ShopsModule: React.FC = () => {
             platformFeeFlat: feeFlat,
             updatedAt: now,
           });
+          if (!editingShop.authUid && loginIdInput.trim() && tempPasswordInput.trim()) {
+            const creds = await provisionShopAuthAccount({
+              shopId: editingShop.id,
+              loginId: loginIdInput,
+              password: tempPasswordInput,
+              isActive: isActiveInput,
+            });
+            setProvisionedNotice({
+              shopName: nameInput.trim(),
+              loginId: creds.loginId,
+              password: tempPasswordInput,
+            });
+          }
         } else {
+          if (!loginIdInput.trim() || tempPasswordInput.length < 6) {
+            throw new Error('Shop Login ID and a temporary password (min 6 chars) are required.');
+          }
           const shopNumber = await getNextShopNumber();
           const shopId = `shop-${Date.now()}`;
           const newShop: Shop = {
@@ -255,11 +299,15 @@ export const ShopsModule: React.FC = () => {
             openTime: openTimeInput,
             closeTime: closeTimeInput,
             isOpen: isOpenInput,
+            isAcceptingOrders: isAcceptingInput,
             isActive: isActiveInput,
             latitude: toSafeNumber(latInput, 27.4287),
             longitude: toSafeNumber(lngInput, 85.0331),
             address: addressInput.trim(),
             landmark: landmarkInput.trim(),
+            operationalZone: operationalZoneInput.trim() || 'Hetauda Core',
+            prepTimeMinutes: toSafePositiveInt(prepTimeInput, 10),
+            loginId: normalizeLoginId(loginIdInput),
             assignedCategories: assignedCategoriesInput,
             assignedProductIds: assignedProductIdsInput,
             shopStock: existingStock,
@@ -276,6 +324,17 @@ export const ShopsModule: React.FC = () => {
             updatedAt: now,
           };
           await setDoc(doc(db, 'shops', shopId), newShop);
+          const creds = await provisionShopAuthAccount({
+            shopId,
+            loginId: loginIdInput,
+            password: tempPasswordInput,
+            isActive: isActiveInput,
+          });
+          setProvisionedNotice({
+            shopName: newShop.name,
+            loginId: creds.loginId,
+            password: tempPasswordInput,
+          });
         }
 
         setShowShopForm(false);
@@ -450,7 +509,16 @@ export const ShopsModule: React.FC = () => {
                 onChange={(e) => setIsOpenInput(e.target.checked)}
                 className="w-4 h-4 accent-[#25A689]"
               />
-              Shop is Currently Open (Accepting Orders)
+              Shop is Currently Open
+            </label>
+            <label className="inline-flex items-center gap-2 text-xs font-bold text-slate-800 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={isAcceptingInput}
+                onChange={(e) => setIsAcceptingInput(e.target.checked)}
+                className="w-4 h-4 accent-[#25A689]"
+              />
+              Accepting New Orders
             </label>
             <label className="inline-flex items-center gap-2 text-xs font-bold text-slate-800 cursor-pointer">
               <input
@@ -461,6 +529,78 @@ export const ShopsModule: React.FC = () => {
               />
               Shop Account Active
             </label>
+          </div>
+
+          {/* Operational Zone, Prep Time & Independent Shop Login Credentials */}
+          <div className="p-4 rounded-2xl bg-emerald-50/50 border border-emerald-200 space-y-3">
+            <p className="text-xs font-black text-emerald-900">
+              Operational Zone &amp; Shop Portal Account (Firebase Auth — Password is never stored in Firestore)
+            </p>
+            <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">
+                  Operational Zone
+                </label>
+                <input
+                  type="text"
+                  value={operationalZoneInput}
+                  onChange={(e) => setOperationalZoneInput(e.target.value)}
+                  placeholder="e.g. Hetauda Core"
+                  className="w-full px-3 py-2 border border-gray-200 rounded-xl text-sm bg-white"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">
+                  Avg Prep Time (min)
+                </label>
+                <input
+                  type="number"
+                  min={2}
+                  max={60}
+                  value={prepTimeInput}
+                  onChange={(e) => setPrepTimeInput(e.target.value)}
+                  className="w-full px-3 py-2 border border-gray-200 rounded-xl text-sm bg-white"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">
+                  Shop Login ID {editingShop?.authUid ? '(Provisioned)' : '*'}
+                </label>
+                <input
+                  type="text"
+                  disabled={!!editingShop?.authUid}
+                  required={!editingShop}
+                  value={loginIdInput}
+                  onChange={(e) => setLoginIdInput(e.target.value)}
+                  placeholder="e.g. hetauda_mart"
+                  className="w-full px-3 py-2 border border-gray-200 rounded-xl text-sm bg-white font-mono disabled:bg-slate-100"
+                />
+              </div>
+              {(!editingShop || !editingShop.authUid) && (
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">
+                    Temp Password *
+                  </label>
+                  <div className="flex gap-1">
+                    <input
+                      type="text"
+                      required={!editingShop}
+                      value={tempPasswordInput}
+                      onChange={(e) => setTempPasswordInput(e.target.value)}
+                      placeholder="Min 6 chars"
+                      className="w-full px-2.5 py-2 border border-gray-200 rounded-xl text-sm bg-white font-mono"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setTempPasswordInput(generateTempPassword())}
+                      className="px-2 py-1 rounded-xl bg-slate-900 text-white text-[10px] font-bold shrink-0"
+                    >
+                      Gen
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
           </div>
 
           {/* Exact Location & Interactive Map Pin */}
@@ -655,6 +795,26 @@ export const ShopsModule: React.FC = () => {
 
   return (
     <div className="space-y-6">
+      {provisionedNotice && (
+        <div className="p-4 rounded-2xl bg-emerald-50 border border-emerald-300 flex flex-wrap items-center justify-between gap-3 text-xs">
+          <div>
+            <p className="font-black text-emerald-900">
+              Shop Portal Account Created for {provisionedNotice.shopName}
+            </p>
+            <p className="text-emerald-800 mt-0.5 font-mono">
+              Login ID: <strong>{provisionedNotice.loginId}</strong> | Temporary Password:{' '}
+              <strong>{provisionedNotice.password}</strong> (Copy now — passwords are not stored in Firestore)
+            </p>
+          </div>
+          <button
+            onClick={() => setProvisionedNotice(null)}
+            className="px-3 py-1.5 rounded-xl bg-emerald-700 text-white font-bold"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
+
       {/* Header */}
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>

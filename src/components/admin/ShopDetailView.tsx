@@ -33,6 +33,12 @@ import { useAdminAuth } from '@/lib/AdminAuthContext';
 import { useGlobalLoading } from '@/lib/loadingBar';
 import { formatRs, toSafeNumber, toSafePositiveInt } from '@/lib/numberUtils';
 import { settleShopPayoutTx } from '@/services/orderTransactionService';
+import {
+  generateTempPassword,
+  provisionShopAuthAccount,
+  setShopAccountActiveStatus,
+  triggerShopPasswordReset,
+} from '@/services/shopAuthService';
 import { uploadImageDirect } from '@/services/uploadService';
 import { Category, Order, Product, Shop, ShopPayoutRecord, ShopStockEntry } from '@/types';
 
@@ -145,11 +151,50 @@ export const ShopDetailView: React.FC<ShopDetailViewProps> = ({
 
   const handleToggleShopFlag = async (field: 'isOpen' | 'isActive') => {
     await withLoading(async () => {
-      await updateDoc(doc(db, 'shops', shop.id), {
-        [field]: !shop[field],
-        updatedAt: new Date().toISOString(),
-      });
+      if (field === 'isActive') {
+        await setShopAccountActiveStatus(shop.id, shop.authUid, !shop.isActive);
+      } else {
+        await updateDoc(doc(db, 'shops', shop.id), {
+          isOpen: !shop.isOpen,
+          updatedAt: new Date().toISOString(),
+        });
+      }
     });
+  };
+
+  const handleResetOrReissueCredentials = async () => {
+    if (shop.loginId && shop.loginId.includes('@')) {
+      try {
+        await withLoading(() => triggerShopPasswordReset(shop.loginId!));
+        alert(`Password reset email sent to ${shop.loginId}`);
+        return;
+      } catch (err: any) {
+        alert(err?.message || 'Failed to send reset email');
+        return;
+      }
+    }
+
+    const nextLogin = window.prompt(
+      'Enter new Shop Login ID to issue fresh portal credentials:',
+      shop.loginId ? `${shop.loginId}_2` : `shop_${Math.floor(100 + Math.random() * 900)}`
+    );
+    if (!nextLogin?.trim()) return;
+    const tempPw = generateTempPassword();
+    try {
+      await withLoading(() =>
+        provisionShopAuthAccount({
+          shopId: shop.id,
+          loginId: nextLogin.trim(),
+          password: tempPw,
+          isActive: shop.isActive,
+        })
+      );
+      alert(
+        `New credentials issued!\nLogin ID: ${nextLogin.trim()}\nTemporary Password: ${tempPw}\n(Copy now — not stored in Firestore)`
+      );
+    } catch (err: any) {
+      alert(err?.message || 'Failed to provision new credentials');
+    }
   };
 
   const handleToggleCategory = async (categoryId: string) => {
@@ -321,6 +366,22 @@ export const ShopDetailView: React.FC<ShopDetailViewProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <button
+            onClick={() => handleToggleShopFlag('isActive')}
+            className={`px-3 py-2 rounded-xl text-xs font-bold border ${
+              shop.isActive
+                ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                : 'bg-red-50 text-red-700 border-red-200'
+            }`}
+          >
+            {shop.isActive ? 'Deactivate Account' : 'Activate Account'}
+          </button>
+          <button
+            onClick={handleResetOrReissueCredentials}
+            className="px-3 py-2 rounded-xl text-xs font-bold bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200"
+          >
+            Reset Password / ID
+          </button>
           <button
             onClick={() => handleToggleShopFlag('isOpen')}
             className={`px-3 py-2 rounded-xl text-xs font-bold border ${

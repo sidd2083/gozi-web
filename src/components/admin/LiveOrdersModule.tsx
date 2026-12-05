@@ -33,13 +33,18 @@ import {
   runTransaction
 } from 'firebase/firestore';
 import { db } from '@/lib/firebase';
-import { Order, OrderStatus, Rider } from '@/types';
+import { Order, OrderStatus, Rider, SubOrder } from '@/types';
 import { useGlobalLoading } from '@/lib/loadingBar';
 import {
   assignRiderTx,
   markOrderDeliveredTx,
   cancelOrderTx,
 } from '@/services/orderTransactionService';
+import {
+  assignRiderToClusterOrderTx,
+  markSubOrderDeliveredTx,
+  riderPickupSubOrderTx,
+} from '@/services/orderRoutingService';
 import {
   playFiveSecondBuzzAlert,
   unlockAudio,
@@ -67,6 +72,12 @@ const STATUS_CONFIG: Record<
     color: 'text-orange-700',
     bg: 'bg-orange-50',
     border: 'border-orange-300',
+  },
+  needs_admin_intervention: {
+    label: 'Needs Intervention',
+    color: 'text-red-800',
+    bg: 'bg-red-50',
+    border: 'border-red-300',
   },
   ready_to_deliver: {
     label: 'Ready to Deliver',
@@ -121,6 +132,7 @@ export const LiveOrdersModule: React.FC<LiveOrdersModuleProps> = ({
     'all' | 'pending' | 'ready_to_deliver' | 'handover' | 'delivered'
   >('all');
   const [orders, setOrders] = useState<Order[]>([]);
+  const [subOrdersByParent, setSubOrdersByParent] = useState<Record<string, SubOrder[]>>({});
   const [todayDelivered, setTodayDelivered] = useState<Order[]>([]);
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedOrder, setSelectedOrder] = useState<Order | null>(null);
@@ -141,6 +153,7 @@ export const LiveOrdersModule: React.FC<LiveOrdersModuleProps> = ({
       where('status', 'in', [
         'pending',
         'queued_for_rider',
+        'needs_admin_intervention',
         'placed',
         'packing',
         'ready_to_deliver',
@@ -206,6 +219,23 @@ export const LiveOrdersModule: React.FC<LiveOrdersModuleProps> = ({
     return () => unsubscribe();
   }, [soundEnabled, onActiveCountChange]);
 
+  // 1b. Real-Time Listener on Sub-Orders (Multi-Shop Fulfilment Monitoring)
+  useEffect(() => {
+    const unsub = onSnapshot(collection(db, 'subOrders'), (snap) => {
+      const grouped: Record<string, SubOrder[]> = {};
+      snap.docs.forEach((d) => {
+        const sub = { id: d.id, ...(d.data() as Omit<SubOrder, 'id'>) } as SubOrder;
+        if (!grouped[sub.parentOrderId]) grouped[sub.parentOrderId] = [];
+        grouped[sub.parentOrderId].push(sub);
+      });
+      Object.values(grouped).forEach((arr) =>
+        arr.sort((a, b) => (a.stopOrder || 0) - (b.stopOrder || 0))
+      );
+      setSubOrdersByParent(grouped);
+    });
+    return () => unsub();
+  }, []);
+
   // 2. Targeted Query for Today's Delivered Orders (Saves reads, no global scan)
   useEffect(() => {
     const todayStr = todayKey();
@@ -267,11 +297,16 @@ export const LiveOrdersModule: React.FC<LiveOrdersModuleProps> = ({
     }
   };
 
-  // Step 3: Assign Rider & Handover (atomic transaction)
+  // Step 3: Assign Rider & Handover (atomic transaction across parent + sub-orders)
   const handleAssignRiderAndHandover = async (orderId: string, rider: Rider) => {
     try {
       setIsProcessing(true);
-      await withLoading(() => assignRiderTx(orderId, rider.id, 'handover'));
+      const subs = subOrdersByParent[orderId] || [];
+      if (subs.length > 0) {
+        await withLoading(() => assignRiderToClusterOrderTx(orderId, rider.id));
+      } else {
+        await withLoading(() => assignRiderTx(orderId, rider.id, 'handover'));
+      }
       setAssigningRiderOrder(null);
     } catch (err: any) {
       console.error('Failed to assign rider:', err);
@@ -707,6 +742,135 @@ export const LiveOrdersModule: React.FC<LiveOrdersModuleProps> = ({
                 )}
               </div>
             </div>
+
+            {/* Failure / Intervention Alert */}
+            {selectedOrder.failureReason && (
+              <div className="p-4 rounded-2xl bg-red-50 border border-red-200 text-xs text-red-800 font-semibold">
+                <strong>Admin Intervention Required:</strong> {selectedOrder.failureReason}
+              </div>
+            )}
+
+            {/* Sub-Orders & Shop Fulfilment Breakdown */}
+            {(subOrdersByParent[selectedOrder.id] || []).length > 0 && (
+              <div className="space-y-2.5">
+                <div className="flex items-center justify-between">
+                  <h4 className="text-xs font-bold text-gray-700 uppercase tracking-wider">
+                    Partner Shop Sub-Orders ({(subOrdersByParent[selectedOrder.id] || []).length})
+                  </h4>
+                  {!selectedOrder.riderId && (
+                    <button
+                      disabled={isProcessing}
+                      onClick={async () => {
+                        try {
+                          setIsProcessing(true);
+                          await withLoading(() => assignRiderToClusterOrderTx(selectedOrder.id));
+                        } catch (err: any) {
+                          alert(err?.message || 'No available rider right now');
+                        } finally {
+                          setIsProcessing(false);
+                        }
+                      }}
+                      className="px-3 py-1.5 rounded-xl bg-purple-600 text-white text-[11px] font-bold hover:bg-purple-700"
+                    >
+                      Auto-Assign Best Rider
+                    </button>
+                  )}
+                </div>
+
+                <div className="space-y-2">
+                  {(subOrdersByParent[selectedOrder.id] || []).map((sub) => (
+                    <div
+                      key={sub.id}
+                      className="p-3.5 rounded-2xl border border-gray-200 bg-white space-y-2 text-xs"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <span className="font-black text-gray-900">
+                            Stop {sub.stopOrder}: {sub.shopName}
+                          </span>
+                          <span className="ml-2 text-[11px] text-gray-500 font-mono">
+                            #{sub.subOrderNumber}
+                          </span>
+                        </div>
+                        <span className="px-2.5 py-0.5 rounded-full bg-slate-100 text-slate-800 text-[10px] font-black">
+                          {sub.status.replace(/_/g, ' ')}
+                        </span>
+                      </div>
+
+                      <div className="flex flex-wrap gap-3 text-[11px] text-gray-600">
+                        <span>Subtotal: <strong>Rs. {sub.subtotal}</strong></span>
+                        <span>Gozi Fee: <strong>Rs. {sub.platformFee}</strong></span>
+                        <span>Shop Earnings: <strong>Rs. {sub.shopEarnings}</strong></span>
+                        <span>
+                          Stock:{' '}
+                          <strong>
+                            {sub.stockCommitted
+                              ? 'Committed'
+                              : sub.stockReserved
+                              ? 'Reserved'
+                              : 'Pending'}
+                          </strong>
+                        </span>
+                      </div>
+
+                      {sub.rejectReason && (
+                        <p className="text-[11px] text-red-700 font-semibold">
+                          Rejection Reason: {sub.rejectReason}
+                        </p>
+                      )}
+
+                      {sub.reassignmentHistory && sub.reassignmentHistory.length > 0 && (
+                        <div className="text-[11px] text-amber-800 bg-amber-50 p-2 rounded-lg">
+                          Reassigned from {sub.reassignmentHistory[0].fromShopName} (
+                          {sub.reassignmentHistory[0].reason})
+                        </div>
+                      )}
+
+                      <div className="flex flex-wrap gap-2 pt-1">
+                        {(sub.status === 'PACKED' || sub.status === 'ASSIGNED_TO_RIDER') && (
+                          <button
+                            disabled={isProcessing}
+                            onClick={async () => {
+                              try {
+                                setIsProcessing(true);
+                                await withLoading(() =>
+                                  riderPickupSubOrderTx(sub.id, sub.riderId || selectedOrder.riderId || 'admin', 'admin')
+                                );
+                              } catch (err: any) {
+                                alert(err?.message || 'Failed to mark picked up');
+                              } finally {
+                                setIsProcessing(false);
+                              }
+                            }}
+                            className="px-2.5 py-1 rounded-lg bg-teal-600 text-white text-[11px] font-bold"
+                          >
+                            Mark Rider Picked Up
+                          </button>
+                        )}
+                        {sub.status === 'PICKED_UP' && (
+                          <button
+                            disabled={isProcessing}
+                            onClick={async () => {
+                              try {
+                                setIsProcessing(true);
+                                await withLoading(() => markSubOrderDeliveredTx(sub.id));
+                              } catch (err: any) {
+                                alert(err?.message || 'Failed to mark delivered');
+                              } finally {
+                                setIsProcessing(false);
+                              }
+                            }}
+                            className="px-2.5 py-1 rounded-lg bg-emerald-600 text-white text-[11px] font-bold"
+                          >
+                            Mark Sub-Order Delivered
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
 
             {/* Items Table */}
             <div>

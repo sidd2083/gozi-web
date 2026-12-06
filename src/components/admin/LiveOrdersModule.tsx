@@ -1,23 +1,24 @@
 'use client';
 
-import React, { useState, useEffect, useRef, useCallback } from 'react';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
 import {
   Package,
   Phone,
   MapPin,
   Clock,
   CheckCircle,
-  XCircle,
   Bike,
   ChevronDown,
-  ChevronUp,
   ExternalLink,
   Search,
   Volume2,
   VolumeX,
   AlertTriangle,
   User,
-  DollarSign
+  Store,
+  RefreshCw,
+  ArrowRightLeft,
+  ShieldAlert,
 } from 'lucide-react';
 import {
   collection,
@@ -26,49 +27,98 @@ import {
   onSnapshot,
   doc,
   updateDoc,
-  increment,
-  setDoc,
-  getDoc,
-  serverTimestamp,
-  runTransaction
 } from 'firebase/firestore';
 import { db } from '@/lib/firebase';
-import { Order, OrderStatus, Rider, SubOrder } from '@/types';
+import { Order, OrderStatus, Rider, Shop, SubOrder, Category } from '@/types';
+import { useAdminAuth } from '@/lib/AdminAuthContext';
 import { useGlobalLoading } from '@/lib/loadingBar';
+import { evaluateShopAvailability, stripUndefinedDeep } from '@/lib/orderStateMachine';
 import {
   assignRiderTx,
   markOrderDeliveredTx,
   cancelOrderTx,
 } from '@/services/orderTransactionService';
 import {
+  adminReassignSubOrderToShopTx,
   assignRiderToClusterOrderTx,
+  markOrderFailedTx,
   markSubOrderDeliveredTx,
+  processPendingSubOrderTimeoutsAndClosures,
   riderPickupSubOrderTx,
 } from '@/services/orderRoutingService';
 import {
   playFiveSecondBuzzAlert,
   unlockAudio,
   setAudioMuted,
-  isAudioMuted,
 } from '@/lib/soundAlert';
 
 function todayKey(): string {
   const d = new Date();
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(
+    d.getDate()
+  ).padStart(2, '0')}`;
 }
 
 const STATUS_CONFIG: Record<
-  OrderStatus,
+  string,
   { label: string; color: string; bg: string; border: string }
 > = {
   pending: {
-    label: 'Pending (New)',
+    label: 'Pending / Waiting Shop',
     color: 'text-amber-700',
     bg: 'bg-amber-50',
     border: 'border-amber-300',
   },
+  placed: {
+    label: 'Order Placed',
+    color: 'text-amber-700',
+    bg: 'bg-amber-50',
+    border: 'border-amber-300',
+  },
+  finding_shops: {
+    label: 'Finding Shops',
+    color: 'text-amber-700',
+    bg: 'bg-amber-50',
+    border: 'border-amber-300',
+  },
+  pending_acceptance: {
+    label: 'Pending Acceptance',
+    color: 'text-amber-800',
+    bg: 'bg-amber-50',
+    border: 'border-amber-300',
+  },
+  shop_accepted: {
+    label: 'Shop Accepted',
+    color: 'text-sky-700',
+    bg: 'bg-sky-50',
+    border: 'border-sky-300',
+  },
+  preparing: {
+    label: 'Preparing',
+    color: 'text-indigo-700',
+    bg: 'bg-indigo-50',
+    border: 'border-indigo-300',
+  },
+  packing: {
+    label: 'Packing',
+    color: 'text-indigo-700',
+    bg: 'bg-indigo-50',
+    border: 'border-indigo-300',
+  },
+  packed: {
+    label: 'Packed',
+    color: 'text-blue-700',
+    bg: 'bg-blue-50',
+    border: 'border-blue-300',
+  },
   queued_for_rider: {
-    label: 'Queued for Rider',
+    label: 'Waiting for Rider',
+    color: 'text-orange-700',
+    bg: 'bg-orange-50',
+    border: 'border-orange-300',
+  },
+  waiting_for_rider: {
+    label: 'Waiting for Rider',
     color: 'text-orange-700',
     bg: 'bg-orange-50',
     border: 'border-orange-300',
@@ -80,16 +130,28 @@ const STATUS_CONFIG: Record<
     border: 'border-red-300',
   },
   ready_to_deliver: {
-    label: 'Ready to Deliver',
+    label: 'Packed / Ready for Rider',
     color: 'text-blue-700',
     bg: 'bg-blue-50',
     border: 'border-blue-300',
   },
-  handover: {
-    label: 'Handover to Rider',
+  rider_assigned: {
+    label: 'Rider Assigned',
     color: 'text-purple-700',
     bg: 'bg-purple-50',
     border: 'border-purple-300',
+  },
+  handover: {
+    label: 'Rider Assigned / Handover',
+    color: 'text-purple-700',
+    bg: 'bg-purple-50',
+    border: 'border-purple-300',
+  },
+  picked_up: {
+    label: 'Picked Up',
+    color: 'text-teal-700',
+    bg: 'bg-teal-50',
+    border: 'border-teal-300',
   },
   on_the_way: {
     label: 'On The Way',
@@ -115,7 +177,31 @@ const STATUS_CONFIG: Record<
     bg: 'bg-red-50',
     border: 'border-red-300',
   },
+  rejected: {
+    label: 'Rejected',
+    color: 'text-red-700',
+    bg: 'bg-red-50',
+    border: 'border-red-300',
+  },
+  failed: {
+    label: 'Failed',
+    color: 'text-red-800',
+    bg: 'bg-red-50',
+    border: 'border-red-300',
+  },
 };
+
+type LiveTabKey =
+  | 'all'
+  | 'pending'
+  | 'accepted'
+  | 'preparing'
+  | 'ready_to_deliver'
+  | 'waiting_rider'
+  | 'handover'
+  | 'intervention'
+  | 'delivered'
+  | 'cancelled';
 
 interface LiveOrdersModuleProps {
   riders: Rider[];
@@ -126,38 +212,68 @@ export const LiveOrdersModule: React.FC<LiveOrdersModuleProps> = ({
   riders,
   onActiveCountChange,
 }) => {
+  const { adminStatus } = useAdminAuth();
   const { withLoading } = useGlobalLoading();
-  // Tabs: all, pending, ready_to_deliver, handover, delivered (today)
-  const [activeTab, setActiveTab] = useState<
-    'all' | 'pending' | 'ready_to_deliver' | 'handover' | 'delivered'
-  >('all');
+  const actorEmail = adminStatus?.email || 'admin';
+
+  const [activeTab, setActiveTab] = useState<LiveTabKey>('all');
   const [orders, setOrders] = useState<Order[]>([]);
   const [subOrdersByParent, setSubOrdersByParent] = useState<Record<string, SubOrder[]>>({});
   const [todayDelivered, setTodayDelivered] = useState<Order[]>([]);
+  const [todayCancelled, setTodayCancelled] = useState<Order[]>([]);
+  const [shops, setShops] = useState<Shop[]>([]);
+  const [categories, setCategories] = useState<Category[]>([]);
+
+  // Search & Filters
   const [searchQuery, setSearchQuery] = useState('');
-  const [selectedOrder, setSelectedOrder] = useState<Order | null>(null);
+  const [shopFilter, setShopFilter] = useState('all');
+  const [riderFilter, setRiderFilter] = useState('all');
+  const [categoryFilter, setCategoryFilter] = useState('all');
+  const [paymentFilter, setPaymentFilter] = useState<'all' | 'pending' | 'collected'>('all');
+  const [dateFilter, setDateFilter] = useState('');
+
+  // Modals & Actions
+  const [selectedOrderId, setSelectedOrderId] = useState<string | null>(null);
   const [assigningRiderOrder, setAssigningRiderOrder] = useState<Order | null>(null);
   const [cancelModalOrder, setCancelModalOrder] = useState<Order | null>(null);
   const [cancelReasonText, setCancelReasonText] = useState('');
+  const [failModalOrder, setFailModalOrder] = useState<Order | null>(null);
+  const [failReasonText, setFailReasonText] = useState('');
+  const [reassignSubOrder, setReassignSubOrder] = useState<SubOrder | null>(null);
+  const [reassignTargetShopId, setReassignTargetShopId] = useState('');
+  const [reassignReason, setReassignReason] = useState('');
+
   const [isProcessing, setIsProcessing] = useState(false);
+  const [sweepNotice, setSweepNotice] = useState<string | null>(null);
   const [soundEnabled, setSoundEnabled] = useState(true);
 
-  // Track seen order IDs so initial page load does NOT false-buzz
   const seenOrderIdsRef = useRef<Set<string>>(new Set());
   const initialLoadRef = useRef(true);
+  const soundEnabledRef = useRef(soundEnabled);
+  useEffect(() => {
+    soundEnabledRef.current = soundEnabled;
+  }, [soundEnabled]);
 
-  // 1. Quota-Safe Real-Time Listener on Non-Terminal Orders
+  // 1. Live non-terminal orders listener
   useEffect(() => {
     const q = query(
       collection(db, 'orders'),
       where('status', 'in', [
         'pending',
-        'queued_for_rider',
-        'needs_admin_intervention',
         'placed',
+        'finding_shops',
+        'pending_acceptance',
+        'shop_accepted',
+        'preparing',
         'packing',
+        'packed',
+        'queued_for_rider',
+        'waiting_for_rider',
+        'needs_admin_intervention',
         'ready_to_deliver',
+        'rider_assigned',
         'handover',
+        'picked_up',
         'on_the_way',
         'reached',
       ])
@@ -173,10 +289,9 @@ export const LiveOrdersModule: React.FC<LiveOrdersModuleProps> = ({
           const data = { id: docSnap.id, ...docSnap.data() } as Order;
           liveOrders.push(data);
 
-          // If this is a pending order we haven't seen yet and not initial page load
           if (
             !initialLoadRef.current &&
-            data.status === 'pending' &&
+            (data.status === 'pending' || data.status === 'pending_acceptance') &&
             !seenOrderIdsRef.current.has(data.id)
           ) {
             hasNewPendingOrder = true;
@@ -184,25 +299,32 @@ export const LiveOrdersModule: React.FC<LiveOrdersModuleProps> = ({
           seenOrderIdsRef.current.add(data.id);
         });
 
-        // Trigger exact 5-second single buzz if new pending order arrived
-        if (hasNewPendingOrder && soundEnabled) {
+        if (hasNewPendingOrder && soundEnabledRef.current) {
           playFiveSecondBuzzAlert();
         }
 
-        // Sort: queued/pending first, then ready, then handover, then by createdAt desc
         const priority: Record<string, number> = {
+          needs_admin_intervention: 0,
           queued_for_rider: 1,
+          waiting_for_rider: 1,
           pending: 2,
+          pending_acceptance: 2,
+          finding_shops: 2,
           placed: 2,
-          packing: 3,
-          ready_to_deliver: 3,
-          handover: 4,
-          on_the_way: 5,
-          reached: 6,
+          shop_accepted: 3,
+          preparing: 4,
+          packing: 4,
+          ready_to_deliver: 5,
+          packed: 5,
+          handover: 6,
+          rider_assigned: 6,
+          picked_up: 7,
+          on_the_way: 8,
+          reached: 9,
         };
         liveOrders.sort((a, b) => {
-          const pA = priority[a.status] || 99;
-          const pB = priority[b.status] || 99;
+          const pA = priority[a.status] ?? 99;
+          const pB = priority[b.status] ?? 99;
           if (pA !== pB) return pA - pB;
           return new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime();
         });
@@ -217,11 +339,11 @@ export const LiveOrdersModule: React.FC<LiveOrdersModuleProps> = ({
     );
 
     return () => unsubscribe();
-  }, [soundEnabled, onActiveCountChange]);
+  }, [onActiveCountChange]);
 
-  // 1b. Real-Time Listener on Sub-Orders (Multi-Shop Fulfilment Monitoring)
+  // 1b. Sub-orders, shops, and categories real-time listeners
   useEffect(() => {
-    const unsub = onSnapshot(collection(db, 'subOrders'), (snap) => {
+    const unsubSubs = onSnapshot(collection(db, 'subOrders'), (snap) => {
       const grouped: Record<string, SubOrder[]> = {};
       snap.docs.forEach((d) => {
         const sub = { id: d.id, ...(d.data() as Omit<SubOrder, 'id'>) } as SubOrder;
@@ -233,162 +355,385 @@ export const LiveOrdersModule: React.FC<LiveOrdersModuleProps> = ({
       );
       setSubOrdersByParent(grouped);
     });
-    return () => unsub();
+
+    const unsubShops = onSnapshot(collection(db, 'shops'), (snap) => {
+      const list = snap.docs.map((d) => ({
+        id: d.id,
+        ...(d.data() as Omit<Shop, 'id'>),
+      })) as Shop[];
+      list.sort((a, b) => a.name.localeCompare(b.name));
+      setShops(list);
+    });
+
+    const unsubCats = onSnapshot(collection(db, 'categories'), (snap) => {
+      const list = snap.docs.map((d) => ({
+        id: d.id,
+        ...(d.data() as Omit<Category, 'id'>),
+      })) as Category[];
+      list.sort((a, b) => a.name.localeCompare(b.name));
+      setCategories(list);
+    });
+
+    return () => {
+      unsubSubs();
+      unsubShops();
+      unsubCats();
+    };
   }, []);
 
-  // 2. Targeted Query for Today's Delivered Orders (Saves reads, no global scan)
+  // 2. Today's Delivered & Recent Cancelled/Failed Orders
   useEffect(() => {
     const todayStr = todayKey();
-    const q = query(
+    const qDel = query(
       collection(db, 'orders'),
       where('status', '==', 'delivered'),
       where('deliveredDate', '==', todayStr)
     );
-
-    const unsubscribe = onSnapshot(q, (snapshot) => {
-      const deliveredList: Order[] = [];
-      snapshot.docs.forEach((docSnap) => {
-        deliveredList.push({ id: docSnap.id, ...docSnap.data() } as Order);
-      });
-      deliveredList.sort((a, b) => new Date(b.updatedAt || 0).getTime() - new Date(a.updatedAt || 0).getTime());
+    const unsubDel = onSnapshot(qDel, (snapshot) => {
+      const deliveredList = snapshot.docs.map(
+        (docSnap) => ({ id: docSnap.id, ...docSnap.data() } as Order)
+      );
+      deliveredList.sort(
+        (a, b) => new Date(b.updatedAt || 0).getTime() - new Date(a.updatedAt || 0).getTime()
+      );
       setTodayDelivered(deliveredList);
     });
 
-    return () => unsubscribe();
+    const qCan = query(
+      collection(db, 'orders'),
+      where('status', 'in', ['cancelled', 'failed', 'rejected'])
+    );
+    const unsubCan = onSnapshot(qCan, (snapshot) => {
+      const list = snapshot.docs
+        .map((docSnap) => ({ id: docSnap.id, ...docSnap.data() } as Order))
+        .filter((o) => (o.updatedAt || o.createdAt || '').startsWith(todayStr));
+      list.sort(
+        (a, b) => new Date(b.updatedAt || 0).getTime() - new Date(a.updatedAt || 0).getTime()
+      );
+      setTodayCancelled(list);
+    });
+
+    return () => {
+      unsubDel();
+      unsubCan();
+    };
   }, []);
 
-  // Filtered orders list
-  const getDisplayOrders = () => {
-    let baseList = orders;
+  // Automatic periodic timeout & closed-shop sweep every 30s
+  useEffect(() => {
+    const timer = setInterval(() => {
+      processPendingSubOrderTimeoutsAndClosures(actorEmail).catch(() => {});
+    }, 30000);
+    return () => clearInterval(timer);
+  }, [actorEmail]);
+
+  const handleRunTimeoutSweep = async () => {
+    setIsProcessing(true);
+    try {
+      const count = await withLoading(() => processPendingSubOrderTimeoutsAndClosures(actorEmail));
+      setSweepNotice(
+        count > 0
+          ? `Processed ${count} timed-out or closed-shop pending assignment(s).`
+          : 'All pending shop assignments are active and within timeout.'
+      );
+      setTimeout(() => setSweepNotice(null), 4000);
+    } finally {
+      setIsProcessing(false);
+    }
+  };
+
+  // Live selected order object (always synced with snapshot updates!)
+  const selectedOrder = useMemo(() => {
+    if (!selectedOrderId) return null;
+    return (
+      orders.find((o) => o.id === selectedOrderId) ||
+      todayDelivered.find((o) => o.id === selectedOrderId) ||
+      todayCancelled.find((o) => o.id === selectedOrderId) ||
+      null
+    );
+  }, [selectedOrderId, orders, todayDelivered, todayCancelled]);
+
+  // Operational metrics
+  const opsMetrics = useMemo(() => {
+    const nowMs = Date.now();
+    const acceptingShops = shops.filter((s) => evaluateShopAvailability(s).eligible);
+    const unavailableShops = shops.filter((s) => !evaluateShopAvailability(s).eligible);
+    const waitingAcceptance = orders.filter((o) =>
+      ['pending', 'placed', 'finding_shops', 'pending_acceptance'].includes(o.status)
+    );
+    const delayedPrep = orders.filter((o) => {
+      if (!['shop_accepted', 'preparing', 'packing'].includes(o.status)) return false;
+      const ageMins = (nowMs - new Date(o.createdAt || nowMs).getTime()) / 60000;
+      return ageMins > 15;
+    });
+    const waitingRider = orders.filter((o) =>
+      ['ready_to_deliver', 'packed', 'queued_for_rider', 'waiting_for_rider'].includes(o.status)
+    );
+    const activeDeliveries = orders.filter((o) =>
+      ['handover', 'rider_assigned', 'picked_up', 'on_the_way', 'reached'].includes(o.status)
+    );
+    const interventions = orders.filter((o) => o.status === 'needs_admin_intervention');
+
+    return {
+      acceptingShopsCount: acceptingShops.length,
+      unavailableShopsCount: unavailableShops.length,
+      waitingAcceptanceCount: waitingAcceptance.length,
+      delayedPrepCount: delayedPrep.length,
+      waitingRiderCount: waitingRider.length,
+      activeDeliveriesCount: activeDeliveries.length,
+      interventionsCount: interventions.length,
+    };
+  }, [orders, shops]);
+
+  const tabCounts = useMemo(
+    () => ({
+      all: orders.length,
+      pending: orders.filter((o) =>
+        ['pending', 'placed', 'finding_shops', 'pending_acceptance'].includes(o.status)
+      ).length,
+      accepted: orders.filter((o) => o.status === 'shop_accepted').length,
+      preparing: orders.filter((o) => ['preparing', 'packing'].includes(o.status)).length,
+      ready_to_deliver: orders.filter((o) =>
+        ['ready_to_deliver', 'packed'].includes(o.status)
+      ).length,
+      waiting_rider: orders.filter((o) =>
+        ['queued_for_rider', 'waiting_for_rider'].includes(o.status)
+      ).length,
+      handover: orders.filter((o) =>
+        ['handover', 'rider_assigned', 'picked_up', 'on_the_way', 'reached'].includes(o.status)
+      ).length,
+      intervention: orders.filter((o) => o.status === 'needs_admin_intervention').length,
+      delivered: todayDelivered.length,
+      cancelled: todayCancelled.length,
+    }),
+    [orders, todayDelivered, todayCancelled]
+  );
+
+  const displayList = useMemo(() => {
+    let baseList: Order[] = orders;
     if (activeTab === 'pending') {
-      baseList = orders.filter((o) => o.status === 'pending');
+      baseList = orders.filter((o) =>
+        ['pending', 'placed', 'finding_shops', 'pending_acceptance'].includes(o.status)
+      );
+    } else if (activeTab === 'accepted') {
+      baseList = orders.filter((o) => o.status === 'shop_accepted');
+    } else if (activeTab === 'preparing') {
+      baseList = orders.filter((o) => ['preparing', 'packing'].includes(o.status));
     } else if (activeTab === 'ready_to_deliver') {
-      baseList = orders.filter((o) => o.status === 'ready_to_deliver');
+      baseList = orders.filter((o) => ['ready_to_deliver', 'packed'].includes(o.status));
+    } else if (activeTab === 'waiting_rider') {
+      baseList = orders.filter((o) =>
+        ['queued_for_rider', 'waiting_for_rider'].includes(o.status)
+      );
     } else if (activeTab === 'handover') {
-      baseList = orders.filter((o) => ['handover', 'on_the_way', 'reached'].includes(o.status));
+      baseList = orders.filter((o) =>
+        ['handover', 'rider_assigned', 'picked_up', 'on_the_way', 'reached'].includes(o.status)
+      );
+    } else if (activeTab === 'intervention') {
+      baseList = orders.filter((o) => o.status === 'needs_admin_intervention');
     } else if (activeTab === 'delivered') {
       baseList = todayDelivered;
+    } else if (activeTab === 'cancelled') {
+      baseList = todayCancelled;
     }
 
-    if (!searchQuery.trim()) return baseList;
+    return baseList.filter((o) => {
+      if (shopFilter !== 'all') {
+        const subs = subOrdersByParent[o.id] || [];
+        const hasShop =
+          (o.shopIds || []).includes(shopFilter) ||
+          subs.some((s) => s.shopId === shopFilter);
+        if (!hasShop) return false;
+      }
+      if (riderFilter !== 'all' && o.riderId !== riderFilter) {
+        return false;
+      }
+      if (categoryFilter !== 'all') {
+        const hasCat = (o.items || []).some((it) => it.categoryId === categoryFilter);
+        if (!hasCat) return false;
+      }
+      if (paymentFilter !== 'all') {
+        const pStatus = o.paymentStatus || (o.status === 'delivered' ? 'collected' : 'pending');
+        if (pStatus !== paymentFilter) return false;
+      }
+      if (dateFilter) {
+        if (!(o.createdAt || '').startsWith(dateFilter)) return false;
+      }
+      if (searchQuery.trim()) {
+        const term = searchQuery.toLowerCase().trim();
+        const subs = subOrdersByParent[o.id] || [];
+        const matchOrder =
+          (o.orderNumber && o.orderNumber.toLowerCase().includes(term)) ||
+          o.id.toLowerCase().includes(term) ||
+          (o.customerName && o.customerName.toLowerCase().includes(term)) ||
+          (o.customerPhone && o.customerPhone.includes(term)) ||
+          (o.riderName && o.riderName.toLowerCase().includes(term)) ||
+          subs.some((s) => s.shopName.toLowerCase().includes(term));
+        if (!matchOrder) return false;
+      }
+      return true;
+    });
+  }, [
+    activeTab,
+    orders,
+    todayDelivered,
+    todayCancelled,
+    shopFilter,
+    riderFilter,
+    categoryFilter,
+    paymentFilter,
+    dateFilter,
+    searchQuery,
+    subOrdersByParent,
+  ]);
 
-    const term = searchQuery.toLowerCase().trim();
-    return baseList.filter(
-      (o) =>
-        (o.orderNumber && o.orderNumber.toLowerCase().includes(term)) ||
-        (o.customerName && o.customerName.toLowerCase().includes(term)) ||
-        (o.customerPhone && o.customerPhone.includes(term))
-    );
-  };
-
-  // Step 2: Mark Order Packed (pending -> ready_to_deliver)
-  const handleMarkPacked = async (orderId: string) => {
-    try {
-      setIsProcessing(true);
-      await updateDoc(doc(db, 'orders', orderId), {
-        status: 'ready_to_deliver',
-        packedAt: new Date().toISOString(),
-        updatedAt: new Date().toISOString(),
-      });
-      setIsProcessing(false);
-    } catch (err) {
-      console.error('Failed to mark packed:', err);
-      setIsProcessing(false);
-    }
-  };
-
-  // Step 3: Assign Rider & Handover (atomic transaction across parent + sub-orders)
   const handleAssignRiderAndHandover = async (orderId: string, rider: Rider) => {
     try {
       setIsProcessing(true);
       const subs = subOrdersByParent[orderId] || [];
       if (subs.length > 0) {
-        await withLoading(() => assignRiderToClusterOrderTx(orderId, rider.id));
+        await withLoading(() => assignRiderToClusterOrderTx(orderId, rider.id, actorEmail));
       } else {
-        await withLoading(() => assignRiderTx(orderId, rider.id, 'handover'));
+        await withLoading(() => assignRiderTx(orderId, rider.id, 'handover', actorEmail));
       }
       setAssigningRiderOrder(null);
     } catch (err: any) {
-      console.error('Failed to assign rider:', err);
       alert(err?.message || 'Failed to assign rider');
     } finally {
       setIsProcessing(false);
     }
   };
 
-  // Step 4: Status Transition (on_the_way / reached)
-  const handleUpdateStatus = async (orderId: string, nextStatus: OrderStatus) => {
+  const handleUpdateStatus = async (order: Order, nextStatus: OrderStatus) => {
     try {
       setIsProcessing(true);
-      await updateDoc(doc(db, 'orders', orderId), {
-        status: nextStatus,
-        updatedAt: new Date().toISOString(),
-      });
-      setIsProcessing(false);
+      const now = new Date().toISOString();
+      const nextTimeline = [
+        ...(order.timeline || []),
+        {
+          status: nextStatus,
+          title: `Status -> ${STATUS_CONFIG[nextStatus]?.label || nextStatus}`,
+          actor: actorEmail,
+          at: now,
+        },
+      ];
+      await updateDoc(
+        doc(db, 'orders', order.id),
+        stripUndefinedDeep({
+          status: nextStatus,
+          timeline: nextTimeline,
+          updatedAt: now,
+        })
+      );
     } catch (err) {
       console.error('Failed to update status:', err);
+    } finally {
       setIsProcessing(false);
     }
   };
 
-  // Step 5: Mark Order Delivered (atomic transaction: shop stats + rider free + queued auto-dispatch)
   const handleMarkDelivered = async (order: Order) => {
     try {
       setIsProcessing(true);
-      await withLoading(() => markOrderDeliveredTx(order.id));
-      setSelectedOrder(null);
+      await withLoading(() => markOrderDeliveredTx(order.id, actorEmail));
+      setSelectedOrderId(null);
     } catch (err: any) {
-      console.error('Failed to mark delivered:', err);
       alert(err?.message || 'Failed to mark order delivered');
     } finally {
       setIsProcessing(false);
     }
   };
 
-  // Cancel Order (atomic transaction: restore stock + free rider + shop cancelledOrders)
   const handleCancelOrder = async () => {
     if (!cancelModalOrder || !cancelReasonText.trim()) return;
     try {
       setIsProcessing(true);
-      await withLoading(() => cancelOrderTx(cancelModalOrder.id, cancelReasonText.trim()));
+      await withLoading(() =>
+        cancelOrderTx(cancelModalOrder.id, cancelReasonText.trim(), actorEmail)
+      );
       setCancelModalOrder(null);
       setCancelReasonText('');
-      setSelectedOrder(null);
+      setSelectedOrderId(null);
     } catch (err: any) {
-      console.error('Failed to cancel order:', err);
       alert(err?.message || 'Failed to cancel order');
     } finally {
       setIsProcessing(false);
     }
   };
 
-  const pendingCount = orders.filter((o) => o.status === 'pending').length;
-  const readyCount = orders.filter((o) => o.status === 'ready_to_deliver').length;
-  const handoverCount = orders.filter((o) => ['handover', 'on_the_way', 'reached'].includes(o.status)).length;
-  const deliveredTodayCount = todayDelivered.length;
+  const handleMarkOrderFailed = async () => {
+    if (!failModalOrder || !failReasonText.trim()) return;
+    try {
+      setIsProcessing(true);
+      await withLoading(() =>
+        markOrderFailedTx(failModalOrder.id, failReasonText.trim(), actorEmail)
+      );
+      setFailModalOrder(null);
+      setFailReasonText('');
+      setSelectedOrderId(null);
+    } catch (err: any) {
+      alert(err?.message || 'Failed to mark order failed');
+    } finally {
+      setIsProcessing(false);
+    }
+  };
 
-  const displayList = getDisplayOrders();
+  const handleReassignShopSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!reassignSubOrder || !reassignTargetShopId) return;
+    try {
+      setIsProcessing(true);
+      await withLoading(() =>
+        adminReassignSubOrderToShopTx({
+          subOrderId: reassignSubOrder.id,
+          targetShopId: reassignTargetShopId,
+          reason: reassignReason || 'Manual Admin Reassignment',
+          actorEmail,
+        })
+      );
+      setReassignSubOrder(null);
+      setReassignTargetShopId('');
+      setReassignReason('');
+    } catch (err: any) {
+      alert(err?.message || 'Failed to reassign shop');
+    } finally {
+      setIsProcessing(false);
+    }
+  };
 
   return (
-    <div className="space-y-6">
-      {/* Top Header Bar with Sound Unlock and Live Badges */}
+    <div className="space-y-5">
+      {/* Top Header Bar */}
       <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 bg-white p-5 rounded-3xl border border-gray-200/80 shadow-sm">
         <div>
           <h2 className="text-xl font-black text-gray-900 flex items-center gap-2">
-            <span>Live Orders Dispatch</span>
-            {pendingCount > 0 && (
+            <span>Live Orders Control Center</span>
+            {tabCounts.pending > 0 && (
               <span className="px-2.5 py-0.5 rounded-full text-xs font-black bg-amber-500 text-white animate-pulse">
-                {pendingCount} NEW
+                {tabCounts.pending} NEW
+              </span>
+            )}
+            {opsMetrics.interventionsCount > 0 && (
+              <span className="px-2.5 py-0.5 rounded-full text-xs font-black bg-red-600 text-white">
+                {opsMetrics.interventionsCount} INTERVENTION
               </span>
             )}
           </h2>
           <p className="text-xs text-gray-500 mt-1">
-            Real-time pipeline syncing with Customer App & Rider App • Hetauda Hub
+            Real-time multi-shop pipeline syncing Consumer App, Partner Shop Portals & Rider Fleet
           </p>
         </div>
 
-        {/* Audio Test & Toggle */}
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            onClick={handleRunTimeoutSweep}
+            disabled={isProcessing}
+            className="flex items-center gap-1.5 px-3.5 py-2.5 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-xs font-bold transition disabled:opacity-50"
+          >
+            <RefreshCw size={14} />
+            <span>Check Timeouts & Closures</span>
+          </button>
+
           <button
             onClick={() => {
               unlockAudio();
@@ -402,7 +747,7 @@ export const LiveOrdersModule: React.FC<LiveOrdersModuleProps> = ({
             }`}
           >
             {soundEnabled ? <Volume2 size={16} /> : <VolumeX size={16} />}
-            <span>{soundEnabled ? 'Buzzer Active (5s Alert)' : 'Buzzer Muted'}</span>
+            <span>{soundEnabled ? 'Buzzer Active' : 'Muted'}</span>
           </button>
 
           <button
@@ -411,90 +756,157 @@ export const LiveOrdersModule: React.FC<LiveOrdersModuleProps> = ({
               playFiveSecondBuzzAlert();
             }}
             className="px-3 py-2.5 bg-gray-100 hover:bg-gray-200 text-gray-700 rounded-xl text-xs font-bold transition"
-            title="Test exact 5-second buzzer chime"
           >
-            Test 5s Buzz
+            Test Buzz
           </button>
         </div>
       </div>
 
-      {/* Pipeline Tabs & Live Search Bar */}
-      <div className="flex flex-col md:flex-row items-start md:items-center justify-between gap-3">
-        {/* Tabs */}
-        <div className="flex items-center gap-2 overflow-x-auto w-full md:w-auto pb-2 md:pb-0 scrollbar-none">
-          <button
-            onClick={() => setActiveTab('all')}
-            className={`px-4 py-2.5 rounded-xl text-xs font-bold transition whitespace-nowrap ${
-              activeTab === 'all'
-                ? 'bg-gray-900 text-white shadow-sm'
-                : 'bg-white text-gray-600 hover:bg-gray-100 border border-gray-200'
-            }`}
-          >
-            All Active ({orders.length})
-          </button>
-          <button
-            onClick={() => setActiveTab('pending')}
-            className={`px-4 py-2.5 rounded-xl text-xs font-bold transition whitespace-nowrap flex items-center gap-1.5 ${
-              activeTab === 'pending'
-                ? 'bg-amber-500 text-white shadow-sm'
-                : 'bg-white text-gray-600 hover:bg-amber-50 border border-gray-200'
-            }`}
-          >
-            <span>Pending</span>
-            <span className="px-1.5 py-0.2 bg-amber-100 text-amber-900 rounded-full text-[10px]">
-              {pendingCount}
-            </span>
-          </button>
-          <button
-            onClick={() => setActiveTab('ready_to_deliver')}
-            className={`px-4 py-2.5 rounded-xl text-xs font-bold transition whitespace-nowrap flex items-center gap-1.5 ${
-              activeTab === 'ready_to_deliver'
-                ? 'bg-blue-600 text-white shadow-sm'
-                : 'bg-white text-gray-600 hover:bg-blue-50 border border-gray-200'
-            }`}
-          >
-            <span>Ready to Deliver</span>
-            <span className="px-1.5 py-0.2 bg-blue-100 text-blue-900 rounded-full text-[10px]">
-              {readyCount}
-            </span>
-          </button>
-          <button
-            onClick={() => setActiveTab('handover')}
-            className={`px-4 py-2.5 rounded-xl text-xs font-bold transition whitespace-nowrap flex items-center gap-1.5 ${
-              activeTab === 'handover'
-                ? 'bg-purple-600 text-white shadow-sm'
-                : 'bg-white text-gray-600 hover:bg-purple-50 border border-gray-200'
-            }`}
-          >
-            <span>Handover to Rider</span>
-            <span className="px-1.5 py-0.2 bg-purple-100 text-purple-900 rounded-full text-[10px]">
-              {handoverCount}
-            </span>
-          </button>
-          <button
-            onClick={() => setActiveTab('delivered')}
-            className={`px-4 py-2.5 rounded-xl text-xs font-bold transition whitespace-nowrap flex items-center gap-1.5 ${
-              activeTab === 'delivered'
-                ? 'bg-emerald-600 text-white shadow-sm'
-                : 'bg-white text-gray-600 hover:bg-emerald-50 border border-gray-200'
-            }`}
-          >
-            <span>Delivered Today</span>
-            <span className="px-1.5 py-0.2 bg-emerald-100 text-emerald-900 rounded-full text-[10px]">
-              {deliveredTodayCount}
-            </span>
-          </button>
+      {sweepNotice && (
+        <div className="p-3 rounded-2xl bg-blue-50 border border-blue-200 text-xs font-bold text-blue-900">
+          {sweepNotice}
         </div>
+      )}
 
-        {/* Search Input */}
-        <div className="relative w-full md:w-72">
-          <Search size={16} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-gray-400" />
+      {/* Real-time Operational Monitoring Strip */}
+      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
+        <div className="bg-white border border-gray-200 rounded-2xl p-3.5">
+          <p className="text-[10px] font-bold uppercase text-gray-400">Waiting Shop Accept</p>
+          <p className="text-xl font-black text-amber-600 mt-0.5">{opsMetrics.waitingAcceptanceCount}</p>
+        </div>
+        <div className="bg-white border border-gray-200 rounded-2xl p-3.5">
+          <p className="text-[10px] font-bold uppercase text-gray-400">Delayed Prep (&gt;15m)</p>
+          <p className="text-xl font-black text-orange-600 mt-0.5">{opsMetrics.delayedPrepCount}</p>
+        </div>
+        <div className="bg-white border border-gray-200 rounded-2xl p-3.5">
+          <p className="text-[10px] font-bold uppercase text-gray-400">Waiting for Rider</p>
+          <p className="text-xl font-black text-blue-600 mt-0.5">{opsMetrics.waitingRiderCount}</p>
+        </div>
+        <div className="bg-white border border-gray-200 rounded-2xl p-3.5">
+          <p className="text-[10px] font-bold uppercase text-gray-400">Active Deliveries</p>
+          <p className="text-xl font-black text-purple-600 mt-0.5">{opsMetrics.activeDeliveriesCount}</p>
+        </div>
+        <div className="bg-white border border-gray-200 rounded-2xl p-3.5">
+          <p className="text-[10px] font-bold uppercase text-gray-400">Failed / Intervention</p>
+          <p className="text-xl font-black text-red-600 mt-0.5">{opsMetrics.interventionsCount}</p>
+        </div>
+        <div className="bg-white border border-gray-200 rounded-2xl p-3.5">
+          <p className="text-[10px] font-bold uppercase text-gray-400">Partner Shops Live</p>
+          <p className="text-sm font-black text-emerald-700 mt-1">
+            {opsMetrics.acceptingShopsCount} Open{' '}
+            <span className="text-red-500 font-bold">/ {opsMetrics.unavailableShopsCount} Closed</span>
+          </p>
+        </div>
+      </div>
+
+      {/* Pipeline Status Tabs */}
+      <div className="flex items-center gap-2 overflow-x-auto pb-1">
+        {(
+          [
+            { key: 'all', label: 'All Active', count: tabCounts.all },
+            { key: 'pending', label: 'Pending / Acceptance', count: tabCounts.pending },
+            { key: 'accepted', label: 'Accepted', count: tabCounts.accepted },
+            { key: 'preparing', label: 'Preparing', count: tabCounts.preparing },
+            { key: 'ready_to_deliver', label: 'Packed', count: tabCounts.ready_to_deliver },
+            { key: 'waiting_rider', label: 'Waiting Rider', count: tabCounts.waiting_rider },
+            { key: 'handover', label: 'Out / Picked Up', count: tabCounts.handover },
+            { key: 'intervention', label: 'Failed / Stuck', count: tabCounts.intervention },
+            { key: 'delivered', label: 'Delivered Today', count: tabCounts.delivered },
+            { key: 'cancelled', label: 'Cancelled Today', count: tabCounts.cancelled },
+          ] as Array<{ key: LiveTabKey; label: string; count: number }>
+        ).map((t) => (
+          <button
+            key={t.key}
+            onClick={() => setActiveTab(t.key)}
+            className={`px-3.5 py-2 rounded-xl text-xs font-bold transition whitespace-nowrap flex items-center gap-1.5 ${
+              activeTab === t.key
+                ? t.key === 'intervention'
+                  ? 'bg-red-600 text-white'
+                  : 'bg-slate-900 text-white shadow-sm'
+                : 'bg-white text-gray-700 hover:bg-gray-100 border border-gray-200'
+            }`}
+          >
+            <span>{t.label}</span>
+            <span
+              className={`px-1.5 py-0.2 rounded-full text-[10px] ${
+                activeTab === t.key
+                  ? 'bg-white/20 text-white'
+                  : 'bg-gray-100 text-gray-700'
+              }`}
+            >
+              {t.count}
+            </span>
+          </button>
+        ))}
+      </div>
+
+      {/* Search & Multi-Facet Filters */}
+      <div className="bg-white p-4 rounded-2xl border border-gray-200 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-2.5">
+        <div className="relative lg:col-span-2">
+          <Search size={15} className="absolute left-3 top-2.5 text-gray-400" />
           <input
             type="text"
-            placeholder="Search G-1001, customer, phone..."
+            placeholder="Search Order ID, customer, phone, shop, rider..."
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            className="w-full pl-10 pr-4 py-2.5 bg-white border border-gray-200 rounded-xl text-xs font-medium focus:ring-2 focus:ring-emerald-500 focus:outline-none"
+            className="w-full pl-9 pr-3 py-2 bg-gray-50 border border-gray-200 rounded-xl text-xs font-medium"
+          />
+        </div>
+
+        <select
+          value={shopFilter}
+          onChange={(e) => setShopFilter(e.target.value)}
+          className="px-3 py-2 bg-gray-50 border border-gray-200 rounded-xl text-xs font-semibold"
+        >
+          <option value="all">All Shops</option>
+          {shops.map((s) => (
+            <option key={s.id} value={s.id}>
+              {s.name}
+            </option>
+          ))}
+        </select>
+
+        <select
+          value={riderFilter}
+          onChange={(e) => setRiderFilter(e.target.value)}
+          className="px-3 py-2 bg-gray-50 border border-gray-200 rounded-xl text-xs font-semibold"
+        >
+          <option value="all">All Riders</option>
+          {riders.map((r) => (
+            <option key={r.id} value={r.id}>
+              {r.name}
+            </option>
+          ))}
+        </select>
+
+        <select
+          value={categoryFilter}
+          onChange={(e) => setCategoryFilter(e.target.value)}
+          className="px-3 py-2 bg-gray-50 border border-gray-200 rounded-xl text-xs font-semibold"
+        >
+          <option value="all">All Categories</option>
+          {categories.map((c) => (
+            <option key={c.id} value={c.id}>
+              {c.name}
+            </option>
+          ))}
+        </select>
+
+        <div className="flex gap-2">
+          <select
+            value={paymentFilter}
+            onChange={(e) => setPaymentFilter(e.target.value as any)}
+            className="flex-1 px-2.5 py-2 bg-gray-50 border border-gray-200 rounded-xl text-xs font-semibold"
+          >
+            <option value="all">All Pay</option>
+            <option value="pending">COD Pending</option>
+            <option value="collected">Collected</option>
+          </select>
+          <input
+            type="date"
+            value={dateFilter}
+            onChange={(e) => setDateFilter(e.target.value)}
+            className="px-2 py-2 bg-gray-50 border border-gray-200 rounded-xl text-xs font-semibold"
           />
         </div>
       </div>
@@ -505,9 +917,9 @@ export const LiveOrdersModule: React.FC<LiveOrdersModuleProps> = ({
           <div className="w-16 h-16 rounded-2xl bg-gray-50 text-gray-400 flex items-center justify-center mx-auto">
             <Package size={30} />
           </div>
-          <h3 className="text-base font-bold text-gray-900">No Orders in this view</h3>
+          <h3 className="text-base font-bold text-gray-900">No Matching Orders</h3>
           <p className="text-xs text-gray-500 max-w-sm mx-auto">
-            New customer orders placed in the mobile app will automatically trigger the 5-second buzzer and appear here instantly.
+            New customer orders placed in the mobile app trigger real-time updates across Admin and assigned Partner Shop Dashboards.
           </p>
         </div>
       ) : (
@@ -515,17 +927,17 @@ export const LiveOrdersModule: React.FC<LiveOrdersModuleProps> = ({
           {displayList.map((order) => {
             const cfg = STATUS_CONFIG[order.status] || STATUS_CONFIG.pending;
             const itemsCount = (order.items || []).reduce((acc, it) => acc + (it.qty || 1), 0);
+            const subs = subOrdersByParent[order.id] || [];
 
             return (
               <div
                 key={order.id}
                 className={`bg-white rounded-3xl border ${cfg.border} p-5 shadow-sm hover:shadow-md transition-all flex flex-col justify-between space-y-4`}
               >
-                {/* Order Card Header */}
                 <div>
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-sm font-black text-gray-900 tracking-tight">
-                      {order.orderNumber || 'G-????'}
+                      #{order.orderNumber || order.id}
                     </span>
                     <span
                       className={`px-2.5 py-1 rounded-full text-[10px] font-black uppercase tracking-wider ${cfg.bg} ${cfg.color} border ${cfg.border}`}
@@ -548,7 +960,9 @@ export const LiveOrdersModule: React.FC<LiveOrdersModuleProps> = ({
 
                   <div className="mt-1 text-xs text-gray-500 flex items-start gap-1.5 font-medium">
                     <MapPin size={13} className="text-gray-400 shrink-0 mt-0.5" />
-                    <span className="truncate">{order.deliveryAddress?.fullAddress || 'Hetauda, Nepal'}</span>
+                    <span className="truncate">
+                      {order.deliveryAddress?.fullAddress || 'Hetauda, Nepal'}
+                    </span>
                   </div>
                 </div>
 
@@ -574,56 +988,69 @@ export const LiveOrdersModule: React.FC<LiveOrdersModuleProps> = ({
                   </div>
                 </div>
 
-                {/* Pickup Stops (Single or Multi-Shop Routing) */}
-                {order.pickupStops && order.pickupStops.length > 0 && (
+                {/* Sub-orders Status Preview */}
+                {subs.length > 0 ? (
                   <div className="bg-emerald-50/70 border border-emerald-200/80 rounded-2xl p-2.5 text-[11px] space-y-1">
-                    <p className="font-bold text-emerald-900">
-                      Pickup Route ({order.pickupStops.length}{' '}
-                      {order.pickupStops.length === 1 ? 'Shop' : 'Stops'})
+                    <p className="font-bold text-emerald-900 flex items-center gap-1">
+                      <Store size={12} />
+                      <span>Shop Sub-Orders ({subs.length})</span>
                     </p>
-                    {order.pickupStops.map((stop) => (
-                      <p key={stop.shopId} className="text-emerald-800 truncate">
-                        {stop.stopOrder}. {stop.shopName} ({stop.items.length} items)
-                      </p>
+                    {subs.map((sub) => (
+                      <div key={sub.id} className="flex items-center justify-between gap-2 text-emerald-900">
+                        <span className="truncate">
+                          {sub.stopOrder}. {sub.shopName}
+                        </span>
+                        <span className="px-1.5 py-0.5 rounded bg-white border border-emerald-200 text-[9px] font-black shrink-0">
+                          {sub.status.replace(/_/g, ' ')}
+                        </span>
+                      </div>
                     ))}
                   </div>
+                ) : (
+                  order.pickupStops &&
+                  order.pickupStops.length === 0 && (
+                    <div className="p-2 rounded-xl bg-amber-50 border border-amber-200 text-[11px] font-semibold text-amber-800">
+                      Legacy / Dark Store order (no shop sub-orders)
+                    </div>
+                  )
                 )}
 
-                {/* Assigned Rider Banner (if any) */}
                 {order.riderName && (
                   <div className="flex items-center gap-2 p-2.5 rounded-xl bg-purple-50 text-purple-900 text-xs font-semibold">
                     <Bike size={15} className="text-purple-600" />
-                    <span className="truncate">Rider: {order.riderName} ({order.riderPhone})</span>
+                    <span className="truncate">
+                      Rider: {order.riderName} ({order.riderPhone})
+                    </span>
                   </div>
                 )}
 
-                {/* Action Buttons based on status */}
+                {/* Actions */}
                 <div className="space-y-2 pt-1 border-t border-gray-100">
-                  {order.status === 'pending' && (
-                    <button
-                      onClick={() => handleMarkPacked(order.id)}
-                      disabled={isProcessing}
-                      className="w-full py-2.5 px-3 bg-blue-600 hover:bg-blue-700 active:scale-[0.98] text-white font-bold text-xs rounded-xl transition shadow-sm"
-                    >
-                      Confirm & Mark Order Packed
-                    </button>
-                  )}
-
                   {order.status === 'ready_to_deliver' && (
                     <button
                       onClick={() => setAssigningRiderOrder(order)}
                       disabled={isProcessing}
-                      className="w-full py-2.5 px-3 bg-purple-600 hover:bg-purple-700 active:scale-[0.98] text-white font-bold text-xs rounded-xl transition shadow-sm flex items-center justify-center gap-1.5"
+                      className="w-full py-2.5 px-3 bg-purple-600 hover:bg-purple-700 text-white font-bold text-xs rounded-xl transition shadow-sm flex items-center justify-center gap-1.5"
                     >
                       <Bike size={15} />
                       <span>Assign Rider & Handover</span>
                     </button>
                   )}
 
+                  {order.status === 'needs_admin_intervention' && (
+                    <button
+                      onClick={() => setSelectedOrderId(order.id)}
+                      className="w-full py-2.5 px-3 bg-red-600 hover:bg-red-700 text-white font-bold text-xs rounded-xl transition flex items-center justify-center gap-1.5"
+                    >
+                      <ShieldAlert size={15} />
+                      <span>Resolve / Reassign Shop</span>
+                    </button>
+                  )}
+
                   {order.status === 'handover' && (
                     <div className="grid grid-cols-2 gap-2">
                       <button
-                        onClick={() => handleUpdateStatus(order.id, 'on_the_way')}
+                        onClick={() => handleUpdateStatus(order, 'on_the_way')}
                         disabled={isProcessing}
                         className="py-2 px-2 bg-indigo-50 text-indigo-700 border border-indigo-200 hover:bg-indigo-100 font-bold text-xs rounded-xl transition"
                       >
@@ -639,38 +1066,39 @@ export const LiveOrdersModule: React.FC<LiveOrdersModuleProps> = ({
                     </div>
                   )}
 
-                  {['on_the_way', 'reached'].includes(order.status) && (
+                  {['on_the_way', 'reached', 'picked_up'].includes(order.status) && (
                     <button
                       onClick={() => handleMarkDelivered(order)}
                       disabled={isProcessing}
-                      className="w-full py-2.5 px-3 bg-emerald-600 hover:bg-emerald-700 active:scale-[0.98] text-white font-bold text-xs rounded-xl transition shadow-sm flex items-center justify-center gap-1.5"
+                      className="w-full py-2.5 px-3 bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs rounded-xl transition shadow-sm flex items-center justify-center gap-1.5"
                     >
                       <CheckCircle size={15} />
                       <span>Mark Delivered (COD Collected)</span>
                     </button>
                   )}
 
-                  {/* View Details & Cancel row */}
                   <div className="flex items-center justify-between gap-2 pt-1">
                     <button
-                      onClick={() => setSelectedOrder(order)}
+                      onClick={() => setSelectedOrderId(order.id)}
                       className="text-xs font-bold text-gray-700 hover:text-emerald-700 flex items-center gap-1"
                     >
-                      <span>Full Details</span>
+                      <span>Inspect Order & Timeline</span>
                       <ChevronDown size={14} />
                     </button>
 
-                    {order.status !== 'delivered' && order.status !== 'cancelled' && (
-                      <button
-                        onClick={() => {
-                          setCancelModalOrder(order);
-                          setCancelReasonText('');
-                        }}
-                        className="text-xs font-semibold text-red-600 hover:text-red-700"
-                      >
-                        Cancel Order
-                      </button>
-                    )}
+                    {order.status !== 'delivered' &&
+                      order.status !== 'cancelled' &&
+                      order.status !== 'failed' && (
+                        <button
+                          onClick={() => {
+                            setCancelModalOrder(order);
+                            setCancelReasonText('');
+                          }}
+                          className="text-xs font-semibold text-red-600 hover:text-red-700"
+                        >
+                          Cancel
+                        </button>
+                      )}
                   </div>
                 </div>
               </div>
@@ -679,42 +1107,45 @@ export const LiveOrdersModule: React.FC<LiveOrdersModuleProps> = ({
         </div>
       )}
 
-      {/* ------------------------------------------------------------- */}
-      {/* FULL ORDER DETAIL DRAWER / MODAL                             */}
-      {/* ------------------------------------------------------------- */}
+      {/* FULL ORDER DETAIL MODAL */}
       {selectedOrder && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm">
-          <div className="bg-white rounded-3xl max-w-2xl w-full max-h-[90vh] overflow-y-auto shadow-2xl p-6 space-y-6">
-            {/* Header */}
+          <div className="bg-white rounded-3xl max-w-3xl w-full max-h-[92vh] overflow-y-auto shadow-2xl p-6 space-y-5">
             <div className="flex items-center justify-between border-b pb-4">
               <div>
-                <div className="flex items-center gap-2">
-                  <h3 className="text-xl font-black text-gray-900">{selectedOrder.orderNumber}</h3>
+                <div className="flex items-center gap-2 flex-wrap">
+                  <h3 className="text-xl font-black text-gray-900">
+                    #{selectedOrder.orderNumber}
+                  </h3>
                   <span
                     className={`px-3 py-0.5 rounded-full text-xs font-black uppercase ${
-                      STATUS_CONFIG[selectedOrder.status]?.bg
-                    } ${STATUS_CONFIG[selectedOrder.status]?.color}`}
+                      (STATUS_CONFIG[selectedOrder.status] || STATUS_CONFIG.pending).bg
+                    } ${(STATUS_CONFIG[selectedOrder.status] || STATUS_CONFIG.pending).color}`}
                   >
-                    {STATUS_CONFIG[selectedOrder.status]?.label}
+                    {(STATUS_CONFIG[selectedOrder.status] || STATUS_CONFIG.pending).label}
                   </span>
                 </div>
                 <p className="text-xs text-gray-500 mt-1">
-                  Placed: {new Date(selectedOrder.createdAt).toLocaleString()}
+                  ID: {selectedOrder.id} • Placed: {new Date(selectedOrder.createdAt).toLocaleString()}
                 </p>
               </div>
               <button
-                onClick={() => setSelectedOrder(null)}
+                onClick={() => setSelectedOrderId(null)}
                 className="w-9 h-9 rounded-full bg-gray-100 hover:bg-gray-200 flex items-center justify-center text-gray-600 font-bold"
               >
                 ✕
               </button>
             </div>
 
-            {/* Customer & Location */}
+            {/* Customer & Delivery Address */}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 bg-gray-50 p-4 rounded-2xl text-xs">
               <div>
-                <span className="text-gray-400 font-bold uppercase text-[10px]">Customer Details</span>
-                <p className="text-sm font-bold text-gray-900 mt-1">{selectedOrder.customerName}</p>
+                <span className="text-gray-400 font-bold uppercase text-[10px]">
+                  Customer Information
+                </span>
+                <p className="text-sm font-bold text-gray-900 mt-1">
+                  {selectedOrder.customerName}
+                </p>
                 <a
                   href={`tel:${selectedOrder.customerPhone}`}
                   className="text-emerald-700 font-bold mt-1 inline-flex items-center gap-1"
@@ -722,12 +1153,16 @@ export const LiveOrdersModule: React.FC<LiveOrdersModuleProps> = ({
                   <Phone size={12} />
                   <span>{selectedOrder.customerPhone}</span>
                 </a>
+                <p className="text-gray-500 mt-1">Customer UID: {selectedOrder.userId}</p>
               </div>
               <div>
-                <span className="text-gray-400 font-bold uppercase text-[10px]">Delivery Address</span>
+                <span className="text-gray-400 font-bold uppercase text-[10px]">
+                  Delivery Address
+                </span>
                 <p className="text-gray-800 font-medium mt-1">
                   {selectedOrder.deliveryAddress?.fullAddress}
-                  {selectedOrder.deliveryAddress?.landmark && ` (${selectedOrder.deliveryAddress.landmark})`}
+                  {selectedOrder.deliveryAddress?.landmark &&
+                    ` (${selectedOrder.deliveryAddress.landmark})`}
                 </p>
                 {selectedOrder.deliveryAddress?.lat && selectedOrder.deliveryAddress?.lng && (
                   <a
@@ -743,157 +1178,205 @@ export const LiveOrdersModule: React.FC<LiveOrdersModuleProps> = ({
               </div>
             </div>
 
-            {/* Failure / Intervention Alert */}
-            {selectedOrder.failureReason && (
+            {(selectedOrder.failureReason || selectedOrder.cancelReason) && (
               <div className="p-4 rounded-2xl bg-red-50 border border-red-200 text-xs text-red-800 font-semibold">
-                <strong>Admin Intervention Required:</strong> {selectedOrder.failureReason}
+                <strong>
+                  {selectedOrder.cancelReason ? 'Cancellation Reason:' : 'Intervention / Failure Reason:'}
+                </strong>{' '}
+                {selectedOrder.cancelReason || selectedOrder.failureReason}
               </div>
             )}
 
-            {/* Sub-Orders & Shop Fulfilment Breakdown */}
-            {(subOrdersByParent[selectedOrder.id] || []).length > 0 && (
-              <div className="space-y-2.5">
-                <div className="flex items-center justify-between">
-                  <h4 className="text-xs font-bold text-gray-700 uppercase tracking-wider">
-                    Partner Shop Sub-Orders ({(subOrdersByParent[selectedOrder.id] || []).length})
-                  </h4>
-                  {!selectedOrder.riderId && (
-                    <button
-                      disabled={isProcessing}
-                      onClick={async () => {
-                        try {
-                          setIsProcessing(true);
-                          await withLoading(() => assignRiderToClusterOrderTx(selectedOrder.id));
-                        } catch (err: any) {
-                          alert(err?.message || 'No available rider right now');
-                        } finally {
-                          setIsProcessing(false);
-                        }
-                      }}
-                      className="px-3 py-1.5 rounded-xl bg-purple-600 text-white text-[11px] font-bold hover:bg-purple-700"
-                    >
-                      Auto-Assign Best Rider
-                    </button>
-                  )}
+            {/* Shop Sub-Orders Breakdown */}
+            <div className="space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h4 className="text-xs font-bold text-gray-700 uppercase tracking-wider">
+                  Shop-Specific Sub-Orders ({(subOrdersByParent[selectedOrder.id] || []).length})
+                </h4>
+                <div className="flex items-center gap-2">
+                  {selectedOrder.status !== 'delivered' &&
+                    selectedOrder.status !== 'cancelled' &&
+                    selectedOrder.status !== 'failed' && (
+                      <button
+                        disabled={isProcessing}
+                        onClick={async () => {
+                          try {
+                            setIsProcessing(true);
+                            await withLoading(() =>
+                              assignRiderToClusterOrderTx(selectedOrder.id, undefined, actorEmail)
+                            );
+                          } catch (err: any) {
+                            alert(err?.message || 'No available rider right now');
+                          } finally {
+                            setIsProcessing(false);
+                          }
+                        }}
+                        className="px-3 py-1.5 rounded-xl bg-purple-600 text-white text-[11px] font-bold hover:bg-purple-700"
+                      >
+                        {selectedOrder.riderId ? 'Reassign Best Rider' : 'Auto-Assign Best Rider'}
+                      </button>
+                    )}
                 </div>
+              </div>
 
-                <div className="space-y-2">
-                  {(subOrdersByParent[selectedOrder.id] || []).map((sub) => (
-                    <div
-                      key={sub.id}
-                      className="p-3.5 rounded-2xl border border-gray-200 bg-white space-y-2 text-xs"
-                    >
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div>
-                          <span className="font-black text-gray-900">
-                            Stop {sub.stopOrder}: {sub.shopName}
-                          </span>
-                          <span className="ml-2 text-[11px] text-gray-500 font-mono">
-                            #{sub.subOrderNumber}
-                          </span>
-                        </div>
-                        <span className="px-2.5 py-0.5 rounded-full bg-slate-100 text-slate-800 text-[10px] font-black">
-                          {sub.status.replace(/_/g, ' ')}
+              <div className="space-y-2">
+                {(subOrdersByParent[selectedOrder.id] || []).map((sub) => (
+                  <div
+                    key={sub.id}
+                    className="p-3.5 rounded-2xl border border-gray-200 bg-white space-y-2 text-xs"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <span className="font-black text-gray-900">
+                          Stop {sub.stopOrder}: {sub.shopName}
                         </span>
-                      </div>
-
-                      <div className="flex flex-wrap gap-3 text-[11px] text-gray-600">
-                        <span>Subtotal: <strong>Rs. {sub.subtotal}</strong></span>
-                        <span>Gozi Fee: <strong>Rs. {sub.platformFee}</strong></span>
-                        <span>Shop Earnings: <strong>Rs. {sub.shopEarnings}</strong></span>
-                        <span>
-                          Stock:{' '}
-                          <strong>
-                            {sub.stockCommitted
-                              ? 'Committed'
-                              : sub.stockReserved
-                              ? 'Reserved'
-                              : 'Pending'}
-                          </strong>
+                        <span className="ml-2 text-[11px] text-gray-500 font-mono">
+                          #{sub.subOrderNumber}
                         </span>
+                        <p className="text-[11px] text-gray-500">{sub.shopAddress}</p>
                       </div>
+                      <span className="px-2.5 py-0.5 rounded-full bg-slate-100 text-slate-800 text-[10px] font-black">
+                        {sub.status.replace(/_/g, ' ')}
+                      </span>
+                    </div>
 
-                      {sub.rejectReason && (
-                        <p className="text-[11px] text-red-700 font-semibold">
-                          Rejection Reason: {sub.rejectReason}
-                        </p>
+                    <div className="flex flex-wrap gap-3 text-[11px] text-gray-600">
+                      <span>Subtotal: <strong>Rs. {sub.subtotal}</strong></span>
+                      <span>Gozi Fee: <strong>Rs. {sub.platformFee}</strong></span>
+                      <span>Shop Payout: <strong>Rs. {sub.shopEarnings}</strong></span>
+                      <span>
+                        Stock:{' '}
+                        <strong>
+                          {sub.stockCommitted
+                            ? 'Committed'
+                            : sub.stockReserved
+                            ? 'Reserved'
+                            : 'Released/Pending'}
+                        </strong>
+                      </span>
+                    </div>
+
+                    {(sub.rejectReason || sub.failureReason) && (
+                      <p className="text-[11px] text-red-700 font-semibold">
+                        Reason: {sub.rejectReason || sub.failureReason}
+                      </p>
+                    )}
+
+                    <div className="flex flex-wrap gap-2 pt-1">
+                      {!['DELIVERED', 'PICKED_UP', 'CANCELLED'].includes(sub.status) && (
+                        <button
+                          onClick={() => {
+                            setReassignSubOrder(sub);
+                            setReassignTargetShopId('');
+                            setReassignReason('');
+                          }}
+                          className="px-2.5 py-1 rounded-lg bg-amber-50 text-amber-800 border border-amber-200 text-[11px] font-bold inline-flex items-center gap-1"
+                        >
+                          <ArrowRightLeft size={12} />
+                          Reassign Shop
+                        </button>
                       )}
 
-                      {sub.reassignmentHistory && sub.reassignmentHistory.length > 0 && (
-                        <div className="text-[11px] text-amber-800 bg-amber-50 p-2 rounded-lg">
-                          Reassigned from {sub.reassignmentHistory[0].fromShopName} (
-                          {sub.reassignmentHistory[0].reason})
-                        </div>
+                      {(sub.status === 'PACKED' || sub.status === 'ASSIGNED_TO_RIDER') && (
+                        <button
+                          disabled={isProcessing}
+                          onClick={async () => {
+                            try {
+                              setIsProcessing(true);
+                              await withLoading(() =>
+                                riderPickupSubOrderTx(
+                                  sub.id,
+                                  sub.riderId || selectedOrder.riderId || 'admin',
+                                  actorEmail
+                                )
+                              );
+                            } catch (err: any) {
+                              alert(err?.message || 'Failed to mark picked up');
+                            } finally {
+                              setIsProcessing(false);
+                            }
+                          }}
+                          className="px-2.5 py-1 rounded-lg bg-teal-600 text-white text-[11px] font-bold"
+                        >
+                          Mark Rider Picked Up
+                        </button>
                       )}
 
-                      <div className="flex flex-wrap gap-2 pt-1">
-                        {(sub.status === 'PACKED' || sub.status === 'ASSIGNED_TO_RIDER') && (
-                          <button
-                            disabled={isProcessing}
-                            onClick={async () => {
-                              try {
-                                setIsProcessing(true);
-                                await withLoading(() =>
-                                  riderPickupSubOrderTx(sub.id, sub.riderId || selectedOrder.riderId || 'admin', 'admin')
-                                );
-                              } catch (err: any) {
-                                alert(err?.message || 'Failed to mark picked up');
-                              } finally {
-                                setIsProcessing(false);
-                              }
-                            }}
-                            className="px-2.5 py-1 rounded-lg bg-teal-600 text-white text-[11px] font-bold"
-                          >
-                            Mark Rider Picked Up
-                          </button>
-                        )}
-                        {sub.status === 'PICKED_UP' && (
-                          <button
-                            disabled={isProcessing}
-                            onClick={async () => {
-                              try {
-                                setIsProcessing(true);
-                                await withLoading(() => markSubOrderDeliveredTx(sub.id));
-                              } catch (err: any) {
-                                alert(err?.message || 'Failed to mark delivered');
-                              } finally {
-                                setIsProcessing(false);
-                              }
-                            }}
-                            className="px-2.5 py-1 rounded-lg bg-emerald-600 text-white text-[11px] font-bold"
-                          >
-                            Mark Sub-Order Delivered
-                          </button>
-                        )}
-                      </div>
+                      {sub.status === 'PICKED_UP' && (
+                        <button
+                          disabled={isProcessing}
+                          onClick={async () => {
+                            try {
+                              setIsProcessing(true);
+                              await withLoading(() => markSubOrderDeliveredTx(sub.id, actorEmail));
+                            } catch (err: any) {
+                              alert(err?.message || 'Failed to mark delivered');
+                            } finally {
+                              setIsProcessing(false);
+                            }
+                          }}
+                          className="px-2.5 py-1 rounded-lg bg-emerald-600 text-white text-[11px] font-bold"
+                        >
+                          Mark Sub-Order Delivered
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            {/* Assignment Attempts History */}
+            {(selectedOrder.assignmentAttempts || []).length > 0 && (
+              <div className="space-y-2">
+                <h4 className="text-xs font-bold text-gray-700 uppercase tracking-wider">
+                  Shop Assignment Attempts
+                </h4>
+                <div className="bg-slate-50 border border-slate-200 rounded-2xl p-3 space-y-1.5 text-xs">
+                  {(selectedOrder.assignmentAttempts || []).map((att, idx) => (
+                    <div key={idx} className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-bold text-slate-800">
+                        {att.shopName}{' '}
+                        <span className="font-normal text-slate-500">
+                          ({new Date(att.attemptedAt).toLocaleTimeString()})
+                        </span>
+                      </span>
+                      <span className="font-black text-[10px] px-2 py-0.5 rounded bg-white border border-slate-200">
+                        {att.status}
+                        {att.reason ? ` — ${att.reason}` : ''}
+                      </span>
                     </div>
                   ))}
                 </div>
               </div>
             )}
 
-            {/* Items Table */}
+            {/* Items & Bill */}
             <div>
-              <h4 className="text-xs font-bold text-gray-700 uppercase tracking-wider mb-2">Itemized Breakdown</h4>
+              <h4 className="text-xs font-bold text-gray-700 uppercase tracking-wider mb-2">
+                Ordered Products & Totals
+              </h4>
               <div className="border border-gray-200 rounded-2xl overflow-hidden">
                 <table className="w-full text-xs">
                   <thead className="bg-gray-50 text-gray-500 font-bold">
                     <tr>
                       <th className="py-2.5 px-3 text-left">Product</th>
-                      <th className="py-2.5 px-3 text-center">Unit</th>
+                      <th className="py-2.5 px-3 text-left">Shop</th>
                       <th className="py-2.5 px-3 text-center">Qty</th>
-                      <th className="py-2.5 px-3 text-right">Selling</th>
+                      <th className="py-2.5 px-3 text-right">Price</th>
                       <th className="py-2.5 px-3 text-right">Total</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-gray-100">
                     {(selectedOrder.items || []).map((item, idx) => (
-                      <tr key={idx} className="hover:bg-gray-50/50">
-                        <td className="py-2.5 px-3 font-semibold text-gray-900">{item.name}</td>
-                        <td className="py-2.5 px-3 text-center text-gray-500">{item.unit}</td>
-                        <td className="py-2.5 px-3 text-center font-bold text-gray-900">{item.qty}</td>
-                        <td className="py-2.5 px-3 text-right text-gray-600">Rs. {item.price}</td>
-                        <td className="py-2.5 px-3 text-right font-bold text-gray-900">
+                      <tr key={idx}>
+                        <td className="py-2.5 px-3 font-semibold text-gray-900">
+                          {item.name} ({item.unit})
+                        </td>
+                        <td className="py-2.5 px-3 text-gray-500">{item.shopName || '—'}</td>
+                        <td className="py-2.5 px-3 text-center font-bold">{item.qty}</td>
+                        <td className="py-2.5 px-3 text-right">Rs. {item.price}</td>
+                        <td className="py-2.5 px-3 text-right font-bold">
                           Rs. {item.price * item.qty}
                         </td>
                       </tr>
@@ -903,8 +1386,7 @@ export const LiveOrdersModule: React.FC<LiveOrdersModuleProps> = ({
               </div>
             </div>
 
-            {/* Bill Calculation */}
-            <div className="bg-emerald-50/50 border border-emerald-100 p-4 rounded-2xl space-y-2 text-xs">
+            <div className="bg-emerald-50/50 border border-emerald-100 p-4 rounded-2xl space-y-1.5 text-xs">
               <div className="flex justify-between text-gray-600">
                 <span>Items Subtotal:</span>
                 <span>Rs. {selectedOrder.bill?.itemTotal || 0}</span>
@@ -913,38 +1395,86 @@ export const LiveOrdersModule: React.FC<LiveOrdersModuleProps> = ({
                 <span>Delivery Fee:</span>
                 <span>Rs. {selectedOrder.bill?.deliveryFee || 0}</span>
               </div>
+              <div className="flex justify-between text-gray-600">
+                <span>Payment Method / Status:</span>
+                <span className="font-bold uppercase">
+                  {selectedOrder.paymentMethod} • {selectedOrder.paymentStatus || 'pending'}
+                </span>
+              </div>
               <div className="flex justify-between font-black text-base text-gray-900 border-t border-emerald-200/60 pt-2">
-                <span>Grand Total (COD):</span>
+                <span>Grand Total:</span>
                 <span className="text-emerald-700">Rs. {selectedOrder.bill?.grandTotal || 0}</span>
               </div>
             </div>
 
-            {/* Assigned Rider Info */}
-            {selectedOrder.riderName && (
-              <div className="p-4 rounded-2xl bg-purple-50 border border-purple-200 text-xs space-y-1">
-                <span className="text-purple-600 font-bold uppercase text-[10px]">Assigned Delivery Rider</span>
-                <p className="text-sm font-bold text-purple-950">{selectedOrder.riderName}</p>
-                <p className="text-purple-800">Phone: {selectedOrder.riderPhone}</p>
+            {/* Timestamped Order Timeline */}
+            <div className="space-y-2">
+              <h4 className="text-xs font-bold text-gray-700 uppercase tracking-wider">
+                Order Audit Timeline
+              </h4>
+              <div className="bg-slate-50 border border-slate-200 rounded-2xl p-3.5 space-y-2 text-xs">
+                {(selectedOrder.timeline && selectedOrder.timeline.length > 0
+                  ? selectedOrder.timeline
+                  : [
+                      {
+                        title: 'Order Created',
+                        status: selectedOrder.status,
+                        at: selectedOrder.createdAt,
+                        actor: selectedOrder.customerName,
+                      },
+                    ]
+                ).map((ev, i) => (
+                  <div key={i} className="flex items-start justify-between gap-3">
+                    <div>
+                      <p className="font-bold text-slate-900">{ev.title}</p>
+                      {ev.description && <p className="text-slate-600">{ev.description}</p>}
+                    </div>
+                    <div className="text-right text-[11px] text-slate-500 shrink-0">
+                      <p>{new Date(ev.at).toLocaleTimeString()}</p>
+                      {ev.actor && <p className="font-mono">{ev.actor}</p>}
+                    </div>
+                  </div>
+                ))}
               </div>
-            )}
+            </div>
 
-            {/* Modal Footer Controls */}
-            <div className="flex items-center justify-between pt-4 border-t">
-              {selectedOrder.status !== 'delivered' && selectedOrder.status !== 'cancelled' ? (
-                <button
-                  onClick={() => handleMarkDelivered(selectedOrder)}
-                  disabled={isProcessing}
-                  className="px-5 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold rounded-xl transition"
-                >
-                  Mark Order Delivered
-                </button>
-              ) : (
-                <span className="text-xs font-bold text-gray-500">Order is {selectedOrder.status}</span>
-              )}
+            {/* Modal Footer */}
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-4 border-t">
+              <div className="flex flex-wrap gap-2">
+                {selectedOrder.status !== 'delivered' &&
+                  selectedOrder.status !== 'cancelled' &&
+                  selectedOrder.status !== 'failed' && (
+                    <>
+                      <button
+                        onClick={() => setAssigningRiderOrder(selectedOrder)}
+                        disabled={isProcessing}
+                        className="px-4 py-2 bg-purple-600 hover:bg-purple-700 text-white text-xs font-bold rounded-xl"
+                      >
+                        {selectedOrder.riderId ? 'Reassign Rider' : 'Assign Rider'}
+                      </button>
+                      <button
+                        onClick={() => handleMarkDelivered(selectedOrder)}
+                        disabled={isProcessing}
+                        className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold rounded-xl"
+                      >
+                        Mark Delivered
+                      </button>
+                      <button
+                        onClick={() => {
+                          setFailModalOrder(selectedOrder);
+                          setFailReasonText('');
+                        }}
+                        className="px-4 py-2 bg-red-50 text-red-700 border border-red-200 text-xs font-bold rounded-xl"
+                      >
+                        Mark Failed
+                      </button>
+                    </>
+                  )}
+              </div>
 
               <button
-                onClick={() => setSelectedOrder(null)}
-                className="px-5 py-2.5 bg-gray-100 hover:bg-gray-200 text-gray-700 text-xs font-bold rounded-xl transition"
+                onClick={() => setSelectedOrderId(null)}
+                className="px-5 py-2 bg-gray-100 hover:bg-gray-200 text-gray-700 text-xs font-bold rounded-xl"
               >
                 Close
               </button>
@@ -953,15 +1483,13 @@ export const LiveOrdersModule: React.FC<LiveOrdersModuleProps> = ({
         </div>
       )}
 
-      {/* ------------------------------------------------------------- */}
-      {/* ASSIGN RIDER MODAL                                           */}
-      {/* ------------------------------------------------------------- */}
+      {/* ASSIGN RIDER MODAL */}
       {assigningRiderOrder && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm">
           <div className="bg-white rounded-3xl max-w-md w-full p-6 space-y-5 shadow-2xl">
             <div className="flex items-center justify-between border-b pb-3">
               <h3 className="text-base font-black text-gray-900">
-                Assign Rider to {assigningRiderOrder.orderNumber}
+                Assign Rider to #{assigningRiderOrder.orderNumber}
               </h3>
               <button
                 onClick={() => setAssigningRiderOrder(null)}
@@ -971,20 +1499,18 @@ export const LiveOrdersModule: React.FC<LiveOrdersModuleProps> = ({
               </button>
             </div>
 
-            <p className="text-xs text-gray-500">
-              Select an active delivery rider currently in Hetauda to handover this bag.
-            </p>
-
             <div className="space-y-2 max-h-60 overflow-y-auto">
               {riders.length === 0 ? (
-                <p className="text-xs text-gray-400 text-center py-6">No riders registered in fleet yet.</p>
+                <p className="text-xs text-gray-400 text-center py-6">
+                  No riders registered in fleet yet.
+                </p>
               ) : (
                 riders.map((r) => (
                   <button
                     key={r.id}
                     onClick={() => handleAssignRiderAndHandover(assigningRiderOrder.id, r)}
-                    disabled={isProcessing}
-                    className="w-full flex items-center justify-between p-3 rounded-2xl border border-gray-200 hover:border-purple-400 hover:bg-purple-50/50 transition text-left"
+                    disabled={isProcessing || !r.isActive}
+                    className="w-full flex items-center justify-between p-3 rounded-2xl border border-gray-200 hover:border-purple-400 hover:bg-purple-50/50 transition text-left disabled:opacity-50"
                   >
                     <div>
                       <p className="text-xs font-bold text-gray-900">{r.name}</p>
@@ -999,7 +1525,7 @@ export const LiveOrdersModule: React.FC<LiveOrdersModuleProps> = ({
                           : 'bg-amber-100 text-amber-800'
                       }`}
                     >
-                      {r.status}
+                      {r.isActive ? r.status : 'suspended'}
                     </span>
                   </button>
                 ))
@@ -1008,7 +1534,7 @@ export const LiveOrdersModule: React.FC<LiveOrdersModuleProps> = ({
 
             <button
               onClick={() => setAssigningRiderOrder(null)}
-              className="w-full py-2.5 bg-gray-100 hover:bg-gray-200 text-gray-700 text-xs font-bold rounded-xl transition"
+              className="w-full py-2.5 bg-gray-100 hover:bg-gray-200 text-gray-700 text-xs font-bold rounded-xl"
             >
               Cancel
             </button>
@@ -1016,24 +1542,127 @@ export const LiveOrdersModule: React.FC<LiveOrdersModuleProps> = ({
         </div>
       )}
 
-      {/* ------------------------------------------------------------- */}
-      {/* CANCEL ORDER MODAL                                            */}
-      {/* ------------------------------------------------------------- */}
+      {/* MANUAL SHOP REASSIGNMENT MODAL */}
+      {reassignSubOrder && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm">
+          <form
+            onSubmit={handleReassignShopSubmit}
+            className="bg-white rounded-3xl max-w-md w-full p-6 space-y-4 shadow-2xl"
+          >
+            <h3 className="text-base font-black text-gray-900">
+              Reassign Sub-Order #{reassignSubOrder.subOrderNumber}
+            </h3>
+            <p className="text-xs text-gray-500">
+              Current shop: <strong>{reassignSubOrder.shopName}</strong>. Choose an eligible open shop with stock.
+            </p>
+
+            <div>
+              <label className="block text-xs font-bold text-gray-700 mb-1">
+                Target Eligible Shop *
+              </label>
+              <select
+                required
+                value={reassignTargetShopId}
+                onChange={(e) => setReassignTargetShopId(e.target.value)}
+                className="w-full px-3 py-2 border border-gray-200 rounded-xl text-xs font-semibold"
+              >
+                <option value="">Select shop...</option>
+                {shops
+                  .filter((s) => s.id !== reassignSubOrder.shopId)
+                  .map((s) => {
+                    const avail = evaluateShopAvailability(s);
+                    return (
+                      <option key={s.id} value={s.id} disabled={!avail.eligible}>
+                        {s.name} ({avail.eligible ? 'Eligible' : avail.reason})
+                      </option>
+                    );
+                  })}
+              </select>
+            </div>
+
+            <div>
+              <label className="block text-xs font-bold text-gray-700 mb-1">
+                Reason (Audit Logged) *
+              </label>
+              <input
+                type="text"
+                required
+                value={reassignReason}
+                onChange={(e) => setReassignReason(e.target.value)}
+                placeholder="e.g. Shop unreachable, manual fallback"
+                className="w-full px-3 py-2 border border-gray-200 rounded-xl text-xs"
+              />
+            </div>
+
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setReassignSubOrder(null)}
+                className="px-4 py-2 rounded-xl bg-gray-100 text-gray-700 text-xs font-bold"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={isProcessing || !reassignTargetShopId}
+                className="px-4 py-2 rounded-xl bg-[#25A689] text-white text-xs font-bold disabled:opacity-50"
+              >
+                Confirm Reassign
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* MARK ORDER FAILED MODAL */}
+      {failModalOrder && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm">
+          <div className="bg-white rounded-3xl max-w-md w-full p-6 space-y-4 shadow-2xl">
+            <h3 className="text-base font-black text-red-700">
+              Mark #{failModalOrder.orderNumber} as Failed
+            </h3>
+            <textarea
+              rows={3}
+              placeholder="Required failure reason..."
+              value={failReasonText}
+              onChange={(e) => setFailReasonText(e.target.value)}
+              className="w-full p-3 bg-gray-50 border border-gray-200 rounded-2xl text-xs"
+            />
+            <div className="flex justify-end gap-2">
+              <button
+                onClick={() => setFailModalOrder(null)}
+                className="px-4 py-2 bg-gray-100 text-gray-700 text-xs font-bold rounded-xl"
+              >
+                Cancel
+              </button>
+              <button
+                onClick={handleMarkOrderFailed}
+                disabled={isProcessing || !failReasonText.trim()}
+                className="px-4 py-2 bg-red-600 text-white text-xs font-bold rounded-xl disabled:opacity-50"
+              >
+                Confirm Failed
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* CANCEL ORDER MODAL */}
       {cancelModalOrder && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm">
           <div className="bg-white rounded-3xl max-w-md w-full p-6 space-y-4 shadow-2xl">
             <div className="flex items-center gap-2 text-red-600">
               <AlertTriangle size={20} />
               <h3 className="text-base font-black text-gray-900">
-                Cancel {cancelModalOrder.orderNumber}?
+                Cancel #{cancelModalOrder.orderNumber}?
               </h3>
             </div>
             <p className="text-xs text-gray-500">
-              Please enter a reason for cancellation. This will be visible on the customer audit record.
+              This cancels all active shop sub-orders, releases stock reservations, frees any assigned rider, and records an audit log entry.
             </p>
             <textarea
               rows={3}
-              placeholder="e.g. Out of stock, customer requested cancellation, invalid address..."
+              placeholder="Required cancellation reason..."
               value={cancelReasonText}
               onChange={(e) => setCancelReasonText(e.target.value)}
               className="w-full p-3 bg-gray-50 border border-gray-200 rounded-2xl text-xs focus:ring-2 focus:ring-red-500 focus:outline-none"

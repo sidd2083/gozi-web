@@ -39,6 +39,13 @@ export const SettingsModule: React.FC = () => {
   const [cloudinaryUploadPreset, setCloudinaryUploadPreset] = useState('');
   const [cloudinaryEnabled, setCloudinaryEnabled] = useState(false);
 
+  // Order Routing Engine Settings
+  const [maxCustomerDistanceKm, setMaxCustomerDistanceKm] = useState(8);
+  const [maxShopClusterDistanceKm, setMaxShopClusterDistanceKm] = useState(4);
+  const [maxDeliveryTimeMinutes, setMaxDeliveryTimeMinutes] = useState(45);
+  const [maxShopsPerOrder, setMaxShopsPerOrder] = useState(3);
+  const [shopAcceptanceTimeoutSeconds, setShopAcceptanceTimeoutSeconds] = useState(120);
+
   // Admin Access
   const [admins, setAdmins] = useState<AdminUser[]>([]);
   const [newAdminEmail, setNewAdminEmail] = useState('');
@@ -58,6 +65,16 @@ export const SettingsModule: React.FC = () => {
           setCloudinaryCloudName(data.cloudinaryConfig.cloudName || '');
           setCloudinaryUploadPreset(data.cloudinaryConfig.uploadPreset || '');
           setCloudinaryEnabled(!!data.cloudinaryConfig.enabled);
+        }
+
+        if (data.routingConfig) {
+          setMaxCustomerDistanceKm(data.routingConfig.maxCustomerDistanceKm ?? 8);
+          setMaxShopClusterDistanceKm(data.routingConfig.maxShopClusterDistanceKm ?? 4);
+          setMaxDeliveryTimeMinutes(data.routingConfig.maxDeliveryTimeMinutes ?? 45);
+          setMaxShopsPerOrder(data.routingConfig.maxShopsPerOrder ?? 3);
+          setShopAcceptanceTimeoutSeconds(
+            data.routingConfig.shopAcceptanceTimeoutSeconds ?? 120
+          );
         }
       }
     });
@@ -90,6 +107,14 @@ export const SettingsModule: React.FC = () => {
           cloudName: cloudinaryCloudName.trim(),
           uploadPreset: cloudinaryUploadPreset.trim(),
           enabled: cloudinaryEnabled,
+        },
+        routingConfig: {
+          maxCustomerDistanceKm: Number(maxCustomerDistanceKm) || 8,
+          maxShopClusterDistanceKm: Number(maxShopClusterDistanceKm) || 4,
+          maxDeliveryTimeMinutes: Number(maxDeliveryTimeMinutes) || 45,
+          maxShopsPerOrder: Number(maxShopsPerOrder) || 3,
+          maxRiderDetourKm: 3,
+          shopAcceptanceTimeoutSeconds: Number(shopAcceptanceTimeoutSeconds) || 120,
         },
         updatedAt: new Date().toISOString(),
       });
@@ -202,6 +227,76 @@ export const SettingsModule: React.FC = () => {
               className="w-full px-3 py-2.5 bg-gray-50 border border-gray-200 rounded-xl text-xs font-bold focus:ring-2 focus:ring-emerald-500 outline-none"
               placeholder="10-15 mins"
             />
+          </div>
+        </div>
+
+        {/* Order Routing Limits */}
+        <div className="bg-emerald-50/50 p-4 rounded-2xl border border-emerald-200/80 space-y-3">
+          <p className="text-xs font-black text-emerald-950">
+            Order Processing & Shop Clustering Rules
+          </p>
+          <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
+            <div>
+              <label className="text-[10px] font-bold text-gray-600 uppercase">
+                Max Shop Dist (km)
+              </label>
+              <input
+                type="number"
+                min={1}
+                value={maxCustomerDistanceKm}
+                onChange={(e) => setMaxCustomerDistanceKm(Number(e.target.value))}
+                className="w-full mt-1 p-2 bg-white border border-gray-200 rounded-xl text-xs font-bold"
+              />
+            </div>
+            <div>
+              <label className="text-[10px] font-bold text-gray-600 uppercase">
+                Cluster Spread (km)
+              </label>
+              <input
+                type="number"
+                min={1}
+                value={maxShopClusterDistanceKm}
+                onChange={(e) => setMaxShopClusterDistanceKm(Number(e.target.value))}
+                className="w-full mt-1 p-2 bg-white border border-gray-200 rounded-xl text-xs font-bold"
+              />
+            </div>
+            <div>
+              <label className="text-[10px] font-bold text-gray-600 uppercase">
+                Max Delivery (min)
+              </label>
+              <input
+                type="number"
+                min={10}
+                value={maxDeliveryTimeMinutes}
+                onChange={(e) => setMaxDeliveryTimeMinutes(Number(e.target.value))}
+                className="w-full mt-1 p-2 bg-white border border-gray-200 rounded-xl text-xs font-bold"
+              />
+            </div>
+            <div>
+              <label className="text-[10px] font-bold text-gray-600 uppercase">
+                Max Shops / Order
+              </label>
+              <input
+                type="number"
+                min={1}
+                max={5}
+                value={maxShopsPerOrder}
+                onChange={(e) => setMaxShopsPerOrder(Number(e.target.value))}
+                className="w-full mt-1 p-2 bg-white border border-gray-200 rounded-xl text-xs font-bold"
+              />
+            </div>
+            <div>
+              <label className="text-[10px] font-bold text-gray-600 uppercase">
+                Shop Timeout (sec)
+              </label>
+              <input
+                type="number"
+                min={30}
+                value={shopAcceptanceTimeoutSeconds}
+                onChange={(e) => setShopAcceptanceTimeoutSeconds(Number(e.target.value))}
+                className="w-full mt-1 p-2 bg-white border border-gray-200 rounded-xl text-xs font-bold"
+              />
+            </div>
           </div>
         </div>
 

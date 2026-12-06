@@ -33,6 +33,8 @@ import { useAdminAuth } from '@/lib/AdminAuthContext';
 import { useGlobalLoading } from '@/lib/loadingBar';
 import { formatRs, toSafeNumber, toSafePositiveInt } from '@/lib/numberUtils';
 import { settleShopPayoutTx } from '@/services/orderTransactionService';
+import { adminUpdateShopOperationalStatusTx } from '@/services/orderRoutingService';
+import { evaluateShopAvailability } from '@/lib/orderStateMachine';
 import {
   generateTempPassword,
   provisionShopAuthAccount,
@@ -156,14 +158,35 @@ export const ShopDetailView: React.FC<ShopDetailViewProps> = ({
     });
   }, [products, effectiveProducts, productSearch]);
 
-  const handleToggleShopFlag = async (field: 'isOpen' | 'isActive') => {
+  const handleToggleShopFlag = async (
+    field: 'isOpen' | 'isActive' | 'isAcceptingOrders' | 'isTemporarilyClosed'
+  ) => {
+    const actorEmail = adminStatus?.email || 'admin';
     await withLoading(async () => {
       if (field === 'isActive') {
         await setShopAccountActiveStatus(shop.id, shop.authUid, !shop.isActive);
-      } else {
-        await updateDoc(doc(db, 'shops', shop.id), {
-          isOpen: !shop.isOpen,
-          updatedAt: new Date().toISOString(),
+      } else if (field === 'isOpen') {
+        await adminUpdateShopOperationalStatusTx({
+          shopId: shop.id,
+          patch: { isOpen: !shop.isOpen },
+          actorEmail,
+        });
+      } else if (field === 'isAcceptingOrders') {
+        const current = shop.isAcceptingOrders !== false;
+        await adminUpdateShopOperationalStatusTx({
+          shopId: shop.id,
+          patch: { isAcceptingOrders: !current },
+          actorEmail,
+        });
+      } else if (field === 'isTemporarilyClosed') {
+        const nextTemp = !(shop.isTemporarilyClosed === true);
+        await adminUpdateShopOperationalStatusTx({
+          shopId: shop.id,
+          patch: {
+            isTemporarilyClosed: nextTemp,
+            temporaryClosedReason: nextTemp ? 'Temporarily closed by Admin' : '',
+          },
+          actorEmail,
         });
       }
     });
@@ -356,15 +379,20 @@ export const ShopDetailView: React.FC<ShopDetailViewProps> = ({
                   {shop.shopNumber}
                 </span>
               )}
-              <span
-                className={`text-xs font-bold px-2.5 py-0.5 rounded-full ${
-                  shop.isOpen && shop.isActive
-                    ? 'bg-emerald-100 text-emerald-700'
-                    : 'bg-red-100 text-red-700'
-                }`}
-              >
-                {!shop.isActive ? 'Suspended' : shop.isOpen ? 'Open' : 'Closed'}
-              </span>
+              {(() => {
+                const avail = evaluateShopAvailability(shop);
+                return (
+                  <span
+                    className={`text-xs font-bold px-2.5 py-0.5 rounded-full ${
+                      avail.eligible
+                        ? 'bg-emerald-100 text-emerald-700'
+                        : 'bg-red-100 text-red-700'
+                    }`}
+                  >
+                    {avail.eligible ? 'Live & Accepting' : avail.reason || 'Unavailable'}
+                  </span>
+                );
+              })()}
             </div>
             <p className="text-xs text-slate-500 font-medium mt-0.5">
               Owner: {shop.ownerName} • {shop.phone} • Hours: {shop.openTime} - {shop.closeTime}
@@ -398,6 +426,26 @@ export const ShopDetailView: React.FC<ShopDetailViewProps> = ({
             }`}
           >
             {shop.isOpen ? 'Mark Closed' : 'Mark Open'}
+          </button>
+          <button
+            onClick={() => handleToggleShopFlag('isAcceptingOrders')}
+            className={`px-3 py-2 rounded-xl text-xs font-bold border ${
+              shop.isAcceptingOrders !== false
+                ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                : 'bg-amber-50 text-amber-800 border-amber-200'
+            }`}
+          >
+            Accepting: {shop.isAcceptingOrders !== false ? 'ON' : 'OFF'}
+          </button>
+          <button
+            onClick={() => handleToggleShopFlag('isTemporarilyClosed')}
+            className={`px-3 py-2 rounded-xl text-xs font-bold border ${
+              shop.isTemporarilyClosed
+                ? 'bg-red-50 text-red-700 border-red-200'
+                : 'bg-slate-100 text-slate-700 border-slate-200'
+            }`}
+          >
+            {shop.isTemporarilyClosed ? 'End Temp Close' : 'Temp Close'}
           </button>
           <button
             onClick={() => onEditShop(shop)}

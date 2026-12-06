@@ -10,7 +10,9 @@ import {
 } from 'firebase/firestore';
 import { db } from '@/lib/firebase';
 import { toSafeNumber, toSafePositiveInt } from '@/lib/numberUtils';
-import { Order, Rider, Shop, ShopPayoutRecord } from '@/types';
+import { stripUndefinedDeep } from '@/lib/orderStateMachine';
+import { writeAuditLogTx } from '@/services/orderRoutingService';
+import { Order, Rider, Shop, ShopLedgerEntry, ShopPayoutRecord, SubOrder } from '@/types';
 
 function todayKey(): string {
   const d = new Date();
@@ -63,8 +65,21 @@ export async function tryDispatchQueuedOrderToRider(riderId: string): Promise<st
       updatedAt: nowIso,
     });
 
+    const nextTimeline = [
+      ...(orderData.timeline || []),
+      {
+        status: 'handover',
+        stage: 'RIDER_ASSIGNED' as const,
+        title: 'Rider Auto-Dispatched',
+        description: `Dispatched to ${riderData.name}`,
+        actor: 'system',
+        at: nowIso,
+      },
+    ];
+
     tx.update(orderRef, {
-      status: 'pending',
+      status: 'handover',
+      fulfillmentStage: 'RIDER_ASSIGNED',
       riderId: riderSnap.id,
       riderName: riderData.name,
       riderPhone: riderData.phone,
@@ -76,6 +91,7 @@ export async function tryDispatchQueuedOrderToRider(riderId: string): Promise<st
         lat: riderData.lat ?? 27.421278,
         lng: riderData.lng ?? 85.042722,
       },
+      timeline: nextTimeline,
       updatedAt: nowIso,
     });
 
@@ -86,7 +102,12 @@ export async function tryDispatchQueuedOrderToRider(riderId: string): Promise<st
 /**
  * Atomically assigns a specific rider to an order, preventing double-booking.
  */
-export async function assignRiderTx(orderId: string, riderId: string, nextStatus: 'handover' | 'pending' = 'handover'): Promise<void> {
+export async function assignRiderTx(
+  orderId: string,
+  riderId: string,
+  nextStatus: 'handover' | 'pending' = 'handover',
+  actorEmail = 'admin'
+): Promise<void> {
   await runTransaction(db, async (tx) => {
     const orderRef = doc(db, 'orders', orderId);
     const riderRef = doc(db, 'riders', riderId);
@@ -95,6 +116,7 @@ export async function assignRiderTx(orderId: string, riderId: string, nextStatus
     if (!orderSnap.exists()) throw new Error('Order not found');
     if (!riderSnap.exists()) throw new Error('Rider not found');
 
+    const order = orderSnap.data() as Order;
     const rider = riderSnap.data() as Rider;
     if (!rider.isActive) throw new Error('Rider is suspended');
     if (rider.currentOrderId && rider.currentOrderId !== orderId) {
@@ -102,8 +124,33 @@ export async function assignRiderTx(orderId: string, riderId: string, nextStatus
     }
 
     const nowIso = new Date().toISOString();
+    if (order.riderId && order.riderId !== riderId) {
+      const prevRiderRef = doc(db, 'riders', order.riderId);
+      const prevRiderSnap = await tx.get(prevRiderRef);
+      if (prevRiderSnap.exists()) {
+        tx.update(prevRiderRef, {
+          status: 'online',
+          currentOrderId: null,
+          updatedAt: nowIso,
+        });
+      }
+    }
+
+    const nextTimeline = [
+      ...(order.timeline || []),
+      {
+        status: nextStatus,
+        stage: 'RIDER_ASSIGNED' as const,
+        title: 'Rider Assigned',
+        description: `Assigned to ${rider.name}`,
+        actor: actorEmail,
+        at: nowIso,
+      },
+    ];
+
     tx.update(orderRef, {
       status: nextStatus,
+      fulfillmentStage: 'RIDER_ASSIGNED',
       riderId: riderSnap.id,
       riderName: rider.name,
       riderPhone: rider.phone,
@@ -115,6 +162,7 @@ export async function assignRiderTx(orderId: string, riderId: string, nextStatus
         lat: rider.lat ?? 27.421278,
         lng: rider.lng ?? 85.042722,
       },
+      timeline: nextTimeline,
       ...(nextStatus === 'handover' ? { handoverAt: serverTimestamp() } : {}),
       updatedAt: nowIso,
     });
@@ -124,19 +172,36 @@ export async function assignRiderTx(orderId: string, riderId: string, nextStatus
       currentOrderId: orderId,
       updatedAt: nowIso,
     });
+
+    writeAuditLogTx(tx, {
+      actorEmail,
+      action: 'ASSIGN_RIDER',
+      targetType: 'order',
+      targetId: orderId,
+      details: `Assigned rider ${rider.name} to #${order.orderNumber}`,
+      metadata: { riderId: riderSnap.id },
+    });
   });
 }
 
 /**
  * Atomically marks an order as Delivered:
- * - Updates order status
+ * - Updates order status & timeline
+ * - Marks any non-terminal subOrders DELIVERED & writes idempotent shopLedger entries
  * - Updates each involved shop's grossSales, completedOrders, platformFeesOwed, pendingPayout
  * - Frees rider and updates rider earnings/deliveries
  * - Updates daily & global analytics
  * - Auto-dispatches any queued_for_rider order to the freed rider
  */
-export async function markOrderDeliveredTx(orderId: string): Promise<void> {
+export async function markOrderDeliveredTx(
+  orderId: string,
+  actorEmail = 'admin'
+): Promise<void> {
   let freedRiderId: string | null = null;
+  const subsSnap = await getDocs(
+    query(collection(db, 'subOrders'), where('parentOrderId', '==', orderId))
+  );
+  const subIds = subsSnap.docs.map((d) => d.id);
 
   await runTransaction(db, async (tx) => {
     const orderRef = doc(db, 'orders', orderId);
@@ -149,13 +214,12 @@ export async function markOrderDeliveredTx(orderId: string): Promise<void> {
     const nowIso = new Date().toISOString();
     const dateKey = todayKey();
 
-    // Read rider if assigned
     let riderSnap = null;
     if (order.riderId) {
       riderSnap = await tx.get(doc(db, 'riders', order.riderId));
     }
 
-    // Read involved shops
+    const subSnaps = await Promise.all(subIds.map((sid) => tx.get(doc(db, 'subOrders', sid))));
     const stops = Array.isArray(order.pickupStops) ? order.pickupStops : [];
     const shopIds = Array.from(
       new Set([
@@ -163,17 +227,12 @@ export async function markOrderDeliveredTx(orderId: string): Promise<void> {
         ...(order.shopIds || []),
       ])
     );
+    const shopSnaps = await Promise.all(shopIds.map((sid) => tx.get(doc(db, 'shops', sid))));
 
-    const shopSnaps = await Promise.all(
-      shopIds.map((sid) => tx.get(doc(db, 'shops', sid)))
-    );
-
-    // Read daily & global analytics
     const dailyRef = doc(db, 'analytics', `daily_${dateKey}`);
     const globalRef = doc(db, 'analytics', 'global');
     const [dailySnap, globalSnap] = await Promise.all([tx.get(dailyRef), tx.get(globalRef)]);
 
-    // Compute financials safely
     const itemTotal = toSafeNumber(order.bill?.itemTotal, 0);
     const deliveryFee = toSafeNumber(order.bill?.deliveryFee, 0);
     const grandTotal = toSafeNumber(order.bill?.grandTotal, itemTotal + deliveryFee);
@@ -189,17 +248,80 @@ export async function markOrderDeliveredTx(orderId: string): Promise<void> {
     }
     const netProfit = Math.max(0, itemTotal - totalCost);
 
-    // 1. Update order
-    tx.update(orderRef, {
-      status: 'delivered',
-      deliveredAt: serverTimestamp(),
-      deliveredDate: dateKey,
-      updatedAt: nowIso,
-    });
+    const nextTimeline = [
+      ...(order.timeline || []),
+      {
+        status: 'delivered',
+        stage: 'DELIVERED' as const,
+        title: 'Delivered Successfully',
+        description: 'Cash on delivery collected and order completed',
+        actor: actorEmail,
+        at: nowIso,
+      },
+    ];
 
-    // 2. Update shops
+    tx.update(
+      orderRef,
+      stripUndefinedDeep({
+        status: 'delivered',
+        fulfillmentStage: 'DELIVERED',
+        paymentStatus: 'collected',
+        deliveredAt: nowIso,
+        deliveredDate: dateKey,
+        timeline: nextTimeline,
+        updatedAt: nowIso,
+      })
+    );
+
+    const activeSubs = subSnaps
+      .filter((s) => s.exists())
+      .map((s) => ({ id: s.id, ...(s.data() as Omit<SubOrder, 'id'>) } as SubOrder))
+      .filter((s) => s.status !== 'CANCELLED' && s.status !== 'REJECTED' && s.status !== 'FAILED');
+
+    const alreadyDeliveredShopIds = new Set<string>();
+    for (const sub of activeSubs) {
+      if (sub.status === 'DELIVERED') {
+        alreadyDeliveredShopIds.add(sub.shopId);
+        continue;
+      }
+      tx.update(doc(db, 'subOrders', sub.id), {
+        status: 'DELIVERED',
+        deliveredAt: nowIso,
+        deliveredDate: dateKey,
+        updatedAt: nowIso,
+      });
+
+      const grossSales = toSafeNumber(sub.subtotal, 0);
+      const commission = toSafeNumber(sub.platformFee, 0);
+      const netEarnings = toSafeNumber(sub.shopEarnings, Math.max(0, grossSales - commission));
+      const ledgerRef = doc(db, 'shopLedger', `LED-${sub.id}`);
+      const ledgerEntry: ShopLedgerEntry = {
+        id: ledgerRef.id,
+        shopId: sub.shopId,
+        subOrderId: sub.id,
+        subOrderNumber: sub.subOrderNumber,
+        parentOrderId: sub.parentOrderId,
+        parentOrderNumber: sub.parentOrderNumber,
+        type: 'ORDER_DELIVERED',
+        grossSales,
+        commissionDeducted: commission,
+        refundAdjustment: 0,
+        netEarnings,
+        itemsSummary: sub.items.map((i) => ({
+          productId: i.productId,
+          name: i.name,
+          qty: i.qty,
+          revenue: i.subtotal,
+        })),
+        deliveredDate: dateKey,
+        createdAt: nowIso,
+      };
+      tx.set(ledgerRef, ledgerEntry);
+    }
+
     for (const shopSnap of shopSnaps) {
       if (!shopSnap.exists()) continue;
+      if (alreadyDeliveredShopIds.has(shopSnap.id)) continue;
       const shop = shopSnap.data() as Shop;
       const stop = stops.find((s) => s.shopId === shopSnap.id);
 
@@ -226,7 +348,6 @@ export async function markOrderDeliveredTx(orderId: string): Promise<void> {
       });
     }
 
-    // 3. Free rider & credit earnings
     if (riderSnap && riderSnap.exists()) {
       const rider = riderSnap.data() as Rider;
       const commission =
@@ -247,7 +368,6 @@ export async function markOrderDeliveredTx(orderId: string): Promise<void> {
       freedRiderId = riderSnap.id;
     }
 
-    // 4. Update analytics
     const prevDaily = dailySnap.exists() ? dailySnap.data() : {};
     tx.set(
       dailyRef,
@@ -277,9 +397,16 @@ export async function markOrderDeliveredTx(orderId: string): Promise<void> {
       },
       { merge: true }
     );
+
+    writeAuditLogTx(tx, {
+      actorEmail,
+      action: 'MARK_ORDER_DELIVERED',
+      targetType: 'order',
+      targetId: orderId,
+      details: `Marked #${order.orderNumber} delivered (Rs. ${grandTotal})`,
+    });
   });
 
-  // Auto-assign queued order to freed rider
   if (freedRiderId) {
     try {
       await tryDispatchQueuedOrderToRider(freedRiderId);
@@ -291,13 +418,22 @@ export async function markOrderDeliveredTx(orderId: string): Promise<void> {
 
 /**
  * Atomically cancels an order:
- * - Restores stock in shops and master products
+ * - Cancels all active sub-orders
+ * - Releases reserved stock (reservedCount -= qty) or restores committed stock
  * - Frees any assigned rider
  * - Increments shop cancelledOrders
- * - Auto-dispatches queued order if a rider was freed
+ * - Writes audit log
  */
-export async function cancelOrderTx(orderId: string, cancelReason: string): Promise<void> {
+export async function cancelOrderTx(
+  orderId: string,
+  cancelReason: string,
+  actorEmail = 'admin'
+): Promise<void> {
   let freedRiderId: string | null = null;
+  const subsSnap = await getDocs(
+    query(collection(db, 'subOrders'), where('parentOrderId', '==', orderId))
+  );
+  const subIds = subsSnap.docs.map((d) => d.id);
 
   await runTransaction(db, async (tx) => {
     const orderRef = doc(db, 'orders', orderId);
@@ -312,23 +448,29 @@ export async function cancelOrderTx(orderId: string, cancelReason: string): Prom
     const nowIso = new Date().toISOString();
     const dateKey = todayKey();
 
-    // Read rider if assigned
     const riderSnap = order.riderId
       ? await tx.get(doc(db, 'riders', order.riderId))
       : null;
 
-    // Read involved shops
+    const subSnaps = await Promise.all(subIds.map((sid) => tx.get(doc(db, 'subOrders', sid))));
+    const activeSubs = subSnaps
+      .filter((s) => s.exists())
+      .map((s) => ({ id: s.id, ...(s.data() as Omit<SubOrder, 'id'>) } as SubOrder))
+      .filter((s) => s.status !== 'CANCELLED' && s.status !== 'REJECTED' && s.status !== 'FAILED' && s.status !== 'DELIVERED');
+
     const stops = Array.isArray(order.pickupStops) ? order.pickupStops : [];
     const shopIds = Array.from(
       new Set([
         ...stops.map((s) => s.shopId).filter(Boolean),
         ...(order.shopIds || []),
+        ...activeSubs.map((s) => s.shopId),
       ])
     );
     const shopSnaps = await Promise.all(shopIds.map((sid) => tx.get(doc(db, 'shops', sid))));
 
-    // Read involved master products
-    const productIds = Array.from(new Set((order.items || []).map((i) => i.productId).filter(Boolean)));
+    const productIds = Array.from(
+      new Set((order.items || []).map((i) => i.productId).filter(Boolean))
+    );
     const productSnaps = await Promise.all(
       productIds.map((pid) => tx.get(doc(db, 'products', pid)))
     );
@@ -336,14 +478,40 @@ export async function cancelOrderTx(orderId: string, cancelReason: string): Prom
     const dailyRef = doc(db, 'analytics', `daily_${dateKey}`);
     const dailySnap = await tx.get(dailyRef);
 
-    // 1. Update order
-    tx.update(orderRef, {
-      status: 'cancelled',
-      cancelReason: cancelReason.trim() || 'Cancelled by Admin',
-      updatedAt: nowIso,
-    });
+    const trimmedReason = cancelReason.trim() || 'Cancelled by Admin';
+    const nextTimeline = [
+      ...(order.timeline || []),
+      {
+        status: 'cancelled',
+        stage: 'CANCELLED' as const,
+        title: 'Order Cancelled',
+        description: trimmedReason,
+        actor: actorEmail,
+        at: nowIso,
+      },
+    ];
 
-    // 2. Restore master product stock if tracked
+    tx.update(
+      orderRef,
+      stripUndefinedDeep({
+        status: 'cancelled',
+        fulfillmentStage: 'CANCELLED',
+        cancelReason: trimmedReason,
+        timeline: nextTimeline,
+        updatedAt: nowIso,
+      })
+    );
+
+    for (const sub of activeSubs) {
+      tx.update(doc(db, 'subOrders', sub.id), {
+        status: 'CANCELLED',
+        failureReason: trimmedReason,
+        stockReserved: false,
+        cancelledAt: nowIso,
+        updatedAt: nowIso,
+      });
+    }
+
     for (const pSnap of productSnaps) {
       if (!pSnap.exists()) continue;
       const pData = pSnap.data();
@@ -361,29 +529,58 @@ export async function cancelOrderTx(orderId: string, cancelReason: string): Prom
       }
     }
 
-    // 3. Restore shop stock & increment cancelledOrders
     for (const shopSnap of shopSnaps) {
       if (!shopSnap.exists()) continue;
       const shop = shopSnap.data() as Shop;
       const updatedStock = { ...(shop.shopStock || {}) };
-      const stop = stops.find((s) => s.shopId === shopSnap.id);
+      const shopActiveSubs = activeSubs.filter((s) => s.shopId === shopSnap.id);
 
-      const itemsToRestore = stop
-        ? stop.items
-        : (order.items || [])
-            .filter((i) => !i.shopId || i.shopId === shopSnap.id)
-            .map((i) => ({ productId: i.productId, qty: i.qty }));
+      if (shopActiveSubs.length > 0) {
+        for (const sub of shopActiveSubs) {
+          for (const item of sub.items) {
+            const entry = updatedStock[item.productId];
+            if (!entry) continue;
+            const prevTotal = toSafePositiveInt(entry.stockCount, 0);
+            const prevReserved = toSafePositiveInt(entry.reservedCount, 0);
+            if (sub.stockCommitted) {
+              const nextTotal = prevTotal + toSafePositiveInt(item.qty, 0);
+              updatedStock[item.productId] = {
+                ...entry,
+                stockCount: nextTotal,
+                inStock: nextTotal - prevReserved > 0,
+                updatedAt: nowIso,
+              };
+            } else if (sub.stockReserved) {
+              const nextReserved = Math.max(0, prevReserved - toSafePositiveInt(item.qty, 0));
+              updatedStock[item.productId] = {
+                ...entry,
+                reservedCount: nextReserved,
+                inStock: prevTotal - nextReserved > 0,
+                updatedAt: nowIso,
+              };
+            }
+          }
+        }
+      } else {
+        const stop = stops.find((s) => s.shopId === shopSnap.id);
+        const itemsToRestore = stop
+          ? stop.items
+          : (order.items || [])
+              .filter((i) => !i.shopId || i.shopId === shopSnap.id)
+              .map((i) => ({ productId: i.productId, qty: i.qty }));
 
-      for (const item of itemsToRestore) {
-        const entry = updatedStock[item.productId];
-        if (entry) {
-          const nextCount = toSafePositiveInt(entry.stockCount, 0) + toSafePositiveInt(item.qty, 0);
-          updatedStock[item.productId] = {
-            ...entry,
-            stockCount: nextCount,
-            inStock: nextCount > 0 ? true : entry.inStock,
-            updatedAt: nowIso,
-          };
+        for (const item of itemsToRestore) {
+          const entry = updatedStock[item.productId];
+          if (entry) {
+            const nextCount =
+              toSafePositiveInt(entry.stockCount, 0) + toSafePositiveInt(item.qty, 0);
+            updatedStock[item.productId] = {
+              ...entry,
+              stockCount: nextCount,
+              inStock: nextCount > 0 ? true : entry.inStock,
+              updatedAt: nowIso,
+            };
+          }
         }
       }
 
@@ -394,7 +591,6 @@ export async function cancelOrderTx(orderId: string, cancelReason: string): Prom
       });
     }
 
-    // 4. Free rider
     if (riderSnap && riderSnap.exists()) {
       tx.update(riderSnap.ref, {
         status: 'online',
@@ -404,7 +600,6 @@ export async function cancelOrderTx(orderId: string, cancelReason: string): Prom
       freedRiderId = riderSnap.id;
     }
 
-    // 5. Update daily analytics
     const prevDaily = dailySnap.exists() ? dailySnap.data() : {};
     tx.set(
       dailyRef,
@@ -415,6 +610,14 @@ export async function cancelOrderTx(orderId: string, cancelReason: string): Prom
       },
       { merge: true }
     );
+
+    writeAuditLogTx(tx, {
+      actorEmail,
+      action: 'CANCEL_ORDER',
+      targetType: 'order',
+      targetId: orderId,
+      details: `Cancelled #${order.orderNumber}: ${trimmedReason}`,
+    });
   });
 
   if (freedRiderId) {
@@ -467,6 +670,14 @@ export async function settleShopPayoutTx(
       totalPaidOut: toSafeNumber(shop.totalPaidOut, 0) + settleAmount,
       payoutHistory: nextHistory,
       updatedAt: nowIso,
+    });
+
+    writeAuditLogTx(tx, {
+      actorEmail: recordedBy,
+      action: 'SETTLE_SHOP_PAYOUT',
+      targetType: 'shop',
+      targetId: shopId,
+      details: `Settled Rs. ${settleAmount} via ${paymentMethod} for ${shop.name}`,
     });
   });
 }

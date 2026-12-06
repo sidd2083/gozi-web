@@ -2,18 +2,65 @@
 // GOZI QUICK-COMMERCE SCHEMA & TYPES (Production-Grade)
 // =====================================================================
 
-// Exact cross-app Order Lifecycle Statuses:
-// pending | queued_for_rider -> ready_to_deliver -> handover -> on_the_way -> reached -> delivered | cancelled
+// Exact cross-app Order Lifecycle Statuses (backward-compatible + multi-shop stages)
 export type OrderStatus =
   | 'pending'
+  | 'placed'
+  | 'finding_shops'
+  | 'pending_acceptance'
+  | 'shop_accepted'
+  | 'preparing'
+  | 'packing'
+  | 'packed'
   | 'queued_for_rider'
+  | 'waiting_for_rider'
   | 'needs_admin_intervention'
   | 'ready_to_deliver'
+  | 'rider_assigned'
   | 'handover'
+  | 'picked_up'
   | 'on_the_way'
   | 'reached'
   | 'delivered'
-  | 'cancelled';
+  | 'rejected'
+  | 'cancelled'
+  | 'failed';
+
+export type FulfillmentStage =
+  | 'ORDER_PLACED'
+  | 'FINDING_SHOPS'
+  | 'WAITING_FOR_SHOP_ACCEPTANCE'
+  | 'SHOP_ACCEPTED'
+  | 'PREPARING'
+  | 'PACKED'
+  | 'WAITING_FOR_RIDER'
+  | 'RIDER_ASSIGNED'
+  | 'RIDER_PICKING_UP'
+  | 'PICKED_UP'
+  | 'ON_THE_WAY'
+  | 'DELIVERY_IN_PROGRESS'
+  | 'DELIVERED'
+  | 'CANCELLED'
+  | 'FAILED';
+
+export interface OrderTimelineEvent {
+  status: string;
+  stage?: FulfillmentStage;
+  title: string;
+  description?: string;
+  actor?: string;
+  at: string;
+}
+
+export interface AssignmentAttempt {
+  shopId: string;
+  shopName: string;
+  subOrderId?: string;
+  status: 'PENDING' | 'ACCEPTED' | 'REJECTED' | 'TIMED_OUT' | 'CANCELLED' | 'INVALIDATED';
+  reason?: string;
+  attemptedAt: string;
+  respondedAt?: string;
+}
 
 export interface OrderItem {
   productId: string; // e.g. "P-1001" or doc id
@@ -81,21 +128,29 @@ export interface Order {
   items: OrderItem[];
   bill: OrderBill;
   paymentMethod: 'COD';
+  paymentStatus?: 'pending' | 'collected' | 'refunded' | 'failed';
   status: OrderStatus;
+  fulfillmentStage?: FulfillmentStage;
   riderId: string | null;
   riderName?: string | null;
   riderPhone?: string | null;
   riderDetails?: RiderDetails | null;
   storeId?: string;
   shopIds?: string[];
+  excludedShopIds?: string[];
   subOrderIds?: string[];
   pickupStops?: PickupStop[];
   platformFeeTotal?: number;
+  deliveryEtaMinutes?: number;
   specialInstructions?: string;
   failureReason?: string;
   idempotencyKey?: string;
   cancelReason?: string;
+  timeline?: OrderTimelineEvent[];
+  assignmentAttempts?: AssignmentAttempt[];
   placedAt?: any;
+  acceptedAt?: any;
+  preparingAt?: any;
   packedAt?: any;
   handoverAt?: any;
   deliveredAt?: any;
@@ -249,6 +304,7 @@ export interface AppConfig {
     maxDeliveryTimeMinutes: number;
     maxShopsPerOrder: number;
     maxRiderDetourKm: number;
+    shopAcceptanceTimeoutSeconds?: number;
   };
   updatedAt?: string;
 }
@@ -325,8 +381,12 @@ export interface Shop {
   phone: string;
   openTime: string; // e.g. "06:00"
   closeTime: string; // e.g. "23:00"
+  operatingHoursEnabled?: boolean;
   isOpen: boolean;
   isAcceptingOrders?: boolean;
+  isTemporarilyClosed?: boolean;
+  temporaryClosedReason?: string;
+  temporaryClosedUntil?: string | null;
   isActive: boolean;
   latitude: number;
   longitude: number;
@@ -425,6 +485,7 @@ export interface SubOrder {
   failureReason?: string;
   stockReserved?: boolean;
   stockCommitted?: boolean;
+  acceptanceDeadlineAt?: string;
   riderId?: string | null;
   riderName?: string | null;
   riderPhone?: string | null;
@@ -438,6 +499,18 @@ export interface SubOrder {
   cancelledAt?: string;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface AuditLogEntry {
+  id: string;
+  actorEmail: string;
+  actorUid?: string;
+  action: string;
+  targetType: 'order' | 'subOrder' | 'shop' | 'rider' | 'config';
+  targetId: string;
+  details: string;
+  metadata?: Record<string, any>;
+  createdAt: string;
 }
 
 export interface ShopAccountMapping {

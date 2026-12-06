@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useCallback } from 'react';
+import React, { useState, useCallback, useEffect, useMemo } from 'react';
 import {
   Search,
   Clock,
@@ -12,6 +12,8 @@ import {
   MapPin,
   ArrowRight,
   Loader2,
+  AlertTriangle,
+  Store,
 } from 'lucide-react';
 import {
   collection,
@@ -24,18 +26,26 @@ import {
   QueryDocumentSnapshot,
 } from 'firebase/firestore';
 import { db } from '@/lib/firebase';
-import { Order, OrderStatus } from '@/types';
+import { Category, Order, OrderStatus, Rider, Shop, SubOrder } from '@/types';
 
-/* ------------------------------------------------------------------ */
-/*  Single History Card                                                */
-/* ------------------------------------------------------------------ */
-
-const HistoryCard: React.FC<{ order: Order }> = ({ order }) => {
+const HistoryCard: React.FC<{ order: Order; subOrders: SubOrder[] }> = ({
+  order,
+  subOrders,
+}) => {
   const [expanded, setExpanded] = useState(false);
 
   const isDelivered = order.status === 'delivered';
-  const statusColor = isDelivered ? 'text-green-600' : 'text-red-500';
-  const StatusIcon = isDelivered ? CheckCircle : XCircle;
+  const isFailed = order.status === 'failed' || order.status === 'rejected';
+  const statusColor = isDelivered
+    ? 'text-green-600'
+    : isFailed
+    ? 'text-amber-600'
+    : 'text-red-500';
+  const StatusIcon = isDelivered
+    ? CheckCircle
+    : isFailed
+    ? AlertTriangle
+    : XCircle;
 
   return (
     <div className="border border-gray-200 rounded-2xl bg-white overflow-hidden">
@@ -55,7 +65,10 @@ const HistoryCard: React.FC<{ order: Order }> = ({ order }) => {
                 dateStyle: 'medium',
                 timeStyle: 'short',
               })}
-              {' · '}Rs. {order.bill.grandTotal}
+              {' · '}Rs. {order.bill?.grandTotal || 0}
+              {order.pickupStops && order.pickupStops.length > 0
+                ? ` · ${order.pickupStops.map((s) => s.shopName).join(', ')}`
+                : ''}
             </p>
           </div>
         </div>
@@ -64,6 +77,8 @@ const HistoryCard: React.FC<{ order: Order }> = ({ order }) => {
             className={`px-2.5 py-1 rounded-full text-[11px] font-bold uppercase ${
               isDelivered
                 ? 'bg-green-50 text-green-700'
+                : isFailed
+                ? 'bg-amber-50 text-amber-800'
                 : 'bg-red-50 text-red-600'
             }`}
           >
@@ -87,9 +102,28 @@ const HistoryCard: React.FC<{ order: Order }> = ({ order }) => {
               <Phone size={11} /> {order.customerPhone}
             </a>
             <span className="flex items-center gap-1 px-2.5 py-1 bg-gray-50 text-gray-600 rounded-full">
-              <MapPin size={11} /> {order.deliveryAddress.fullAddress}
+              <MapPin size={11} /> {order.deliveryAddress?.fullAddress}
             </span>
           </div>
+
+          {subOrders.length > 0 && (
+            <div className="bg-slate-50 border border-slate-200 rounded-xl p-3 space-y-1.5 text-xs">
+              <p className="font-bold text-slate-800 flex items-center gap-1.5">
+                <Store size={13} className="text-[#25A689]" />
+                <span>Shop Sub-Orders ({subOrders.length})</span>
+              </p>
+              {subOrders.map((sub) => (
+                <div key={sub.id} className="flex items-center justify-between gap-2">
+                  <span>
+                    #{sub.subOrderNumber} · {sub.shopName}
+                  </span>
+                  <span className="font-bold text-slate-700">
+                    {sub.status} · Rs. {sub.subtotal}
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
 
           {/* Items */}
           <div className="border border-gray-100 rounded-xl overflow-hidden">
@@ -102,7 +136,7 @@ const HistoryCard: React.FC<{ order: Order }> = ({ order }) => {
                 </tr>
               </thead>
               <tbody className="divide-y divide-gray-50">
-                {order.items.map((item, i) => (
+                {(order.items || []).map((item, i) => (
                   <tr key={i}>
                     <td className="px-3 py-2 text-gray-800">{item.name}</td>
                     <td className="px-3 py-2 text-center text-gray-700">{item.qty}</td>
@@ -115,9 +149,10 @@ const HistoryCard: React.FC<{ order: Order }> = ({ order }) => {
               <tfoot className="bg-gray-50 font-semibold text-gray-900">
                 <tr>
                   <td className="px-3 py-2" colSpan={2}>
-                    Subtotal: Rs. {order.bill.itemTotal} · Delivery: Rs. {order.bill.deliveryFee}
+                    Subtotal: Rs. {order.bill?.itemTotal || 0} · Delivery: Rs.{' '}
+                    {order.bill?.deliveryFee || 0}
                   </td>
-                  <td className="px-3 py-2 text-right">Rs. {order.bill.grandTotal}</td>
+                  <td className="px-3 py-2 text-right">Rs. {order.bill?.grandTotal || 0}</td>
                 </tr>
               </tfoot>
             </table>
@@ -128,9 +163,10 @@ const HistoryCard: React.FC<{ order: Order }> = ({ order }) => {
               Rider: <strong>{order.riderDetails.name}</strong> ({order.riderDetails.phone})
             </p>
           )}
-          {order.cancelReason && (
-            <p className="text-xs text-red-500">
-              Cancel reason: {order.cancelReason}
+          {(order.cancelReason || order.failureReason) && (
+            <p className="text-xs text-red-600 font-medium">
+              {order.cancelReason ? 'Cancel reason:' : 'Failure reason:'}{' '}
+              {order.cancelReason || order.failureReason}
             </p>
           )}
           {order.deliveredAt && (
@@ -148,22 +184,48 @@ const HistoryCard: React.FC<{ order: Order }> = ({ order }) => {
   );
 };
 
-/* ------------------------------------------------------------------ */
-/*  Order History Module                                               */
-/* ------------------------------------------------------------------ */
-
 const PAGE_SIZE = 25;
 
 export const OrderHistoryModule: React.FC = () => {
   const [orders, setOrders] = useState<Order[]>([]);
+  const [subOrdersByParent, setSubOrdersByParent] = useState<Record<string, SubOrder[]>>({});
+  const [shops, setShops] = useState<Shop[]>([]);
+  const [riders, setRiders] = useState<Rider[]>([]);
+  const [categories, setCategories] = useState<Category[]>([]);
+
   const [loading, setLoading] = useState(false);
   const [hasMore, setHasMore] = useState(true);
   const [lastDoc, setLastDoc] = useState<QueryDocumentSnapshot | null>(null);
-  const [_initialized, setInitialized] = useState(false);
 
   // Filters
-  const [statusFilter, setStatusFilter] = useState<'all' | 'delivered' | 'cancelled'>('all');
+  const [statusFilter, setStatusFilter] = useState<'all' | 'delivered' | 'cancelled' | 'failed'>('all');
   const [searchTerm, setSearchTerm] = useState('');
+  const [shopFilter, setShopFilter] = useState('all');
+  const [riderFilter, setRiderFilter] = useState('all');
+  const [categoryFilter, setCategoryFilter] = useState('all');
+  const [dateFilter, setDateFilter] = useState('');
+
+  useEffect(() => {
+    Promise.all([
+      getDocs(collection(db, 'shops')),
+      getDocs(collection(db, 'riders')),
+      getDocs(collection(db, 'categories')),
+      getDocs(collection(db, 'subOrders')),
+    ])
+      .then(([sSnap, rSnap, cSnap, subSnap]) => {
+        setShops(sSnap.docs.map((d) => ({ id: d.id, ...(d.data() as any) } as Shop)));
+        setRiders(rSnap.docs.map((d) => ({ id: d.id, ...(d.data() as any) } as Rider)));
+        setCategories(cSnap.docs.map((d) => ({ id: d.id, ...(d.data() as any) } as Category)));
+        const grouped: Record<string, SubOrder[]> = {};
+        subSnap.docs.forEach((d) => {
+          const sub = { id: d.id, ...(d.data() as any) } as SubOrder;
+          if (!grouped[sub.parentOrderId]) grouped[sub.parentOrderId] = [];
+          grouped[sub.parentOrderId].push(sub);
+        });
+        setSubOrdersByParent(grouped);
+      })
+      .catch(() => {});
+  }, []);
 
   const fetchOrders = useCallback(
     async (reset = false) => {
@@ -171,26 +233,26 @@ export const OrderHistoryModule: React.FC = () => {
       try {
         const statuses: OrderStatus[] =
           statusFilter === 'all'
-            ? ['delivered', 'cancelled']
+            ? ['delivered', 'cancelled', 'failed', 'rejected']
+            : statusFilter === 'failed'
+            ? ['failed', 'rejected']
             : [statusFilter];
 
-        let q;
-        if (reset || !lastDoc) {
-          q = query(
-            collection(db, 'orders'),
-            where('status', 'in', statuses),
-            orderBy('createdAt', 'desc'),
-            limit(PAGE_SIZE)
-          );
-        } else {
-          q = query(
-            collection(db, 'orders'),
-            where('status', 'in', statuses),
-            orderBy('createdAt', 'desc'),
-            startAfter(lastDoc),
-            limit(PAGE_SIZE)
-          );
-        }
+        const q =
+          reset || !lastDoc
+            ? query(
+                collection(db, 'orders'),
+                where('status', 'in', statuses),
+                orderBy('createdAt', 'desc'),
+                limit(PAGE_SIZE)
+              )
+            : query(
+                collection(db, 'orders'),
+                where('status', 'in', statuses),
+                orderBy('createdAt', 'desc'),
+                startAfter(lastDoc),
+                limit(PAGE_SIZE)
+              );
 
         const snap = await getDocs(q);
         const fetched = snap.docs.map((d) => ({
@@ -206,7 +268,6 @@ export const OrderHistoryModule: React.FC = () => {
 
         setLastDoc(snap.docs[snap.docs.length - 1] || null);
         setHasMore(snap.docs.length === PAGE_SIZE);
-        setInitialized(true);
       } catch (e) {
         console.error('Error fetching order history:', e);
       }
@@ -215,85 +276,138 @@ export const OrderHistoryModule: React.FC = () => {
     [statusFilter, lastDoc]
   );
 
-  // Initial load on first render or filter change
-  const handleFilterChange = (status: 'all' | 'delivered' | 'cancelled') => {
+  const handleFilterChange = (status: 'all' | 'delivered' | 'cancelled' | 'failed') => {
     setStatusFilter(status);
     setLastDoc(null);
     setOrders([]);
     setHasMore(true);
-    // Will re-fetch via the effect below
   };
 
-  // Auto-fetch when status filter changes
-  React.useEffect(() => {
+  useEffect(() => {
     fetchOrders(true);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [statusFilter]);
 
-  // Client-side search filter
-  const displayedOrders = searchTerm
-    ? orders.filter(
-        (o) =>
-          o.orderNumber?.toLowerCase().includes(searchTerm.toLowerCase()) ||
-          o.customerPhone?.includes(searchTerm) ||
-          o.customerName?.toLowerCase().includes(searchTerm.toLowerCase())
-      )
-    : orders;
+  const displayedOrders = useMemo(() => {
+    return orders.filter((o) => {
+      if (shopFilter !== 'all' && !(o.shopIds || []).includes(shopFilter)) return false;
+      if (riderFilter !== 'all' && o.riderId !== riderFilter) return false;
+      if (categoryFilter !== 'all' && !(o.items || []).some((i) => i.categoryId === categoryFilter))
+        return false;
+      if (dateFilter && !(o.createdAt || '').startsWith(dateFilter)) return false;
+      if (searchTerm.trim()) {
+        const term = searchTerm.toLowerCase();
+        return (
+          o.orderNumber?.toLowerCase().includes(term) ||
+          o.customerPhone?.includes(term) ||
+          o.customerName?.toLowerCase().includes(term) ||
+          (o.riderName || '').toLowerCase().includes(term)
+        );
+      }
+      return true;
+    });
+  }, [orders, shopFilter, riderFilter, categoryFilter, dateFilter, searchTerm]);
 
   return (
     <div className="space-y-5">
-      {/* Header */}
       <div>
         <h2 className="text-lg font-bold text-gray-900">Order History</h2>
         <p className="text-xs text-gray-500 mt-0.5">
-          Past delivered and cancelled orders (paginated)
+          Delivered, cancelled, and failed orders with sub-order breakdown
         </p>
       </div>
 
       {/* Filters Bar */}
-      <div className="flex flex-wrap items-center gap-2">
-        <div className="relative flex-1 min-w-[180px]">
-          <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" />
+      <div className="bg-white p-4 rounded-2xl border border-gray-200 space-y-3">
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="relative flex-1 min-w-[200px]">
+            <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" />
+            <input
+              value={searchTerm}
+              onChange={(e) => setSearchTerm(e.target.value)}
+              placeholder="Search by order ID, name, phone, rider..."
+              className="w-full pl-9 pr-3 py-2 border border-gray-200 rounded-xl text-xs focus:ring-2 focus:ring-emerald-500 outline-none"
+            />
+          </div>
+          {(['all', 'delivered', 'cancelled', 'failed'] as const).map((s) => (
+            <button
+              key={s}
+              onClick={() => handleFilterChange(s)}
+              className={`px-3.5 py-2 rounded-xl text-xs font-bold transition capitalize ${
+                statusFilter === s
+                  ? 'bg-emerald-600 text-white'
+                  : 'bg-gray-100 text-gray-600 hover:bg-gray-200'
+              }`}
+            >
+              {s === 'all' ? 'All History' : s}
+            </button>
+          ))}
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-4 gap-2">
+          <select
+            value={shopFilter}
+            onChange={(e) => setShopFilter(e.target.value)}
+            className="px-3 py-2 bg-gray-50 border border-gray-200 rounded-xl text-xs font-semibold"
+          >
+            <option value="all">All Shops</option>
+            {shops.map((s) => (
+              <option key={s.id} value={s.id}>
+                {s.name}
+              </option>
+            ))}
+          </select>
+          <select
+            value={riderFilter}
+            onChange={(e) => setRiderFilter(e.target.value)}
+            className="px-3 py-2 bg-gray-50 border border-gray-200 rounded-xl text-xs font-semibold"
+          >
+            <option value="all">All Riders</option>
+            {riders.map((r) => (
+              <option key={r.id} value={r.id}>
+                {r.name}
+              </option>
+            ))}
+          </select>
+          <select
+            value={categoryFilter}
+            onChange={(e) => setCategoryFilter(e.target.value)}
+            className="px-3 py-2 bg-gray-50 border border-gray-200 rounded-xl text-xs font-semibold"
+          >
+            <option value="all">All Categories</option>
+            {categories.map((c) => (
+              <option key={c.id} value={c.id}>
+                {c.name}
+              </option>
+            ))}
+          </select>
           <input
-            value={searchTerm}
-            onChange={(e) => setSearchTerm(e.target.value)}
-            placeholder="Search by order ID, name, or phone..."
-            className="w-full pl-9 pr-3 py-2.5 border border-gray-200 rounded-xl text-sm focus:ring-2 focus:ring-emerald-500 focus:border-emerald-500 outline-none"
+            type="date"
+            value={dateFilter}
+            onChange={(e) => setDateFilter(e.target.value)}
+            className="px-3 py-2 bg-gray-50 border border-gray-200 rounded-xl text-xs font-semibold"
           />
         </div>
-        {(['all', 'delivered', 'cancelled'] as const).map((s) => (
-          <button
-            key={s}
-            onClick={() => handleFilterChange(s)}
-            className={`px-4 py-2.5 rounded-xl text-xs font-bold transition capitalize ${
-              statusFilter === s
-                ? 'bg-emerald-600 text-white'
-                : 'bg-gray-100 text-gray-600 hover:bg-gray-200'
-            }`}
-          >
-            {s === 'all' ? 'All History' : s}
-          </button>
-        ))}
       </div>
 
       {/* Orders List */}
       {displayedOrders.length === 0 && !loading ? (
         <div className="text-center py-16 text-gray-400">
           <Clock size={40} className="mx-auto mb-3 opacity-40" />
-          <p className="text-sm font-medium">No orders found</p>
-          <p className="text-xs mt-1">
-            {searchTerm ? 'Try a different search term' : 'Past orders will appear here'}
-          </p>
+          <p className="text-sm font-medium">No matching orders found</p>
         </div>
       ) : (
         <div className="space-y-3">
           {displayedOrders.map((order) => (
-            <HistoryCard key={order.id} order={order} />
+            <HistoryCard
+              key={order.id}
+              order={order}
+              subOrders={subOrdersByParent[order.id] || []}
+            />
           ))}
         </div>
       )}
 
-      {/* Load More */}
       {hasMore && !searchTerm && (
         <div className="flex justify-center pt-2">
           <button

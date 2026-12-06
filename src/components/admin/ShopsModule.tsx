@@ -37,6 +37,7 @@ import {
   normalizeLoginId,
 } from '@/services/shopAuthService';
 import { Category, Product, Shop, ShopStockEntry } from '@/types';
+import { evaluateShopAvailability } from '@/lib/orderStateMachine';
 import { ShopMapPicker } from './ShopMapPicker';
 import { ShopDetailView } from './ShopDetailView';
 
@@ -62,8 +63,10 @@ export const ShopsModule: React.FC = () => {
   const [phoneInput, setPhoneInput] = useState('+977 98');
   const [openTimeInput, setOpenTimeInput] = useState('06:00');
   const [closeTimeInput, setCloseTimeInput] = useState('23:00');
+  const [operatingHoursEnabledInput, setOperatingHoursEnabledInput] = useState(false);
   const [isOpenInput, setIsOpenInput] = useState(true);
   const [isAcceptingInput, setIsAcceptingInput] = useState(true);
+  const [isTempClosedInput, setIsTempClosedInput] = useState(false);
   const [isActiveInput, setIsActiveInput] = useState(true);
   const [latInput, setLatInput] = useState(27.4287);
   const [lngInput, setLngInput] = useState(85.0331);
@@ -144,8 +147,10 @@ export const ShopsModule: React.FC = () => {
     setPhoneInput('+977 98');
     setOpenTimeInput('06:00');
     setCloseTimeInput('23:00');
+    setOperatingHoursEnabledInput(false);
     setIsOpenInput(true);
     setIsAcceptingInput(true);
+    setIsTempClosedInput(false);
     setIsActiveInput(true);
     setLatInput(27.4287);
     setLngInput(85.0331);
@@ -173,8 +178,10 @@ export const ShopsModule: React.FC = () => {
     setPhoneInput(shop.phone || '+977 98');
     setOpenTimeInput(shop.openTime || '06:00');
     setCloseTimeInput(shop.closeTime || '23:00');
+    setOperatingHoursEnabledInput(shop.operatingHoursEnabled === true);
     setIsOpenInput(shop.isOpen ?? true);
     setIsAcceptingInput(shop.isAcceptingOrders ?? true);
+    setIsTempClosedInput(shop.isTemporarilyClosed === true);
     setIsActiveInput(shop.isActive ?? true);
     setLatInput(toSafeNumber(shop.latitude, 27.4287));
     setLngInput(toSafeNumber(shop.longitude, 85.0331));
@@ -296,8 +303,10 @@ export const ShopsModule: React.FC = () => {
             phone: phoneInput.trim(),
             openTime: openTimeInput,
             closeTime: closeTimeInput,
+            operatingHoursEnabled: operatingHoursEnabledInput,
             isOpen: isOpenInput,
             isAcceptingOrders: isAcceptingInput,
+            isTemporarilyClosed: isTempClosedInput,
             isActive: isActiveInput,
             latitude: toSafeNumber(latInput, 27.4287),
             longitude: toSafeNumber(lngInput, 85.0331),
@@ -340,8 +349,10 @@ export const ShopsModule: React.FC = () => {
             phone: phoneInput.trim(),
             openTime: openTimeInput,
             closeTime: closeTimeInput,
+            operatingHoursEnabled: operatingHoursEnabledInput,
             isOpen: isOpenInput,
             isAcceptingOrders: isAcceptingInput,
+            isTemporarilyClosed: isTempClosedInput,
             isActive: isActiveInput,
             latitude: toSafeNumber(latInput, 27.4287),
             longitude: toSafeNumber(lngInput, 85.0331),
@@ -686,6 +697,24 @@ export const ShopsModule: React.FC = () => {
                 <label className="inline-flex items-center gap-2 text-xs font-semibold text-slate-800 cursor-pointer">
                   <input
                     type="checkbox"
+                    checked={operatingHoursEnabledInput}
+                    onChange={(e) => setOperatingHoursEnabledInput(e.target.checked)}
+                    className="w-4 h-4 accent-[#25A689]"
+                  />
+                  Enforce Operating Hours (NPT)
+                </label>
+                <label className="inline-flex items-center gap-2 text-xs font-semibold text-slate-800 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={isTempClosedInput}
+                    onChange={(e) => setIsTempClosedInput(e.target.checked)}
+                    className="w-4 h-4 accent-amber-600"
+                  />
+                  Temporarily Closed
+                </label>
+                <label className="inline-flex items-center gap-2 text-xs font-semibold text-slate-800 cursor-pointer">
+                  <input
+                    type="checkbox"
                     checked={isActiveInput}
                     onChange={(e) => setIsActiveInput(e.target.checked)}
                     className="w-4 h-4 accent-[#25A689]"
@@ -1016,6 +1045,7 @@ export const ShopsModule: React.FC = () => {
           {filteredShops.map((shop) => {
             const catCount = shop.assignedCategories?.length || 0;
             const prodCount = shop.assignedProductIds?.length || 0;
+            const avail = evaluateShopAvailability(shop);
             return (
               <div
                 key={shop.id}
@@ -1036,12 +1066,22 @@ export const ShopsModule: React.FC = () => {
                   </div>
                   <span
                     className={`text-[11px] font-bold px-2.5 py-0.5 rounded-full shrink-0 ${
-                      shop.isActive && shop.isOpen
+                      avail.eligible
                         ? 'bg-emerald-100 text-emerald-700'
                         : 'bg-red-100 text-red-700'
                     }`}
                   >
-                    {!shop.isActive ? 'Deactivated' : shop.isOpen ? 'Open' : 'Closed'}
+                    {avail.eligible
+                      ? 'Live & Accepting'
+                      : !shop.isActive
+                      ? 'Suspended'
+                      : shop.isTemporarilyClosed
+                      ? 'Temp Closed'
+                      : shop.isAcceptingOrders === false
+                      ? 'Accepting OFF'
+                      : !shop.isOpen
+                      ? 'Closed'
+                      : 'Outside Hours'}
                   </span>
                 </div>
 

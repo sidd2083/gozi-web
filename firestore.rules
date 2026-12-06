@@ -130,11 +130,15 @@ service cloud.firestore {
              isValidOptionalString(data, 'preparingAt', 1, 64) &&
              isValidOptionalString(data, 'packedAt', 1, 64) &&
              isValidOptionalString(data, 'cancelledAt', 1, 64) &&
+             isValidOptionalString(data, 'riderId', 1, 128) &&
+             isValidOptionalString(data, 'riderName', 0, 120) &&
+             isValidOptionalString(data, 'riderPhone', 0, 32) &&
              (!('stockReserved' in data) || data.stockReserved is bool);
     }
 
     function isValidShopParentOrderSyncUpdate() {
-      return request.resource.data.diff(resource.data).affectedKeys()
+      let data = request.resource.data;
+      return data.diff(resource.data).affectedKeys()
                .hasOnly([
                  'status',
                  'fulfillmentStage',
@@ -143,6 +147,11 @@ service cloud.firestore {
                  'acceptedAt',
                  'preparingAt',
                  'packedAt',
+                 'handoverAt',
+                 'riderId',
+                 'riderName',
+                 'riderPhone',
+                 'riderDetails',
                  'shopIds',
                  'excludedShopIds',
                  'subOrderIds',
@@ -159,7 +168,24 @@ service cloud.firestore {
                'paymentMethod',
                'platformFeeTotal',
                'createdAt'
-             ]);
+             ]) &&
+             isValidOptionalString(data, 'riderId', 1, 128) &&
+             isValidOptionalString(data, 'riderName', 0, 120) &&
+             isValidOptionalString(data, 'riderPhone', 0, 32) &&
+             isValidOptionalString(data, 'handoverAt', 1, 64) &&
+             (!('riderDetails' in data) || data.riderDetails == null || data.riderDetails is map);
+    }
+
+    function isValidShopRiderLockUpdate() {
+      let data = request.resource.data;
+      return resource.data.isActive == true &&
+             resource.data.status == 'online' &&
+             resource.data.currentOrderId == null &&
+             data.diff(resource.data).affectedKeys()
+               .hasOnly(['status', 'currentOrderId', 'updatedAt']) &&
+             data.status == 'busy' &&
+             validStringLength(data.currentOrderId, 1, 128) &&
+             isValidOptionalString(data, 'updatedAt', 1, 64);
     }
 
     function isValidShopLedgerEntry(data) {
@@ -264,6 +290,9 @@ service cloud.firestore {
                       (isRiderUser() && request.auth.uid == riderId) ||
                       (request.auth == null &&
                        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'currentOrderId', 'lat', 'lng', 'updatedAt']));
+      allow update: if hasShopAccount() &&
+                       shopAccountData().isActive == true &&
+                       isValidShopRiderLockUpdate();
     }
 
     // 7. Analytics Collection

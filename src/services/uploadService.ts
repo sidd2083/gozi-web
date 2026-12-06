@@ -170,9 +170,15 @@ export async function uploadImageDirect(
 ): Promise<string> {
   onProgress?.(5);
 
+  const isCategory = folder === 'categories';
   const [cloudinaryCfg, compressed] = await Promise.all([
     getCachedCloudinaryConfig(),
-    compressImageClientSide(file),
+    compressImageClientSide(
+      file,
+      isCategory ? 1024 : 900,
+      isCategory ? 1024 : 900,
+      isCategory ? 0.92 : 0.85
+    ),
   ]);
   onProgress?.(35);
 

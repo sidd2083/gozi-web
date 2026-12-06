@@ -96,25 +96,25 @@ export const SectionsModule: React.FC<SectionsModuleProps> = () => {
     return () => unsub();
   }, []);
 
-  // Reorder Section Up/Down in No-Code Layout Editor
+  // Reorder Section Up/Down in No-Code Layout Editor (re-indexes cleanly so duplicate orders never block moves)
   const handleMoveSection = async (index: number, direction: 'up' | 'down') => {
     const targetIndex = direction === 'up' ? index - 1 : index + 1;
     if (targetIndex < 0 || targetIndex >= sections.length) return;
 
-    const currentSec = sections[index];
-    const targetSec = sections[targetIndex];
+    const reordered = [...sections];
+    const [moved] = reordered.splice(index, 1);
+    reordered.splice(targetIndex, 0, moved);
 
-    const currentOrder = currentSec.displayOrder || index + 1;
-    const targetOrder = targetSec.displayOrder || targetIndex + 1;
-
-    await updateDoc(doc(db, 'sections', currentSec.id), {
-      displayOrder: targetOrder,
-    });
-    await updateDoc(doc(db, 'sections', targetSec.id), {
-      displayOrder: currentOrder,
-    });
+    await Promise.all(
+      reordered.map((sec, i) =>
+        updateDoc(doc(db, 'sections', sec.id), {
+          displayOrder: i + 1,
+        })
+      )
+    );
 
     await updateDoc(doc(db, 'settings', 'appConfig'), {
+      sectionOrder: reordered.map((s) => s.id),
       catalogVersion: increment(1),
     });
   };

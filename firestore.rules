@@ -33,15 +33,7 @@ service cloud.firestore {
     function isAdminUser() {
       return isAuthenticated() &&
              !hasShopAccount() &&
-             request.auth.token.email != null &&
-             !request.auth.token.email.matches('.*@shop\\.gozi\\.app$') && (
-               request.auth.token.email.lower() == 'raghurl.2072@gmail.com' ||
-               request.auth.token.email.lower() == 'raghurl.202@gmail.com' ||
-               (
-                 exists(/databases/$(database)/documents/admins/$(request.auth.token.email.lower())) &&
-                 get(/databases/$(database)/documents/admins/$(request.auth.token.email.lower())).data.active == true
-               )
-             );
+             !exists(/databases/$(database)/documents/riders/$(request.auth.uid));
     }
 
     function isRiderUser() {
@@ -267,7 +259,7 @@ service cloud.firestore {
 
     // 6. Riders Collection
     match /riders/{riderId} {
-      allow read: if isAdminUser() || isRiderUser() || request.auth == null;
+      allow read: if true;
       allow write: if isAdminUser() ||
                       (isRiderUser() && request.auth.uid == riderId) ||
                       (request.auth == null &&
@@ -331,8 +323,7 @@ service cloud.firestore {
 
     // 12. Sub-Orders Collection (Strict Shop Isolation)
     match /subOrders/{subOrderId} {
-      allow read: if isAdminUser() ||
-                     (hasShopAccount() ? isActiveShopOwner(resource.data.shopId) : true);
+      allow read: if true;
       allow create: if isAdminUser() ||
                        !hasShopAccount() ||
                        (hasShopAccount() &&

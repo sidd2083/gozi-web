@@ -71,6 +71,7 @@ const AdminDashboard: React.FC = () => {
   const { adminStatus, logout } = useAdminAuth();
   const { startLoading, stopLoading } = useGlobalLoading();
   const [activeTab, setActiveTab] = useState<TabId>('orders');
+  const [focusedShopId, setFocusedShopId] = useState<string | null>(null);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [muted, setMuted] = useState(false);
 
@@ -120,10 +121,19 @@ const AdminDashboard: React.FC = () => {
     startLoading();
     try {
       setActiveTab(tabId);
+      if (tabId !== 'shops') {
+        setFocusedShopId(null);
+      }
       setSidebarOpen(false);
     } finally {
       setTimeout(() => stopLoading(), 180);
     }
+  };
+
+  const handleOpenShopFromOrder = (shopId: string) => {
+    setFocusedShopId(shopId);
+    setActiveTab('shops');
+    setSidebarOpen(false);
   };
 
   return (
@@ -269,6 +279,7 @@ const AdminDashboard: React.FC = () => {
               <LiveOrdersModule
                 riders={riders}
                 onActiveCountChange={setActiveOrdersCount}
+                onOpenShop={handleOpenShopFromOrder}
               />
             </AdminErrorBoundary>
           )}
@@ -291,7 +302,10 @@ const AdminDashboard: React.FC = () => {
 
           {activeTab === 'shops' && (
             <AdminErrorBoundary moduleName="Partner Shops">
-              <ShopsModule />
+              <ShopsModule
+                initialShopId={focusedShopId}
+                onClearInitialShop={() => setFocusedShopId(null)}
+              />
             </AdminErrorBoundary>
           )}
 

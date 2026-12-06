@@ -42,7 +42,16 @@ import {
   triggerShopPasswordReset,
 } from '@/services/shopAuthService';
 import { uploadImageDirect } from '@/services/uploadService';
-import { Category, Order, Product, Shop, ShopPayoutRecord, ShopStockEntry } from '@/types';
+import {
+  Category,
+  Order,
+  Product,
+  Shop,
+  ShopLedgerEntry,
+  ShopPayoutRecord,
+  ShopStockEntry,
+  SubOrder,
+} from '@/types';
 
 interface ShopDetailViewProps {
   shop: Shop;
@@ -64,7 +73,11 @@ export const ShopDetailView: React.FC<ShopDetailViewProps> = ({
 
   const [shop, setShop] = useState<Shop>(initialShop);
   const [shopOrders, setShopOrders] = useState<Order[]>([]);
-  const [activeSection, setActiveSection] = useState<'catalog' | 'orders' | 'payouts'>('catalog');
+  const [shopSubOrders, setShopSubOrders] = useState<SubOrder[]>([]);
+  const [shopLedger, setShopLedger] = useState<ShopLedgerEntry[]>([]);
+  const [activeSection, setActiveSection] = useState<'sales' | 'catalog' | 'orders' | 'payouts'>(
+    'sales'
+  );
 
   // Catalog Manager State
   const [productSearch, setProductSearch] = useState('');
@@ -116,6 +129,99 @@ export const ShopDetailView: React.FC<ShopDetailViewProps> = ({
     });
     return () => unsub();
   }, [initialShop.id]);
+
+  // Live subscribe to subOrders and shopLedger for this shop
+  useEffect(() => {
+    const qSubs = query(
+      collection(db, 'subOrders'),
+      where('shopId', '==', initialShop.id),
+      limit(100)
+    );
+    const unsubSubs = onSnapshot(qSubs, (snap) => {
+      const list = snap.docs.map((d) => ({
+        id: d.id,
+        ...(d.data() as Omit<SubOrder, 'id'>),
+      })) as SubOrder[];
+      list.sort(
+        (a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime()
+      );
+      setShopSubOrders(list);
+    });
+
+    const qLed = query(
+      collection(db, 'shopLedger'),
+      where('shopId', '==', initialShop.id),
+      limit(100)
+    );
+    const unsubLed = onSnapshot(qLed, (snap) => {
+      const list = snap.docs.map((d) => ({
+        id: d.id,
+        ...(d.data() as Omit<ShopLedgerEntry, 'id'>),
+      })) as ShopLedgerEntry[];
+      setShopLedger(list);
+    });
+
+    return () => {
+      unsubSubs();
+      unsubLed();
+    };
+  }, [initialShop.id]);
+
+  // Aggregate Product-wise Sales & Pricing from delivered sub-orders / ledger
+  const productSalesRows = useMemo(() => {
+    const map = new Map<
+      string,
+      {
+        productId: string;
+        name: string;
+        unit: string;
+        unitPrice: number;
+        qtySold: number;
+        grossSales: number;
+      }
+    >();
+
+    const deliveredSubs = shopSubOrders.filter((s) => s.status === 'DELIVERED');
+    for (const sub of deliveredSubs) {
+      for (const item of sub.items || []) {
+        const prev = map.get(item.productId) || {
+          productId: item.productId,
+          name: item.name,
+          unit: item.unit || '',
+          unitPrice: toSafeNumber(item.unitPrice, 0),
+          qtySold: 0,
+          grossSales: 0,
+        };
+        prev.qtySold += toSafePositiveInt(item.qty, 0);
+        prev.grossSales += toSafeNumber(item.subtotal, item.unitPrice * item.qty);
+        map.set(item.productId, prev);
+      }
+    }
+
+    // Fallback: if ledger entries exist without matching subOrders
+    if (deliveredSubs.length === 0 && shopLedger.length > 0) {
+      for (const entry of shopLedger.filter((e) => e.type === 'ORDER_DELIVERED')) {
+        for (const item of entry.itemsSummary || []) {
+          const prev = map.get(item.productId) || {
+            productId: item.productId,
+            name: item.name,
+            unit: '',
+            unitPrice:
+              toSafePositiveInt(item.qty, 0) > 0
+                ? toSafeNumber(item.revenue, 0) / toSafePositiveInt(item.qty, 1)
+                : 0,
+            qtySold: 0,
+            grossSales: 0,
+          };
+          prev.qtySold += toSafePositiveInt(item.qty, 0);
+          prev.grossSales += toSafeNumber(item.revenue, 0);
+          map.set(item.productId, prev);
+        }
+      }
+    }
+
+    return Array.from(map.values()).sort((a, b) => b.grossSales - a.grossSales);
+  }, [shopSubOrders, shopLedger]);
 
   const assignedCategories = useMemo(
     () => (Array.isArray(shop.assignedCategories) ? shop.assignedCategories : []),
@@ -541,7 +647,17 @@ export const ShopDetailView: React.FC<ShopDetailViewProps> = ({
       </div>
 
       {/* Sub-Tabs */}
-      <div className="flex gap-2 border-b border-gray-200 pb-2">
+      <div className="flex flex-wrap gap-2 border-b border-gray-200 pb-2">
+        <button
+          onClick={() => setActiveSection('sales')}
+          className={`px-4 py-2 rounded-xl text-xs font-bold transition-colors ${
+            activeSection === 'sales'
+              ? 'bg-slate-900 text-white'
+              : 'bg-white text-slate-600 border border-gray-200 hover:bg-gray-50'
+          }`}
+        >
+          Product Sales &amp; Pricing ({productSalesRows.length})
+        </button>
         <button
           onClick={() => setActiveSection('catalog')}
           className={`px-4 py-2 rounded-xl text-xs font-bold transition-colors ${
@@ -550,7 +666,7 @@ export const ShopDetailView: React.FC<ShopDetailViewProps> = ({
               : 'bg-white text-slate-600 border border-gray-200 hover:bg-gray-50'
           }`}
         >
-          Assigned Categories & Stock ({effectiveProducts.length})
+          Inventory &amp; Stock ({effectiveProducts.length})
         </button>
         <button
           onClick={() => setActiveSection('orders')}
@@ -573,6 +689,72 @@ export const ShopDetailView: React.FC<ShopDetailViewProps> = ({
           Payout Ledger ({(shop.payoutHistory || []).length})
         </button>
       </div>
+
+      {/* SECTION 0: PRODUCT SALES & PRICING BREAKDOWN */}
+      {activeSection === 'sales' && (
+        <div className="bg-white p-5 rounded-2xl border border-gray-200 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="text-sm font-bold text-slate-900">
+                What {shop.name} Has Sold &amp; Pricing Breakdown
+              </h3>
+              <p className="text-xs text-slate-500">
+                Only delivered orders are counted. Commission rate: {toSafeNumber(shop.platformFeePercent, 10)}%
+              </p>
+            </div>
+            <div className="text-xs font-bold text-emerald-700 bg-emerald-50 px-3 py-1.5 rounded-xl border border-emerald-200">
+              Total Delivered Sub-Orders: {shopSubOrders.filter((s) => s.status === 'DELIVERED').length}
+            </div>
+          </div>
+
+          {productSalesRows.length === 0 ? (
+            <p className="text-xs text-slate-500 py-8 text-center">
+              No delivered product sales recorded for this shop yet.
+            </p>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead>
+                  <tr className="border-b border-gray-200 text-slate-500 uppercase text-[11px]">
+                    <th className="py-2.5 pr-3">Product</th>
+                    <th className="py-2.5 px-3">Unit Price</th>
+                    <th className="py-2.5 px-3">Qty Sold</th>
+                    <th className="py-2.5 px-3">Gross Sales</th>
+                    <th className="py-2.5 px-3">Gozi Fee ({toSafeNumber(shop.platformFeePercent, 10)}%)</th>
+                    <th className="py-2.5 pl-3 text-right">Shop Net Earnings</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-gray-100">
+                  {productSalesRows.map((row) => {
+                    const feePct = toSafeNumber(shop.platformFeePercent, 10);
+                    const estFee = Math.round((row.grossSales * feePct) / 100);
+                    const netShop = Math.max(0, row.grossSales - estFee);
+                    return (
+                      <tr key={row.productId} className="hover:bg-slate-50">
+                        <td className="py-3 pr-3 font-bold text-slate-900">
+                          {row.name}
+                          {row.unit ? (
+                            <span className="ml-1.5 text-[11px] font-normal text-slate-500">
+                              ({row.unit})
+                            </span>
+                          ) : null}
+                        </td>
+                        <td className="py-3 px-3 text-slate-700">{formatRs(row.unitPrice)}</td>
+                        <td className="py-3 px-3 font-bold text-slate-900">{row.qtySold}</td>
+                        <td className="py-3 px-3 font-bold text-slate-900">{formatRs(row.grossSales)}</td>
+                        <td className="py-3 px-3 text-slate-600">{formatRs(estFee)}</td>
+                        <td className="py-3 pl-3 text-right font-bold text-emerald-700">
+                          {formatRs(netShop)}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      )}
 
       {/* SECTION 1: CATALOG & STOCK MANAGER */}
       {activeSection === 'catalog' && (

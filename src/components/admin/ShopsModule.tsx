@@ -41,7 +41,15 @@ import { evaluateShopAvailability } from '@/lib/orderStateMachine';
 import { ShopMapPicker } from './ShopMapPicker';
 import { ShopDetailView } from './ShopDetailView';
 
-export const ShopsModule: React.FC = () => {
+interface ShopsModuleProps {
+  initialShopId?: string | null;
+  onClearInitialShop?: () => void;
+}
+
+export const ShopsModule: React.FC<ShopsModuleProps> = ({
+  initialShopId,
+  onClearInitialShop,
+}) => {
   const { withLoading } = useGlobalLoading();
 
   const [shops, setShops] = useState<Shop[]>([]);
@@ -131,12 +139,23 @@ export const ShopsModule: React.FC = () => {
   }, []);
 
   useEffect(() => {
+    if (!initialShopId || shops.length === 0) return;
+    const match = shops.find((s) => s.id === initialShopId);
+    if (match) {
+      setSelectedShop(match);
+    }
+  }, [initialShopId, shops]);
+
+  useEffect(() => {
     if (!selectedShop) return;
     window.history.pushState({ goziShopDetail: selectedShop.id }, '');
-    const handlePop = () => setSelectedShop(null);
+    const handlePop = () => {
+      setSelectedShop(null);
+      onClearInitialShop?.();
+    };
     window.addEventListener('popstate', handlePop);
     return () => window.removeEventListener('popstate', handlePop);
-  }, [selectedShop]);
+  }, [selectedShop, onClearInitialShop]);
 
   const handleOpenAdd = () => {
     setEditingShop(null);
@@ -434,7 +453,10 @@ export const ShopsModule: React.FC = () => {
           shop={selectedShop}
           categories={categories}
           products={products}
-          onBack={() => setSelectedShop(null)}
+          onBack={() => {
+            setSelectedShop(null);
+            onClearInitialShop?.();
+          }}
           onEditShop={(s) => handleOpenEdit(s)}
         />
         {showShopForm && renderShopFormModal()}

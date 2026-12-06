@@ -19,6 +19,9 @@ import {
   RefreshCw,
   ArrowRightLeft,
   ShieldAlert,
+  Info,
+  SlidersHorizontal,
+  ArrowUpRight,
 } from 'lucide-react';
 import {
   collection,
@@ -193,12 +196,8 @@ const STATUS_CONFIG: Record<
 
 type LiveTabKey =
   | 'all'
-  | 'pending'
-  | 'accepted'
-  | 'preparing'
-  | 'ready_to_deliver'
-  | 'waiting_rider'
-  | 'handover'
+  | 'with_shops'
+  | 'with_rider'
   | 'intervention'
   | 'delivered'
   | 'cancelled';
@@ -206,11 +205,13 @@ type LiveTabKey =
 interface LiveOrdersModuleProps {
   riders: Rider[];
   onActiveCountChange: (count: number) => void;
+  onOpenShop?: (shopId: string) => void;
 }
 
 export const LiveOrdersModule: React.FC<LiveOrdersModuleProps> = ({
   riders,
   onActiveCountChange,
+  onOpenShop,
 }) => {
   const { adminStatus } = useAdminAuth();
   const { withLoading } = useGlobalLoading();
@@ -226,6 +227,8 @@ export const LiveOrdersModule: React.FC<LiveOrdersModuleProps> = ({
 
   // Search & Filters
   const [searchQuery, setSearchQuery] = useState('');
+  const [showFilters, setShowFilters] = useState(false);
+  const [showLogicPanel, setShowLogicPanel] = useState(false);
   const [shopFilter, setShopFilter] = useState('all');
   const [riderFilter, setRiderFilter] = useState('all');
   const [categoryFilter, setCategoryFilter] = useState('all');
@@ -488,19 +491,29 @@ export const LiveOrdersModule: React.FC<LiveOrdersModuleProps> = ({
   const tabCounts = useMemo(
     () => ({
       all: orders.length,
-      pending: orders.filter((o) =>
-        ['pending', 'placed', 'finding_shops', 'pending_acceptance'].includes(o.status)
+      with_shops: orders.filter((o) =>
+        [
+          'pending',
+          'placed',
+          'finding_shops',
+          'pending_acceptance',
+          'shop_accepted',
+          'preparing',
+          'packing',
+          'ready_to_deliver',
+          'packed',
+        ].includes(o.status)
       ).length,
-      accepted: orders.filter((o) => o.status === 'shop_accepted').length,
-      preparing: orders.filter((o) => ['preparing', 'packing'].includes(o.status)).length,
-      ready_to_deliver: orders.filter((o) =>
-        ['ready_to_deliver', 'packed'].includes(o.status)
-      ).length,
-      waiting_rider: orders.filter((o) =>
-        ['queued_for_rider', 'waiting_for_rider'].includes(o.status)
-      ).length,
-      handover: orders.filter((o) =>
-        ['handover', 'rider_assigned', 'picked_up', 'on_the_way', 'reached'].includes(o.status)
+      with_rider: orders.filter((o) =>
+        [
+          'queued_for_rider',
+          'waiting_for_rider',
+          'handover',
+          'rider_assigned',
+          'picked_up',
+          'on_the_way',
+          'reached',
+        ].includes(o.status)
       ).length,
       intervention: orders.filter((o) => o.status === 'needs_admin_intervention').length,
       delivered: todayDelivered.length,
@@ -511,23 +524,31 @@ export const LiveOrdersModule: React.FC<LiveOrdersModuleProps> = ({
 
   const displayList = useMemo(() => {
     let baseList: Order[] = orders;
-    if (activeTab === 'pending') {
+    if (activeTab === 'with_shops') {
       baseList = orders.filter((o) =>
-        ['pending', 'placed', 'finding_shops', 'pending_acceptance'].includes(o.status)
+        [
+          'pending',
+          'placed',
+          'finding_shops',
+          'pending_acceptance',
+          'shop_accepted',
+          'preparing',
+          'packing',
+          'ready_to_deliver',
+          'packed',
+        ].includes(o.status)
       );
-    } else if (activeTab === 'accepted') {
-      baseList = orders.filter((o) => o.status === 'shop_accepted');
-    } else if (activeTab === 'preparing') {
-      baseList = orders.filter((o) => ['preparing', 'packing'].includes(o.status));
-    } else if (activeTab === 'ready_to_deliver') {
-      baseList = orders.filter((o) => ['ready_to_deliver', 'packed'].includes(o.status));
-    } else if (activeTab === 'waiting_rider') {
+    } else if (activeTab === 'with_rider') {
       baseList = orders.filter((o) =>
-        ['queued_for_rider', 'waiting_for_rider'].includes(o.status)
-      );
-    } else if (activeTab === 'handover') {
-      baseList = orders.filter((o) =>
-        ['handover', 'rider_assigned', 'picked_up', 'on_the_way', 'reached'].includes(o.status)
+        [
+          'queued_for_rider',
+          'waiting_for_rider',
+          'handover',
+          'rider_assigned',
+          'picked_up',
+          'on_the_way',
+          'reached',
+        ].includes(o.status)
       );
     } else if (activeTab === 'intervention') {
       baseList = orders.filter((o) => o.status === 'needs_admin_intervention');
@@ -706,32 +727,44 @@ export const LiveOrdersModule: React.FC<LiveOrdersModuleProps> = ({
       {/* Top Header Bar */}
       <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 bg-white p-5 rounded-3xl border border-gray-200/80 shadow-sm">
         <div>
-          <h2 className="text-xl font-black text-gray-900 flex items-center gap-2">
-            <span>Live Orders Control Center</span>
-            {tabCounts.pending > 0 && (
-              <span className="px-2.5 py-0.5 rounded-full text-xs font-black bg-amber-500 text-white animate-pulse">
-                {tabCounts.pending} NEW
+          <h2 className="text-xl font-bold text-gray-900 flex items-center gap-2">
+            <span>Live Orders — God&apos;s-Eye View</span>
+            {opsMetrics.waitingAcceptanceCount > 0 && (
+              <span className="px-2.5 py-0.5 rounded-full text-xs font-bold bg-amber-500 text-white animate-pulse">
+                {opsMetrics.waitingAcceptanceCount} NEW
               </span>
             )}
             {opsMetrics.interventionsCount > 0 && (
-              <span className="px-2.5 py-0.5 rounded-full text-xs font-black bg-red-600 text-white">
-                {opsMetrics.interventionsCount} INTERVENTION
+              <span className="px-2.5 py-0.5 rounded-full text-xs font-bold bg-red-600 text-white">
+                {opsMetrics.interventionsCount} ATTENTION
               </span>
             )}
           </h2>
           <p className="text-xs text-gray-500 mt-1">
-            Real-time multi-shop pipeline syncing Consumer App, Partner Shop Portals & Rider Fleet
+            Monitor every order, shop acceptance, rider assignment, and payout in one clean view
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
           <button
+            onClick={() => setShowLogicPanel((v) => !v)}
+            className={`flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold border transition ${
+              showLogicPanel
+                ? 'bg-slate-900 text-white border-slate-900'
+                : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+            }`}
+          >
+            <Info size={14} />
+            <span>Order Processing Logic</span>
+          </button>
+
+          <button
             onClick={handleRunTimeoutSweep}
             disabled={isProcessing}
-            className="flex items-center gap-1.5 px-3.5 py-2.5 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-xs font-bold transition disabled:opacity-50"
+            className="flex items-center gap-1.5 px-3.5 py-2 bg-white border border-gray-200 hover:bg-gray-50 text-slate-800 rounded-xl text-xs font-semibold transition disabled:opacity-50"
           >
             <RefreshCw size={14} />
-            <span>Check Timeouts & Closures</span>
+            <span>Check Timeouts</span>
           </button>
 
           <button
@@ -761,6 +794,54 @@ export const LiveOrdersModule: React.FC<LiveOrdersModuleProps> = ({
           </button>
         </div>
       </div>
+
+      {showLogicPanel && (
+        <div className="bg-white border border-emerald-200 rounded-3xl p-5 space-y-3 shadow-sm">
+          <div className="flex items-center justify-between">
+            <h3 className="text-sm font-bold text-slate-900">
+              How Gozi Order Processing Works (Live Backend Pipeline)
+            </h3>
+            <button
+              onClick={() => setShowLogicPanel(false)}
+              className="text-xs font-semibold text-slate-500 hover:text-slate-800"
+            >
+              Close
+            </button>
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-5 gap-3 text-xs">
+            <div className="p-3 rounded-2xl bg-slate-50 border border-slate-200 space-y-1">
+              <p className="font-bold text-slate-900">1. Smart Shop Split</p>
+              <p className="text-slate-600">
+                Picks 1 nearby shop if possible, or a cluster within 4 km (max 3 shops, &le; 45 min ETA) under 1 Order ID.
+              </p>
+            </div>
+            <div className="p-3 rounded-2xl bg-amber-50 border border-amber-200 space-y-1">
+              <p className="font-bold text-amber-900">2. Shop Accepts</p>
+              <p className="text-amber-800">
+                Shop gets a 10s buzzer. Clicking ACCEPT reserves stock and auto-assigns the closest free rider.
+              </p>
+            </div>
+            <div className="p-3 rounded-2xl bg-purple-50 border border-purple-200 space-y-1">
+              <p className="font-bold text-purple-900">3. Shop Packs</p>
+              <p className="text-purple-800">
+                Shop taps 1 button (&ldquo;Mark as Packed&rdquo;). If rejected, Gozi auto-reassigns to another nearby shop.
+              </p>
+            </div>
+            <div className="p-3 rounded-2xl bg-teal-50 border border-teal-200 space-y-1">
+              <p className="font-bold text-teal-900">4. Rider Picked Up</p>
+              <p className="text-teal-800">
+                Rider collects from stop(s) &amp; marks Picked Up. Stock is permanently deducted without duplicates.
+              </p>
+            </div>
+            <div className="p-3 rounded-2xl bg-emerald-50 border border-emerald-200 space-y-1">
+              <p className="font-bold text-emerald-900">5. Delivered &amp; Ledger</p>
+              <p className="text-emerald-800">
+                Only delivered orders credit shop sales, Gozi commission, and net shop payout; parent marks delivered when all stops finish.
+              </p>
+            </div>
+          </div>
+        </div>
+      )}
 
       {sweepNotice && (
         <div className="p-3 rounded-2xl bg-blue-50 border border-blue-200 text-xs font-bold text-blue-900">
@@ -799,20 +880,18 @@ export const LiveOrdersModule: React.FC<LiveOrdersModuleProps> = ({
         </div>
       </div>
 
-      {/* Pipeline Status Tabs */}
+      {/* Clean 5-Tab Pipeline */}
       <div className="flex items-center gap-2 overflow-x-auto pb-1">
         {(
           [
             { key: 'all', label: 'All Active', count: tabCounts.all },
-            { key: 'pending', label: 'Pending / Acceptance', count: tabCounts.pending },
-            { key: 'accepted', label: 'Accepted', count: tabCounts.accepted },
-            { key: 'preparing', label: 'Preparing', count: tabCounts.preparing },
-            { key: 'ready_to_deliver', label: 'Packed', count: tabCounts.ready_to_deliver },
-            { key: 'waiting_rider', label: 'Waiting Rider', count: tabCounts.waiting_rider },
-            { key: 'handover', label: 'Out / Picked Up', count: tabCounts.handover },
-            { key: 'intervention', label: 'Failed / Stuck', count: tabCounts.intervention },
+            { key: 'with_shops', label: 'With Shops (Accept / Pack)', count: tabCounts.with_shops },
+            { key: 'with_rider', label: 'With Rider (Delivery)', count: tabCounts.with_rider },
+            { key: 'intervention', label: 'Needs Attention', count: tabCounts.intervention },
             { key: 'delivered', label: 'Delivered Today', count: tabCounts.delivered },
-            { key: 'cancelled', label: 'Cancelled Today', count: tabCounts.cancelled },
+            ...(tabCounts.cancelled > 0
+              ? [{ key: 'cancelled' as LiveTabKey, label: 'Cancelled Today', count: tabCounts.cancelled }]
+              : []),
           ] as Array<{ key: LiveTabKey; label: string; count: number }>
         ).map((t) => (
           <button
@@ -840,75 +919,98 @@ export const LiveOrdersModule: React.FC<LiveOrdersModuleProps> = ({
         ))}
       </div>
 
-      {/* Search & Multi-Facet Filters */}
-      <div className="bg-white p-4 rounded-2xl border border-gray-200 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-2.5">
-        <div className="relative lg:col-span-2">
-          <Search size={15} className="absolute left-3 top-2.5 text-gray-400" />
-          <input
-            type="text"
-            placeholder="Search Order ID, customer, phone, shop, rider..."
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            className="w-full pl-9 pr-3 py-2 bg-gray-50 border border-gray-200 rounded-xl text-xs font-medium"
-          />
-        </div>
+      {/* Clean Search + Collapsible Advanced Filters */}
+      <div className="bg-white p-3.5 rounded-2xl border border-gray-200 space-y-3">
+        <div className="flex flex-wrap items-center gap-2.5">
+          <div className="relative flex-1 min-w-[220px]">
+            <Search size={15} className="absolute left-3 top-2.5 text-gray-400" />
+            <input
+              type="text"
+              placeholder="Search Order #, customer, phone, shop, or rider..."
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              className="w-full pl-9 pr-3 py-2 bg-gray-50 border border-gray-200 rounded-xl text-xs font-medium"
+            />
+          </div>
 
-        <select
-          value={shopFilter}
-          onChange={(e) => setShopFilter(e.target.value)}
-          className="px-3 py-2 bg-gray-50 border border-gray-200 rounded-xl text-xs font-semibold"
-        >
-          <option value="all">All Shops</option>
-          {shops.map((s) => (
-            <option key={s.id} value={s.id}>
-              {s.name}
-            </option>
-          ))}
-        </select>
-
-        <select
-          value={riderFilter}
-          onChange={(e) => setRiderFilter(e.target.value)}
-          className="px-3 py-2 bg-gray-50 border border-gray-200 rounded-xl text-xs font-semibold"
-        >
-          <option value="all">All Riders</option>
-          {riders.map((r) => (
-            <option key={r.id} value={r.id}>
-              {r.name}
-            </option>
-          ))}
-        </select>
-
-        <select
-          value={categoryFilter}
-          onChange={(e) => setCategoryFilter(e.target.value)}
-          className="px-3 py-2 bg-gray-50 border border-gray-200 rounded-xl text-xs font-semibold"
-        >
-          <option value="all">All Categories</option>
-          {categories.map((c) => (
-            <option key={c.id} value={c.id}>
-              {c.name}
-            </option>
-          ))}
-        </select>
-
-        <div className="flex gap-2">
-          <select
-            value={paymentFilter}
-            onChange={(e) => setPaymentFilter(e.target.value as any)}
-            className="flex-1 px-2.5 py-2 bg-gray-50 border border-gray-200 rounded-xl text-xs font-semibold"
+          <button
+            type="button"
+            onClick={() => setShowFilters((v) => !v)}
+            className={`px-3.5 py-2 rounded-xl text-xs font-semibold border inline-flex items-center gap-1.5 ${
+              showFilters ||
+              shopFilter !== 'all' ||
+              riderFilter !== 'all' ||
+              categoryFilter !== 'all' ||
+              paymentFilter !== 'all' ||
+              dateFilter !== ''
+                ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                : 'bg-gray-50 text-gray-700 border-gray-200 hover:bg-gray-100'
+            }`}
           >
-            <option value="all">All Pay</option>
-            <option value="pending">COD Pending</option>
-            <option value="collected">Collected</option>
-          </select>
-          <input
-            type="date"
-            value={dateFilter}
-            onChange={(e) => setDateFilter(e.target.value)}
-            className="px-2 py-2 bg-gray-50 border border-gray-200 rounded-xl text-xs font-semibold"
-          />
+            <SlidersHorizontal size={14} />
+            <span>Filters</span>
+          </button>
         </div>
+
+        {showFilters && (
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5 pt-2 border-t border-gray-100">
+            <select
+              value={shopFilter}
+              onChange={(e) => setShopFilter(e.target.value)}
+              className="px-3 py-2 bg-gray-50 border border-gray-200 rounded-xl text-xs font-semibold"
+            >
+              <option value="all">All Shops</option>
+              {shops.map((s) => (
+                <option key={s.id} value={s.id}>
+                  {s.name}
+                </option>
+              ))}
+            </select>
+
+            <select
+              value={riderFilter}
+              onChange={(e) => setRiderFilter(e.target.value)}
+              className="px-3 py-2 bg-gray-50 border border-gray-200 rounded-xl text-xs font-semibold"
+            >
+              <option value="all">All Riders</option>
+              {riders.map((r) => (
+                <option key={r.id} value={r.id}>
+                  {r.name}
+                </option>
+              ))}
+            </select>
+
+            <select
+              value={categoryFilter}
+              onChange={(e) => setCategoryFilter(e.target.value)}
+              className="px-3 py-2 bg-gray-50 border border-gray-200 rounded-xl text-xs font-semibold"
+            >
+              <option value="all">All Categories</option>
+              {categories.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.name}
+                </option>
+              ))}
+            </select>
+
+            <select
+              value={paymentFilter}
+              onChange={(e) => setPaymentFilter(e.target.value as any)}
+              className="px-3 py-2 bg-gray-50 border border-gray-200 rounded-xl text-xs font-semibold"
+            >
+              <option value="all">All Pay</option>
+              <option value="pending">COD Pending</option>
+              <option value="collected">Collected</option>
+            </select>
+
+            <input
+              type="date"
+              value={dateFilter}
+              onChange={(e) => setDateFilter(e.target.value)}
+              className="px-3 py-2 bg-gray-50 border border-gray-200 rounded-xl text-xs font-semibold"
+            />
+          </div>
+        )}
       </div>
 
       {/* Orders Grid */}
@@ -988,19 +1090,30 @@ export const LiveOrdersModule: React.FC<LiveOrdersModuleProps> = ({
                   </div>
                 </div>
 
-                {/* Sub-orders Status Preview */}
+                {/* Sub-orders Status Preview + Direct Jump to Shop Full Page */}
                 {subs.length > 0 ? (
-                  <div className="bg-emerald-50/70 border border-emerald-200/80 rounded-2xl p-2.5 text-[11px] space-y-1">
+                  <div className="bg-emerald-50/70 border border-emerald-200/80 rounded-2xl p-2.5 text-[11px] space-y-1.5">
                     <p className="font-bold text-emerald-900 flex items-center gap-1">
                       <Store size={12} />
-                      <span>Shop Sub-Orders ({subs.length})</span>
+                      <span>Partner Shops ({subs.length})</span>
                     </p>
                     {subs.map((sub) => (
                       <div key={sub.id} className="flex items-center justify-between gap-2 text-emerald-900">
-                        <span className="truncate">
-                          {sub.stopOrder}. {sub.shopName}
-                        </span>
-                        <span className="px-1.5 py-0.5 rounded bg-white border border-emerald-200 text-[9px] font-black shrink-0">
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onOpenShop?.(sub.shopId);
+                          }}
+                          className="truncate font-semibold hover:text-[#25A689] hover:underline inline-flex items-center gap-1 text-left"
+                          title="Open Shop Full Page"
+                        >
+                          <span className="truncate">
+                            {sub.stopOrder}. {sub.shopName}
+                          </span>
+                          <ArrowUpRight size={11} className="shrink-0" />
+                        </button>
+                        <span className="px-1.5 py-0.5 rounded bg-white border border-emerald-200 text-[9px] font-bold shrink-0">
                           {sub.status.replace(/_/g, ' ')}
                         </span>
                       </div>
@@ -1015,28 +1128,25 @@ export const LiveOrdersModule: React.FC<LiveOrdersModuleProps> = ({
                   )
                 )}
 
-                {order.riderName && (
+                {order.riderName ? (
                   <div className="flex items-center gap-2 p-2.5 rounded-xl bg-purple-50 text-purple-900 text-xs font-semibold">
-                    <Bike size={15} className="text-purple-600" />
+                    <Bike size={15} className="text-purple-600 shrink-0" />
                     <span className="truncate">
                       Rider: {order.riderName} ({order.riderPhone})
                     </span>
                   </div>
+                ) : (
+                  order.status !== 'delivered' &&
+                  order.status !== 'cancelled' && (
+                    <div className="flex items-center gap-2 p-2 rounded-xl bg-slate-100 text-slate-600 text-[11px] font-semibold">
+                      <Bike size={14} className="text-slate-400 shrink-0" />
+                      <span>Rider: Not assigned yet</span>
+                    </div>
+                  )
                 )}
 
-                {/* Actions */}
+                {/* Clean Card Actions */}
                 <div className="space-y-2 pt-1 border-t border-gray-100">
-                  {order.status === 'ready_to_deliver' && (
-                    <button
-                      onClick={() => setAssigningRiderOrder(order)}
-                      disabled={isProcessing}
-                      className="w-full py-2.5 px-3 bg-purple-600 hover:bg-purple-700 text-white font-bold text-xs rounded-xl transition shadow-sm flex items-center justify-center gap-1.5"
-                    >
-                      <Bike size={15} />
-                      <span>Assign Rider & Handover</span>
-                    </button>
-                  )}
-
                   {order.status === 'needs_admin_intervention' && (
                     <button
                       onClick={() => setSelectedOrderId(order.id)}
@@ -1047,42 +1157,26 @@ export const LiveOrdersModule: React.FC<LiveOrdersModuleProps> = ({
                     </button>
                   )}
 
-                  {order.status === 'handover' && (
-                    <div className="grid grid-cols-2 gap-2">
+                  {!order.riderId &&
+                    !['delivered', 'cancelled', 'failed', 'needs_admin_intervention'].includes(
+                      order.status
+                    ) && (
                       <button
-                        onClick={() => handleUpdateStatus(order, 'on_the_way')}
+                        onClick={() => setAssigningRiderOrder(order)}
                         disabled={isProcessing}
-                        className="py-2 px-2 bg-indigo-50 text-indigo-700 border border-indigo-200 hover:bg-indigo-100 font-bold text-xs rounded-xl transition"
+                        className="w-full py-2 px-3 bg-purple-600 hover:bg-purple-700 text-white font-bold text-xs rounded-xl transition flex items-center justify-center gap-1.5"
                       >
-                        On The Way
+                        <Bike size={14} />
+                        <span>Assign Rider</span>
                       </button>
-                      <button
-                        onClick={() => handleMarkDelivered(order)}
-                        disabled={isProcessing}
-                        className="py-2 px-2 bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs rounded-xl transition"
-                      >
-                        Mark Delivered
-                      </button>
-                    </div>
-                  )}
-
-                  {['on_the_way', 'reached', 'picked_up'].includes(order.status) && (
-                    <button
-                      onClick={() => handleMarkDelivered(order)}
-                      disabled={isProcessing}
-                      className="w-full py-2.5 px-3 bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs rounded-xl transition shadow-sm flex items-center justify-center gap-1.5"
-                    >
-                      <CheckCircle size={15} />
-                      <span>Mark Delivered (COD Collected)</span>
-                    </button>
-                  )}
+                    )}
 
                   <div className="flex items-center justify-between gap-2 pt-1">
                     <button
                       onClick={() => setSelectedOrderId(order.id)}
-                      className="text-xs font-bold text-gray-700 hover:text-emerald-700 flex items-center gap-1"
+                      className="text-xs font-bold text-slate-800 hover:text-[#25A689] flex items-center gap-1"
                     >
-                      <span>Inspect Order & Timeline</span>
+                      <span>View Full Order</span>
                       <ChevronDown size={14} />
                     </button>
 
@@ -1227,10 +1321,23 @@ export const LiveOrdersModule: React.FC<LiveOrdersModuleProps> = ({
                   >
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div>
-                        <span className="font-black text-gray-900">
-                          Stop {sub.stopOrder}: {sub.shopName}
-                        </span>
-                        <span className="ml-2 text-[11px] text-gray-500 font-mono">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="font-bold text-gray-900">
+                            Stop {sub.stopOrder}: {sub.shopName}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setSelectedOrderId(null);
+                              onOpenShop?.(sub.shopId);
+                            }}
+                            className="inline-flex items-center gap-0.5 text-[11px] font-bold text-[#25A689] hover:underline"
+                          >
+                            <span>Open Shop Page</span>
+                            <ArrowUpRight size={12} />
+                          </button>
+                        </div>
+                        <span className="text-[11px] text-gray-500 font-mono">
                           #{sub.subOrderNumber}
                         </span>
                         <p className="text-[11px] text-gray-500">{sub.shopAddress}</p>

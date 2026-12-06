@@ -1,7 +1,22 @@
 rules_version = '2';
 
 // ===============================================================
-// Gozi Multi-Shop Quick-Commerce Firestore Security Rules
+// Gozi Multi-Shop Quick-Commerce & Rider Operations
+// Firestore Security Rules
+// ===============================================================
+//
+// Assumed Data Model (Rider & Core Collections):
+// - riderAccounts/{uid}: { uid, riderId, username, isActive, mustChangePassword, lastLoginAt, createdAt, updatedAt }
+// - riders/{riderId}: { id, authUid, username, name, phone, isActive, riderType, monthlySalary, overtimeRiderPct, partTimeRiderPct, status, location, fcmToken, lastLocationAt, lastLoginAt, mustChangePassword, todayDeliveries, totalDeliveries, todayEarnings, totalEarnings, unpaidBalance, cashToDeposit, currentOrderId, currentAssignmentId, createdAt, updatedAt }
+// - riderSlots/{slotId}: { id, date, startTime, endTime, maxRiders, bookedCount, status, createdAt, updatedAt }
+// - riderSlotBookings/{bookingId}: { id, slotId, riderId, status, createdAt, updatedAt } (bookingId == slotId + '_' + riderId)
+// - riderOvertimeRequests/{reqId}: { id, riderId, slotId, reason, status, createdAt, updatedAt }
+// - riderAssignments/{assignmentId}: { id, orderId, subOrderId, shopId, riderId, status, createdAt, updatedAt }
+// - riderLocation/{riderId}: { riderId, lat, lng, heading, speed, updatedAt }
+// - riderFinancialLedger/{entryId}: immutable ledger { id, riderId, orderId, type, amount, createdAt }
+// - riderCashLedger/{entryId}: { id, riderId, amount, status, createdAt, updatedAt }
+// - riderPenalties/{penaltyId}: { id, riderId, amount, reason, status, disputeReason, disputedAt, createdAt, updatedAt }
+// - riderHotspots/{hotspotId}: { id, name, lat, lng, radius, isActive, createdAt, updatedAt }
 // ===============================================================
 
 service cloud.firestore {
@@ -24,22 +39,39 @@ service cloud.firestore {
       return get(/databases/$(database)/documents/shopAccounts/$(request.auth.uid)).data;
     }
 
-    function isActiveShopOwner(shopId) {
+    function isShopUser() {
       return hasShopAccount() &&
-             shopAccountData().isActive == true &&
+             shopAccountData().isActive == true;
+    }
+
+    function isActiveShopOwner(shopId) {
+      return isShopUser() &&
              shopAccountData().shopId == shopId;
+    }
+
+    function hasRiderAccount() {
+      return isAuthenticated() &&
+             exists(/databases/$(database)/documents/riderAccounts/$(request.auth.uid));
+    }
+
+    function isRiderUser() {
+      return hasRiderAccount() &&
+             get(/databases/$(database)/documents/riderAccounts/$(request.auth.uid)).data.isActive == true;
+    }
+
+    function myRiderId() {
+      return get(/databases/$(database)/documents/riderAccounts/$(request.auth.uid)).data.riderId;
+    }
+
+    function isThisRider(riderId) {
+      return isRiderUser() && myRiderId() == riderId;
     }
 
     function isAdminUser() {
       return isAuthenticated() &&
              !hasShopAccount() &&
+             !hasRiderAccount() &&
              !exists(/databases/$(database)/documents/riders/$(request.auth.uid));
-    }
-
-    function isRiderUser() {
-      return isAuthenticated() &&
-             exists(/databases/$(database)/documents/riders/$(request.auth.uid)) &&
-             get(/databases/$(database)/documents/riders/$(request.auth.uid)).data.isActive == true;
     }
 
     function hasRequiredFields(data, fields) {
@@ -182,10 +214,72 @@ service cloud.firestore {
              resource.data.status == 'online' &&
              resource.data.currentOrderId == null &&
              data.diff(resource.data).affectedKeys()
-               .hasOnly(['status', 'currentOrderId', 'updatedAt']) &&
+               .hasOnly(['status', 'currentOrderId', 'currentAssignmentId', 'updatedAt']) &&
              data.status == 'busy' &&
              validStringLength(data.currentOrderId, 1, 128) &&
+             isValidOptionalString(data, 'currentAssignmentId', 1, 128) &&
              isValidOptionalString(data, 'updatedAt', 1, 64);
+    }
+
+    function isValidRiderSelfUpdate() {
+      let data = request.resource.data;
+      return areImmutableFieldsUnchanged([
+               'isActive',
+               'riderType',
+               'monthlySalary',
+               'authUid',
+               'username',
+               'overtimeRiderPct',
+               'partTimeRiderPct'
+             ]) &&
+             data.diff(resource.data).affectedKeys()
+               .hasOnly([
+                 'status',
+                 'location',
+                 'fcmToken',
+                 'lastLocationAt',
+                 'lastLoginAt',
+                 'mustChangePassword',
+                 'todayDeliveries',
+                 'totalDeliveries',
+                 'todayEarnings',
+                 'totalEarnings',
+                 'unpaidBalance',
+                 'cashToDeposit',
+                 'currentOrderId',
+                 'currentAssignmentId',
+                 'updatedAt'
+               ]) &&
+             isValidOptionalString(data, 'status', 1, 64) &&
+             (!('location' in data) || data.location == null || data.location is map) &&
+             (!('fcmToken' in data) || data.fcmToken == null || validStringLength(data.fcmToken, 0, 512)) &&
+             (!('mustChangePassword' in data) || data.mustChangePassword is bool) &&
+             (!('todayDeliveries' in data) || data.todayDeliveries is number) &&
+             (!('totalDeliveries' in data) || data.totalDeliveries is number) &&
+             (!('todayEarnings' in data) || data.todayEarnings is number) &&
+             (!('totalEarnings' in data) || data.totalEarnings is number) &&
+             (!('unpaidBalance' in data) || data.unpaidBalance is number) &&
+             (!('cashToDeposit' in data) || data.cashToDeposit is number) &&
+             (!('currentOrderId' in data) || data.currentOrderId == null || validStringLength(data.currentOrderId, 1, 128)) &&
+             (!('currentAssignmentId' in data) || data.currentAssignmentId == null || validStringLength(data.currentAssignmentId, 1, 128));
+    }
+
+    function isValidRiderDeliveryUpdate() {
+      let data = request.resource.data;
+      return resource.data.riderId == myRiderId() &&
+             data.diff(resource.data).affectedKeys()
+               .hasOnly([
+                 'status',
+                 'paymentStatus',
+                 'deliveredAt',
+                 'deliveredDate',
+                 'pickedUpAt',
+                 'failureReason',
+                 'updatedAt'
+               ]) &&
+             isValidOptionalString(data, 'status', 1, 64) &&
+             isValidOptionalString(data, 'paymentStatus', 1, 64) &&
+             isValidOptionalString(data, 'failureReason', 0, 500);
     }
 
     function isValidShopLedgerEntry(data) {
@@ -285,14 +379,14 @@ service cloud.firestore {
 
     // 6. Riders Collection
     match /riders/{riderId} {
-      allow read: if true;
-      allow write: if isAdminUser() ||
-                      (isRiderUser() && request.auth.uid == riderId) ||
-                      (request.auth == null &&
-                       request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'currentOrderId', 'lat', 'lng', 'updatedAt']));
-      allow update: if hasShopAccount() &&
-                       shopAccountData().isActive == true &&
-                       isValidShopRiderLockUpdate();
+      allow read: if isAdminUser() ||
+                     isShopUser() ||
+                     isThisRider(riderId) ||
+                     (isAuthenticated() && resource.data.currentOrderId != null);
+      allow create, delete: if isAdminUser();
+      allow update: if isAdminUser() ||
+                       (isShopUser() && isValidShopRiderLockUpdate()) ||
+                       (isThisRider(riderId) && isValidRiderSelfUpdate());
     }
 
     // 7. Analytics Collection
@@ -320,8 +414,7 @@ service cloud.firestore {
                         shopAccountData().isActive == true &&
                         shopAccountData().shopId in resource.data.shopIds &&
                         isValidShopParentOrderSyncUpdate()) ||
-                       (isRiderUser() &&
-                        areImmutableFieldsUnchanged(['id', 'orderNumber', 'userId', 'bill', 'items', 'paymentMethod', 'shopIds', 'subOrderIds', 'platformFeeTotal', 'createdAt']));
+                       (isRiderUser() && isValidRiderDeliveryUpdate());
       allow delete: if isAdminUser();
     }
 
@@ -361,8 +454,7 @@ service cloud.firestore {
                        (hasShopAccount() &&
                         isActiveShopOwner(resource.data.shopId) &&
                         isValidShopSubOrderUpdate()) ||
-                       (isRiderUser() &&
-                        request.resource.data.status in ['ASSIGNED_TO_RIDER', 'PICKED_UP', 'DELIVERED']);
+                       (isRiderUser() && isValidRiderDeliveryUpdate());
       allow delete: if isAdminUser();
     }
 
@@ -392,6 +484,114 @@ service cloud.firestore {
     match /auditLogs/{logId} {
       allow read, create: if isAdminUser();
       allow update, delete: if false;
+    }
+
+    // ===============================================================
+    // Rider Operations Collections
+    // ===============================================================
+
+    // 16. Rider Accounts Collection (Firebase Auth UID -> Rider ID mapping)
+    match /riderAccounts/{uid} {
+      allow read: if isAdminUser() || (isAuthenticated() && request.auth.uid == uid);
+      allow create, delete: if isAdminUser();
+      allow update: if isAdminUser() ||
+                       (isAuthenticated() &&
+                        request.auth.uid == uid &&
+                        request.resource.data.diff(resource.data).affectedKeys()
+                          .hasOnly(['mustChangePassword', 'lastLoginAt', 'updatedAt']) &&
+                        (!('mustChangePassword' in request.resource.data) || request.resource.data.mustChangePassword is bool));
+    }
+
+    // 17. Rider Slots Collection
+    match /riderSlots/{slotId} {
+      allow read: if isAdminUser() || isRiderUser();
+      allow create, delete: if isAdminUser();
+      allow update: if isAdminUser() ||
+                       (isRiderUser() &&
+                        request.resource.data.diff(resource.data).affectedKeys()
+                          .hasOnly(['bookedCount', 'status', 'updatedAt']) &&
+                        (!('bookedCount' in request.resource.data) || (request.resource.data.bookedCount is number && request.resource.data.bookedCount >= 0)) &&
+                        isValidOptionalString(request.resource.data, 'status', 1, 64));
+    }
+
+    // 18. Rider Slot Bookings Collection
+    match /riderSlotBookings/{bookingId} {
+      allow read: if isAdminUser() || (isRiderUser() && resource.data.riderId == myRiderId());
+      allow create: if isAdminUser() ||
+                       (isRiderUser() &&
+                        request.resource.data.riderId == myRiderId() &&
+                        validStringLength(request.resource.data.slotId, 1, 128) &&
+                        bookingId == (request.resource.data.slotId + '_' + myRiderId()));
+      allow update: if isAdminUser() ||
+                       (isRiderUser() &&
+                        resource.data.riderId == myRiderId() &&
+                        request.resource.data.riderId == myRiderId());
+      allow delete: if isAdminUser();
+    }
+
+    // 19. Rider Overtime Requests Collection
+    match /riderOvertimeRequests/{reqId} {
+      allow read: if isAdminUser() || (isRiderUser() && resource.data.riderId == myRiderId());
+      allow create: if isAdminUser() ||
+                       (isRiderUser() &&
+                        request.resource.data.riderId == myRiderId() &&
+                        request.resource.data.status == 'pending');
+      allow update, delete: if isAdminUser();
+    }
+
+    // 20. Rider Assignments Collection
+    match /riderAssignments/{assignmentId} {
+      allow read: if isAdminUser() || isShopUser() || (isRiderUser() && resource.data.riderId == myRiderId());
+      allow create: if isAdminUser() || isShopUser();
+      allow update: if isAdminUser() ||
+                       isShopUser() ||
+                       (isRiderUser() &&
+                        resource.data.riderId == myRiderId() &&
+                        request.resource.data.riderId == myRiderId());
+      allow delete: if isAdminUser();
+    }
+
+    // 21. Rider Location Collection (Live GPS tracking)
+    match /riderLocation/{riderId} {
+      allow read: if isAdminUser() || isThisRider(riderId) || isAuthenticated();
+      allow create, update: if isAdminUser() || isThisRider(riderId);
+      allow delete: if isAdminUser();
+    }
+
+    // 22. Rider Financial Ledger Collection (Immutable)
+    match /riderFinancialLedger/{entryId} {
+      allow read: if isAdminUser() || (isRiderUser() && resource.data.riderId == myRiderId());
+      allow create: if isAdminUser() || (isRiderUser() && request.resource.data.riderId == myRiderId());
+      allow update, delete: if false;
+    }
+
+    // 23. Rider Cash Ledger Collection
+    match /riderCashLedger/{entryId} {
+      allow read: if isAdminUser() || (isRiderUser() && resource.data.riderId == myRiderId());
+      allow create: if isAdminUser() || (isRiderUser() && request.resource.data.riderId == myRiderId());
+      allow update: if isAdminUser();
+      allow delete: if false;
+    }
+
+    // 24. Rider Penalties Collection
+    match /riderPenalties/{penaltyId} {
+      allow read: if isAdminUser() || (isRiderUser() && resource.data.riderId == myRiderId());
+      allow create: if isAdminUser();
+      allow update: if isAdminUser() ||
+                       (isRiderUser() &&
+                        resource.data.riderId == myRiderId() &&
+                        resource.data.status == 'ACTIVE' &&
+                        request.resource.data.status == 'DISPUTED' &&
+                        request.resource.data.diff(resource.data).affectedKeys()
+                          .hasOnly(['status', 'disputeReason', 'disputedAt', 'updatedAt']) &&
+                        isValidOptionalString(request.resource.data, 'disputeReason', 1, 1000));
+      allow delete: if isAdminUser();
+    }
+
+    // 25. Rider Hotspots Collection
+    match /riderHotspots/{hotspotId} {
+      allow read: if isAdminUser() || isRiderUser();
+      allow write: if isAdminUser();
     }
 
     match /{document=**} {

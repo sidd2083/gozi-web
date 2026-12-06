@@ -1,43 +1,51 @@
 {
   "indexes": [
     {
-      "collectionGroup": "orders",
+      "collectionGroup": "riderAssignments",
       "queryScope": "COLLECTION",
       "fields": [
-        { "fieldPath": "userId", "order": "ASCENDING" },
+        { "fieldPath": "riderId", "order": "ASCENDING" },
         { "fieldPath": "createdAt", "order": "DESCENDING" }
       ]
     },
     {
-      "collectionGroup": "orders",
+      "collectionGroup": "riderSlotBookings",
       "queryScope": "COLLECTION",
       "fields": [
-        { "fieldPath": "status", "order": "ASCENDING" },
+        { "fieldPath": "riderId", "order": "ASCENDING" },
+        { "fieldPath": "date", "order": "ASCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "riderOvertimeRequests",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "riderId", "order": "ASCENDING" },
         { "fieldPath": "createdAt", "order": "DESCENDING" }
       ]
     },
     {
-      "collectionGroup": "orders",
+      "collectionGroup": "riderFinancialLedger",
       "queryScope": "COLLECTION",
       "fields": [
-        { "fieldPath": "status", "order": "ASCENDING" },
-        { "fieldPath": "deliveredDate", "order": "ASCENDING" }
-      ]
-    },
-    {
-      "collectionGroup": "subOrders",
-      "queryScope": "COLLECTION",
-      "fields": [
-        { "fieldPath": "shopId", "order": "ASCENDING" },
+        { "fieldPath": "riderId", "order": "ASCENDING" },
         { "fieldPath": "createdAt", "order": "DESCENDING" }
       ]
     },
     {
-      "collectionGroup": "subOrders",
+      "collectionGroup": "riderCashLedger",
       "queryScope": "COLLECTION",
       "fields": [
-        { "fieldPath": "parentOrderId", "order": "ASCENDING" },
-        { "fieldPath": "stopOrder", "order": "ASCENDING" }
+        { "fieldPath": "riderId", "order": "ASCENDING" },
+        { "fieldPath": "createdAt", "order": "DESCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "riderPenalties",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "riderId", "order": "ASCENDING" },
+        { "fieldPath": "createdAt", "order": "DESCENDING" }
       ]
     }
   ],

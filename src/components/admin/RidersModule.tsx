@@ -1,206 +1,252 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Bike,
-  Plus,
-  Phone,
-  Edit2,
-  Trash2,
   CheckCircle,
-  XCircle,
-  Clock,
   DollarSign,
+  Edit2,
+  KeyRound,
   Lock,
-  Eye,
-  EyeOff,
-  User,
   MapPin,
-  ExternalLink,
-  ChevronDown,
-  ArrowRight
+  Phone,
+  Plus,
+  ShieldAlert,
+  UserCheck,
+  UserX,
 } from 'lucide-react';
 import {
   collection,
-  onSnapshot,
   doc,
+  increment,
+  onSnapshot,
   setDoc,
   updateDoc,
-  deleteDoc,
-  increment,
-  query,
-  where,
-  getDocs,
-  orderBy,
-  limit
 } from 'firebase/firestore';
-import { db } from '@/lib/firebase';
-import { Rider, RiderStatus, CommissionType, RiderPayoutRecord, Order } from '@/types';
+import { auth, db } from '@/lib/firebase';
 import { getNextRiderNumber } from '@/services/counterService';
+import {
+  changeRiderTypeWithAudit,
+  provisionRiderAuthAccount,
+  setRiderAccountStatus,
+  triggerRiderPasswordReset,
+} from '@/services/riderAuthService';
+import { DEFAULT_RIDER_OPS_CONFIG } from '@/services/riderOpsService';
+import { Rider, RiderPayoutRecord, RiderStatus, RiderType } from '@/types';
+import {
+  RiderCashAndPenaltiesPanel,
+  RiderLiveMapAndConfigPanel,
+  RiderSlotsAndOvertimePanel,
+} from './RiderOpsPanels';
 
 interface RidersModuleProps {
   onOnlineCountChange?: (count: number) => void;
 }
 
+type SubTab = 'fleet' | 'slots' | 'cash' | 'map';
+
 export const RidersModule: React.FC<RidersModuleProps> = ({ onOnlineCountChange }) => {
+  const [subTab, setSubTab] = useState<SubTab>('fleet');
   const [riders, setRiders] = useState<Rider[]>([]);
   const [selectedRider, setSelectedRider] = useState<Rider | null>(null);
-  const [riderDeliveries, setRiderDeliveries] = useState<Order[]>([]);
-  const [isLoadingDeliveries, setIsLoadingDeliveries] = useState(false);
+  const [statusBanner, setStatusBanner] = useState<string>('');
 
-  // Modals
+  // Create / Edit Modal
   const [showRiderModal, setShowRiderModal] = useState(false);
   const [editingRider, setEditingRider] = useState<Rider | null>(null);
+  const [nameInput, setNameInput] = useState('');
+  const [phoneInput, setPhoneInput] = useState('');
+  const [addressInput, setAddressInput] = useState('Hetauda');
+  const [zoneInput, setZoneInput] = useState('Hetauda Central');
+  const [vehicleInput, setVehicleInput] = useState('');
+  const [usernameInput, setUsernameInput] = useState('');
+  const [tempPassInput, setTempPassInput] = useState('');
+  const [riderTypeInput, setRiderTypeInput] = useState<RiderType>('PART_TIME');
+  const [salaryInput, setSalaryInput] = useState(22000);
+  const [shiftStartInput, setShiftStartInput] = useState('09:00');
+  const [shiftEndInput, setShiftEndInput] = useState('18:00');
+  const [overtimePctInput, setOvertimePctInput] = useState(80);
+  const [partTimePctInput, setPartTimePctInput] = useState(90);
+  const [modalError, setModalError] = useState('');
+  const [isSaving, setIsSaving] = useState(false);
+
+  // Payout Modal
   const [showPayoutModal, setShowPayoutModal] = useState(false);
   const [payoutAmountInput, setPayoutAmountInput] = useState<number>(0);
   const [payoutMethodInput, setPayoutMethodInput] = useState<'Cash' | 'eSewa' | 'Khalti' | 'Bank Transfer'>('Cash');
   const [payoutNoteInput, setPayoutNoteInput] = useState('');
 
-  // Form Fields
-  const [nameInput, setNameInput] = useState('');
-  const [phoneInput, setPhoneInput] = useState('');
-  const [addressInput, setAddressInput] = useState('');
-  const [vehicleNumberInput, setVehicleNumberInput] = useState('');
-  const [loginIdInput, setLoginIdInput] = useState('');
-  const [loginPinInput, setLoginPinInput] = useState('');
-  const [commissionTypeInput, setCommissionTypeInput] = useState<CommissionType>('fixed');
-  const [commissionRateInput, setCommissionRateInput] = useState<number>(35); // Default Rs. 35/order in Hetauda
-  const [baseAllowanceInput, setBaseAllowanceInput] = useState<number>(0);
-  const [statusFilter, setStatusFilter] = useState<'all' | 'online' | 'busy' | 'offline'>('all');
-  const [showPin, setShowPin] = useState(false);
-  const [isSaving, setIsSaving] = useState(false);
-
-  // 1. Subscribe to Riders collection
   useEffect(() => {
     const unsub = onSnapshot(collection(db, 'riders'), (snap) => {
-      const list = snap.docs.map((d) => ({ id: d.id, ...d.data() })) as Rider[];
-      list.sort((a, b) => (b.todayDeliveries || 0) - (a.todayDeliveries || 0));
+      const list = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Rider, 'id'>) }));
+      list.sort((a, b) => (a.riderNumber || '').localeCompare(b.riderNumber || ''));
       setRiders(list);
-
-      const onlineCount = list.filter((r) => r.status === 'online' && r.isActive).length;
-      if (onOnlineCountChange) onOnlineCountChange(onlineCount);
+      onOnlineCountChange?.(list.filter((r) => r.status === 'online' || r.status === 'busy').length);
     });
     return () => unsub();
   }, [onOnlineCountChange]);
 
-  // 2. Fetch Deliveries when a rider drawer is opened
-  useEffect(() => {
-    if (!selectedRider) return;
-
-    const fetchDeliveries = async () => {
-      try {
-        setIsLoadingDeliveries(true);
-        const q = query(
-          collection(db, 'orders'),
-          where('riderId', '==', selectedRider.id),
-          where('status', '==', 'delivered'),
-          limit(20)
-        );
-        const snap = await getDocs(q);
-        const list = snap.docs.map((d) => ({ id: d.id, ...d.data() })) as Order[];
-        list.sort((a, b) => new Date(b.deliveredAt || b.createdAt || 0).getTime() - new Date(a.deliveredAt || a.createdAt || 0).getTime());
-        setRiderDeliveries(list);
-        setIsLoadingDeliveries(false);
-      } catch (err) {
-        console.error('Error fetching rider deliveries:', err);
-        setIsLoadingDeliveries(false);
-      }
-    };
-
-    fetchDeliveries();
-  }, [selectedRider]);
-
-  // Open Add Rider Form
   const handleOpenAdd = () => {
     setEditingRider(null);
     setNameInput('');
-    setPhoneInput('+977 98');
-    setAddressInput('Hetauda, Makwanpur');
-    setVehicleNumberInput('Na 45 Pa ');
-    setLoginIdInput(`rider_${Math.floor(100 + Math.random() * 900)}`);
-    setLoginPinInput('1234');
-    setCommissionTypeInput('fixed');
-    setCommissionRateInput(35);
-    setBaseAllowanceInput(0);
+    setPhoneInput('');
+    setAddressInput('Hetauda');
+    setZoneInput('Hetauda Central');
+    setVehicleInput('');
+    setUsernameInput('');
+    setTempPassInput('');
+    setRiderTypeInput('PART_TIME');
+    setSalaryInput(22000);
+    setShiftStartInput('09:00');
+    setShiftEndInput('18:00');
+    setOvertimePctInput(80);
+    setPartTimePctInput(90);
+    setModalError('');
     setShowRiderModal(true);
   };
 
-  // Open Edit Rider Form
   const handleOpenEdit = (r: Rider) => {
     setEditingRider(r);
     setNameInput(r.name);
     setPhoneInput(r.phone);
     setAddressInput(r.address || 'Hetauda');
-    setVehicleNumberInput(r.vehicleNumber || '');
-    setLoginIdInput(r.loginId || '');
-    setLoginPinInput(r.loginPin || '');
-    setCommissionTypeInput(r.commissionType || 'fixed');
-    setCommissionRateInput(r.commissionRate || 35);
-    setBaseAllowanceInput(r.baseAllowance || 0);
+    setZoneInput(r.zone || 'Hetauda Central');
+    setVehicleInput(r.vehicleNumber || '');
+    setUsernameInput(r.username || r.loginId || '');
+    setTempPassInput('');
+    setRiderTypeInput(r.riderType || 'PART_TIME');
+    setSalaryInput(r.monthlySalary ?? 22000);
+    setShiftStartInput(r.shiftStartTime || '09:00');
+    setShiftEndInput(r.shiftEndTime || '18:00');
+    setOvertimePctInput(r.overtimeRiderPct ?? 80);
+    setPartTimePctInput(r.partTimeRiderPct ?? 90);
+    setModalError('');
     setShowRiderModal(true);
   };
 
-  // Save / Update Rider
-  const handleSaveRider = async () => {
-    if (!nameInput.trim() || !phoneInput.trim()) return;
+  const handleSaveRider = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!nameInput.trim() || !phoneInput.trim()) {
+      setModalError('Name and phone are required.');
+      return;
+    }
 
+    setIsSaving(true);
+    setModalError('');
     try {
-      setIsSaving(true);
       const now = new Date().toISOString();
+      const actorEmail = auth.currentUser?.email || 'admin@gozi.app';
 
       if (editingRider) {
+        if ((editingRider.riderType || 'PART_TIME') !== riderTypeInput) {
+          await changeRiderTypeWithAudit({
+            riderId: editingRider.id,
+            newType: riderTypeInput,
+            monthlySalary: Number(salaryInput),
+            overtimeRiderPct: Number(overtimePctInput),
+            partTimeRiderPct: Number(partTimePctInput),
+            actorEmail,
+          });
+        }
         await updateDoc(doc(db, 'riders', editingRider.id), {
           name: nameInput.trim(),
           phone: phoneInput.trim(),
           address: addressInput.trim(),
-          vehicleNumber: vehicleNumberInput.trim(),
-          loginId: loginIdInput.trim(),
-          loginPin: loginPinInput.trim(),
-          commissionType: commissionTypeInput,
-          commissionRate: Number(commissionRateInput),
-          baseAllowance: Number(baseAllowanceInput),
+          zone: zoneInput,
+          vehicleNumber: vehicleInput.trim(),
+          riderType: riderTypeInput,
+          monthlySalary: Number(salaryInput),
+          shiftStartTime: shiftStartInput,
+          shiftEndTime: shiftEndInput,
+          overtimeRiderPct: Number(overtimePctInput),
+          partTimeRiderPct: Number(partTimePctInput),
           updatedAt: now,
         });
+        setStatusBanner(`Updated rider ${nameInput.trim()}.`);
       } else {
-        const nextRiderNum = await getNextRiderNumber();
+        const nextNum = await getNextRiderNumber();
         const newRef = doc(collection(db, 'riders'));
+        const cleanUser = usernameInput.trim() || `gozi_${nextNum.toLowerCase()}`;
+        const authRes = await provisionRiderAuthAccount({
+          riderId: newRef.id,
+          username: cleanUser,
+          tempPassword: tempPassInput,
+          displayName: nameInput.trim(),
+        });
+
         const newRider: Rider = {
           id: newRef.id,
-          riderNumber: nextRiderNum,
+          riderNumber: nextNum,
+          authUid: authRes.uid,
+          username: authRes.username,
+          mustChangePassword: true,
           name: nameInput.trim(),
           phone: phoneInput.trim(),
           address: addressInput.trim(),
-          vehicleNumber: vehicleNumberInput.trim(),
-          loginId: loginIdInput.trim() || `gozi_${nextRiderNum.toLowerCase()}`,
-          loginPin: loginPinInput.trim() || '1234',
-          commissionType: commissionTypeInput,
-          commissionRate: Number(commissionRateInput),
-          baseAllowance: Number(baseAllowanceInput),
+          zone: zoneInput,
+          vehicleNumber: vehicleInput.trim(),
+          riderType: riderTypeInput,
+          commissionType: 'percentage',
+          commissionRate: Number(partTimePctInput),
+          monthlySalary: Number(salaryInput),
+          shiftStartTime: shiftStartInput,
+          shiftEndTime: shiftEndInput,
+          breakMinutes: 45,
+          breakEnabled: true,
+          workingDays: [0, 1, 2, 3, 4, 5],
+          overtimeRiderPct: Number(overtimePctInput),
+          partTimeRiderPct: Number(partTimePctInput),
           status: 'offline',
           isActive: true,
           currentOrderId: null,
+          currentAssignmentId: null,
           todayDeliveries: 0,
           todayEarnings: 0,
           totalDeliveries: 0,
           unpaidBalance: 0,
           totalEarnings: 0,
+          cashToDeposit: 0,
+          missedAssignmentsCount: 0,
+          penaltiesTotal: 0,
           payoutHistory: [],
           createdAt: now,
           updatedAt: now,
         };
         await setDoc(newRef, newRider);
+        setStatusBanner(`Created rider ${newRider.name} (@${authRes.username}) with Firebase Auth.`);
       }
 
       setShowRiderModal(false);
-      setIsSaving(false);
-    } catch (err) {
-      console.error('Failed to save rider:', err);
+    } catch (err: any) {
+      setModalError(err?.message || 'Failed to save rider.');
+    } finally {
       setIsSaving(false);
     }
   };
 
-  // Fast Status Toggle (Online / Offline)
-  const handleToggleRiderStatus = async (r: Rider) => {
+  const handleToggleActive = async (r: Rider) => {
+    await setRiderAccountStatus({
+      riderId: r.id,
+      authUid: r.authUid,
+      isActive: !r.isActive,
+      actorEmail: auth.currentUser?.email || 'admin@gozi.app',
+    });
+    setStatusBanner(`${r.name} is now ${!r.isActive ? 'ACTIVE' : 'SUSPENDED'}.`);
+  };
+
+  const handleResetPassword = async (r: Rider) => {
+    const uname = r.username || r.loginId;
+    if (!uname) return;
+    const email = await triggerRiderPasswordReset({
+      riderId: r.id,
+      username: uname,
+      authUid: r.authUid,
+      actorEmail: auth.currentUser?.email || 'admin@gozi.app',
+    });
+    setStatusBanner(`Password reset flagged & reset email triggered for ${email}.`);
+  };
+
+  const handleToggleOnline = async (r: Rider) => {
     const nextStatus: RiderStatus = r.status === 'offline' ? 'online' : 'offline';
     await updateDoc(doc(db, 'riders', r.id), {
       status: nextStatus,
@@ -208,591 +254,390 @@ export const RidersModule: React.FC<RidersModuleProps> = ({ onOnlineCountChange 
     });
   };
 
-  // Record Payout in Ledger
   const handleRecordPayout = async () => {
     if (!selectedRider || payoutAmountInput <= 0) return;
-
+    setIsSaving(true);
     try {
-      setIsSaving(true);
       const now = new Date().toISOString();
-      const payoutRecord: RiderPayoutRecord = {
+      const rec: RiderPayoutRecord = {
         id: `PAY-${Date.now()}`,
         amount: Number(payoutAmountInput),
         paymentMethod: payoutMethodInput,
         note: payoutNoteInput.trim(),
-        recordedBy: 'admin',
+        recordedBy: auth.currentUser?.email || 'admin@gozi.app',
         createdAt: now,
       };
-
-      const existingPayouts = selectedRider.payoutHistory || [];
-      const newUnpaid = Math.max(0, (selectedRider.unpaidBalance || 0) - payoutAmountInput);
-
       await updateDoc(doc(db, 'riders', selectedRider.id), {
-        unpaidBalance: newUnpaid,
+        unpaidBalance: increment(-Number(payoutAmountInput)),
         lastPayoutDate: now,
-        payoutHistory: [payoutRecord, ...existingPayouts],
+        payoutHistory: [rec, ...(selectedRider.payoutHistory || [])],
         updatedAt: now,
       });
-
-      setSelectedRider((prev) =>
-        prev
-          ? {
-              ...prev,
-              unpaidBalance: newUnpaid,
-              lastPayoutDate: now,
-              payoutHistory: [payoutRecord, ...existingPayouts],
-            }
-          : null
-      );
-
       setShowPayoutModal(false);
-      setPayoutAmountInput(0);
       setPayoutNoteInput('');
-      setIsSaving(false);
-    } catch (err) {
-      console.error('Failed to record payout:', err);
+      setStatusBanner(`Recorded payout of Rs. ${payoutAmountInput} to ${selectedRider.name}.`);
+    } finally {
       setIsSaving(false);
     }
   };
 
-  const filteredRiders = riders.filter((r) => {
-    if (statusFilter !== 'all' && r.status !== statusFilter) return false;
-    return true;
-  });
-
   return (
     <div className="space-y-6">
-      {/* Header */}
-      <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 bg-white p-5 rounded-3xl border border-gray-200/80 shadow-sm">
-        <div>
-          <h2 className="text-xl font-black text-gray-900 flex items-center gap-2">
-            <span>Delivery Riders & Fleet Ledger</span>
-            <span className="text-xs px-2.5 py-0.5 rounded-full font-bold bg-purple-50 text-purple-700">
-              {riders.length} Fleet
-            </span>
-          </h2>
-          <p className="text-xs text-gray-500 mt-1">
-            Rider login IDs/PINs for Rider App, live tracking, and commission settlement ledger
-          </p>
+      {/* Header & Sub-Tabs */}
+      <div className="flex flex-wrap items-center justify-between gap-3 bg-white p-4 rounded-2xl border border-gray-200">
+        <div className="flex flex-wrap gap-2">
+          {(
+            [
+              { id: 'fleet', label: 'Fleet & Accounts' },
+              { id: 'slots', label: 'Slots & Overtime' },
+              { id: 'cash', label: 'Cash Deposits & Penalties' },
+              { id: 'map', label: 'Live Map, Hotspots & Rules' },
+            ] as const
+          ).map((t) => (
+            <button
+              key={t.id}
+              onClick={() => setSubTab(t.id)}
+              className={`px-3.5 py-2 rounded-xl text-xs font-black transition ${
+                subTab === t.id
+                  ? 'bg-emerald-600 text-white shadow-sm'
+                  : 'bg-gray-100 text-gray-600 hover:bg-gray-200'
+              }`}
+            >
+              {t.label}
+            </button>
+          ))}
         </div>
 
         <button
           onClick={handleOpenAdd}
-          className="flex items-center gap-1.5 px-5 py-2.5 bg-emerald-600 hover:bg-emerald-700 active:scale-[0.98] text-white text-xs font-bold rounded-xl transition shadow-sm"
+          className="flex items-center gap-1.5 bg-emerald-600 text-white px-4 py-2 rounded-xl text-xs font-black hover:bg-emerald-700"
         >
-          <Plus size={16} />
-          <span>Add New Rider</span>
+          <Plus size={15} /> Add Rider Account
         </button>
       </div>
 
-      {/* Filter Tabs */}
-      <div className="flex items-center gap-2 overflow-x-auto pb-1 text-xs">
-        <button
-          onClick={() => setStatusFilter('all')}
-          className={`px-4 py-2 rounded-xl font-bold transition ${
-            statusFilter === 'all' ? 'bg-gray-900 text-white' : 'bg-white text-gray-600 border border-gray-200 hover:bg-gray-50'
-          }`}
-        >
-          All Fleet ({riders.length})
-        </button>
-        <button
-          onClick={() => setStatusFilter('online')}
-          className={`px-4 py-2 rounded-xl font-bold transition flex items-center gap-1.5 ${
-            statusFilter === 'online' ? 'bg-emerald-600 text-white' : 'bg-white text-emerald-800 border border-gray-200 hover:bg-emerald-50'
-          }`}
-        >
-          <span>Online Ready</span>
-          <span className="px-1.5 py-0.2 bg-emerald-100 text-emerald-900 rounded-full text-[10px]">
-            {riders.filter((r) => r.status === 'online').length}
-          </span>
-        </button>
-        <button
-          onClick={() => setStatusFilter('busy')}
-          className={`px-4 py-2 rounded-xl font-bold transition flex items-center gap-1.5 ${
-            statusFilter === 'busy' ? 'bg-amber-500 text-white' : 'bg-white text-amber-800 border border-gray-200 hover:bg-amber-50'
-          }`}
-        >
-          <span>Busy on Delivery</span>
-          <span className="px-1.5 py-0.2 bg-amber-100 text-amber-900 rounded-full text-[10px]">
-            {riders.filter((r) => r.status === 'busy').length}
-          </span>
-        </button>
-        <button
-          onClick={() => setStatusFilter('offline')}
-          className={`px-4 py-2 rounded-xl font-bold transition ${
-            statusFilter === 'offline' ? 'bg-gray-500 text-white' : 'bg-white text-gray-600 border border-gray-200 hover:bg-gray-50'
-          }`}
-        >
-          Offline ({riders.filter((r) => r.status === 'offline').length})
-        </button>
-      </div>
-
-      {/* Riders Grid */}
-      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-        {filteredRiders.length === 0 ? (
-          <div className="col-span-full bg-white p-10 rounded-3xl border border-gray-200 text-center text-gray-400 text-xs">
-            No riders registered matching this filter.
-          </div>
-        ) : (
-          filteredRiders.map((r) => (
-            <div
-              key={r.id}
-              className="bg-white rounded-3xl border border-gray-200/80 p-5 shadow-sm hover:shadow-md transition flex flex-col justify-between space-y-4"
-            >
-              {/* Header */}
-              <div>
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-2">
-                    <span className="font-mono text-xs font-black bg-purple-50 text-purple-800 px-2 py-0.5 rounded-lg border border-purple-200">
-                      {r.riderNumber || 'RIDER-??'}
-                    </span>
-                    <h3 className="font-black text-gray-900 text-base">{r.name}</h3>
-                  </div>
-
-                  <span
-                    className={`px-2.5 py-1 rounded-full text-[10px] font-black uppercase tracking-wider ${
-                      r.status === 'online'
-                        ? 'bg-emerald-100 text-emerald-800'
-                        : r.status === 'busy'
-                        ? 'bg-amber-100 text-amber-800'
-                        : 'bg-gray-100 text-gray-600'
-                    }`}
-                  >
-                    {r.status}
-                  </span>
-                </div>
-
-                <div className="mt-2 text-xs text-gray-600 space-y-1">
-                  <p className="flex items-center gap-1.5 font-medium">
-                    <Phone size={13} className="text-gray-400" />
-                    <a href={`tel:${r.phone}`} className="text-emerald-700 font-bold hover:underline">
-                      {r.phone}
-                    </a>
-                  </p>
-                  <p className="flex items-center gap-1.5 font-medium text-gray-500">
-                    <Bike size={13} className="text-gray-400" />
-                    <span>{r.vehicleNumber || 'No bike added'}</span>
-                  </p>
-                  <p className="flex items-center gap-1.5 font-medium text-gray-500">
-                    <MapPin size={13} className="text-gray-400" />
-                    <span>{r.address || 'Hetauda, Nepal'}</span>
-                  </p>
-                </div>
-              </div>
-
-              {/* Performance Cards */}
-              <div className="grid grid-cols-3 gap-2 bg-gray-50 p-3 rounded-2xl text-center text-xs">
-                <div>
-                  <span className="text-[10px] font-bold text-gray-400 uppercase">Today</span>
-                  <p className="text-sm font-black text-gray-900 mt-0.5">{r.todayDeliveries || 0} orders</p>
-                </div>
-                <div>
-                  <span className="text-[10px] font-bold text-gray-400 uppercase">Lifetime</span>
-                  <p className="text-sm font-black text-gray-900 mt-0.5">{r.totalDeliveries || 0} orders</p>
-                </div>
-                <div>
-                  <span className="text-[10px] font-bold text-amber-700 uppercase">Unpaid</span>
-                  <p className="text-sm font-black text-amber-800 mt-0.5">Rs. {r.unpaidBalance || 0}</p>
-                </div>
-              </div>
-
-              {/* Rider App Credentials Badge */}
-              <div className="bg-purple-50/70 border border-purple-100 p-2.5 rounded-xl text-[11px] flex items-center justify-between">
-                <div>
-                  <span className="text-purple-600 font-bold">Rider App ID:</span>{' '}
-                  <code className="font-bold text-purple-950">{r.loginId}</code>
-                </div>
-                <div>
-                  <span className="text-purple-600 font-bold">PIN:</span>{' '}
-                  <code className="font-bold text-purple-950">{r.loginPin || '1234'}</code>
-                </div>
-              </div>
-
-              {/* Footer Controls */}
-              <div className="flex items-center justify-between pt-2 border-t border-gray-100 text-xs">
-                <button
-                  onClick={() => handleToggleRiderStatus(r)}
-                  className={`px-3 py-1.5 rounded-xl font-bold transition ${
-                    r.status === 'offline'
-                      ? 'bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
-                      : 'bg-gray-100 text-gray-700 hover:bg-gray-200'
-                  }`}
-                >
-                  {r.status === 'offline' ? 'Set Online' : 'Set Offline'}
-                </button>
-
-                <div className="flex items-center gap-1">
-                  <button
-                    onClick={() => handleOpenEdit(r)}
-                    className="p-1.5 rounded-lg text-gray-400 hover:text-gray-900 hover:bg-gray-100 transition"
-                    title="Edit Rider"
-                  >
-                    <Edit2 size={14} />
-                  </button>
-
-                  <button
-                    onClick={() => setSelectedRider(r)}
-                    className="flex items-center gap-1 px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-xl transition shadow-sm"
-                  >
-                    <span>Ledger</span>
-                    <ArrowRight size={13} />
-                  </button>
-                </div>
-              </div>
-            </div>
-          ))
-        )}
-      </div>
-
-      {/* ------------------------------------------------------------- */}
-      {/* RIDER PROFILE & PAYOUT SETTLEMENT DRAWER                      */}
-      {/* ------------------------------------------------------------- */}
-      {selectedRider && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm">
-          <div className="bg-white rounded-3xl max-w-2xl w-full max-h-[90vh] overflow-y-auto p-6 space-y-6 shadow-2xl">
-            {/* Header */}
-            <div className="flex items-center justify-between border-b pb-4">
-              <div>
-                <span className="font-mono text-xs font-bold text-purple-700">{selectedRider.riderNumber}</span>
-                <h3 className="text-xl font-black text-gray-900">{selectedRider.name}</h3>
-                <p className="text-xs text-gray-500 mt-0.5">
-                  Vehicle: {selectedRider.vehicleNumber} • Phone: {selectedRider.phone}
-                </p>
-              </div>
-
-              <button
-                onClick={() => setSelectedRider(null)}
-                className="w-9 h-9 rounded-full bg-gray-100 hover:bg-gray-200 flex items-center justify-center text-gray-600 font-bold"
-              >
-                ✕
-              </button>
-            </div>
-
-            {/* Financial Ledger Banner */}
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 bg-purple-50/80 border border-purple-200/80 p-4 rounded-2xl">
-              <div>
-                <span className="text-[10px] font-bold text-purple-700 uppercase">Current Unpaid Balance</span>
-                <p className="text-2xl font-black text-purple-950 mt-1">Rs. {selectedRider.unpaidBalance || 0}</p>
-              </div>
-
-              <div>
-                <span className="text-[10px] font-bold text-purple-700 uppercase">Lifetime Total Earned</span>
-                <p className="text-2xl font-black text-gray-900 mt-1">Rs. {selectedRider.totalEarnings || 0}</p>
-              </div>
-
-              <div className="flex items-center sm:justify-end">
-                <button
-                  onClick={() => {
-                    setPayoutAmountInput(selectedRider.unpaidBalance || 0);
-                    setShowPayoutModal(true);
-                  }}
-                  disabled={!selectedRider.unpaidBalance || selectedRider.unpaidBalance <= 0}
-                  className="w-full sm:w-auto px-4 py-2.5 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-40 text-white text-xs font-bold rounded-xl transition shadow-sm"
-                >
-                  Record Payout
-                </button>
-              </div>
-            </div>
-
-            {/* Payout History Ledger */}
-            <div>
-              <h4 className="text-xs font-bold text-gray-700 uppercase tracking-wider mb-2">Payout Settlements</h4>
-              <div className="border border-gray-200 rounded-2xl overflow-hidden">
-                <table className="w-full text-xs">
-                  <thead className="bg-gray-50 text-gray-500 font-bold border-b">
-                    <tr>
-                      <th className="py-2.5 px-3 text-left">Date</th>
-                      <th className="py-2.5 px-3 text-left">Payment Method</th>
-                      <th className="py-2.5 px-3 text-left">Note</th>
-                      <th className="py-2.5 px-3 text-right">Amount Settled</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-gray-100">
-                    {(selectedRider.payoutHistory || []).length === 0 ? (
-                      <tr>
-                        <td colSpan={4} className="py-6 text-center text-gray-400">
-                          No previous payout records.
-                        </td>
-                      </tr>
-                    ) : (
-                      (selectedRider.payoutHistory || []).map((pay, idx) => (
-                        <tr key={idx} className="hover:bg-gray-50/60">
-                          <td className="py-2.5 px-3 text-gray-600">
-                            {new Date(pay.createdAt).toLocaleDateString()}
-                          </td>
-                          <td className="py-2.5 px-3 font-semibold text-gray-900">{pay.paymentMethod}</td>
-                          <td className="py-2.5 px-3 text-gray-500">{pay.note || '-'}</td>
-                          <td className="py-2.5 px-3 text-right font-black text-emerald-700">Rs. {pay.amount}</td>
-                        </tr>
-                      ))
-                    )}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-
-            {/* Delivery History */}
-            <div>
-              <div className="flex items-center justify-between mb-2">
-                <h4 className="text-xs font-bold text-gray-700 uppercase tracking-wider">
-                  Recent Delivered Orders
-                </h4>
-                {isLoadingDeliveries && <span className="text-xs text-gray-400">Loading history...</span>}
-              </div>
-
-              <div className="border border-gray-200 rounded-2xl overflow-hidden max-h-56 overflow-y-auto">
-                <table className="w-full text-xs">
-                  <thead className="bg-gray-50 text-gray-500 font-bold border-b sticky top-0">
-                    <tr>
-                      <th className="py-2.5 px-3 text-left">Order #</th>
-                      <th className="py-2.5 px-3 text-left">Customer</th>
-                      <th className="py-2.5 px-3 text-left">Location</th>
-                      <th className="py-2.5 px-3 text-right">Bill Total</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-gray-100">
-                    {riderDeliveries.length === 0 ? (
-                      <tr>
-                        <td colSpan={4} className="py-6 text-center text-gray-400">
-                          No deliveries recorded yet.
-                        </td>
-                      </tr>
-                    ) : (
-                      riderDeliveries.map((ord, idx) => (
-                        <tr key={idx} className="hover:bg-gray-50/60">
-                          <td className="py-2.5 px-3 font-mono font-bold text-gray-800">{ord.orderNumber}</td>
-                          <td className="py-2.5 px-3 font-semibold text-gray-900">{ord.customerName}</td>
-                          <td className="py-2.5 px-3 text-gray-500 truncate max-w-xs">
-                            {ord.deliveryAddress?.fullAddress}
-                          </td>
-                          <td className="py-2.5 px-3 text-right font-bold text-gray-900">
-                            Rs. {ord.bill?.grandTotal || 0}
-                          </td>
-                        </tr>
-                      ))
-                    )}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-
-            <div className="flex justify-end pt-3 border-t">
-              <button
-                onClick={() => setSelectedRider(null)}
-                className="px-5 py-2.5 bg-gray-100 hover:bg-gray-200 text-gray-700 text-xs font-bold rounded-xl"
-              >
-                Close
-              </button>
-            </div>
-          </div>
+      {statusBanner && (
+        <div className="bg-emerald-50 border border-emerald-200 text-emerald-800 px-4 py-2.5 rounded-xl text-xs font-bold flex justify-between items-center">
+          <span>{statusBanner}</span>
+          <button onClick={() => setStatusBanner('')} className="text-emerald-700 underline">Dismiss</button>
         </div>
       )}
 
-      {/* ------------------------------------------------------------- */}
-      {/* RECORD PAYOUT MODAL                                           */}
-      {/* ------------------------------------------------------------- */}
-      {showPayoutModal && selectedRider && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm">
-          <div className="bg-white rounded-3xl max-w-md w-full p-6 space-y-4 shadow-2xl">
-            <h3 className="text-base font-black text-gray-900">
-              Record Payout for {selectedRider.name}
-            </h3>
-            <p className="text-xs text-gray-500">
-              Current Unpaid Due: <strong className="text-emerald-700">Rs. {selectedRider.unpaidBalance || 0}</strong>
-            </p>
+      {subTab === 'slots' && <RiderSlotsAndOvertimePanel />}
+      {subTab === 'cash' && <RiderCashAndPenaltiesPanel />}
+      {subTab === 'map' && <RiderLiveMapAndConfigPanel />}
 
-            <div>
-              <label className="text-[11px] font-bold text-gray-600 uppercase">Amount to Settle (Rs.) *</label>
+      {subTab === 'fleet' && (
+        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+          {riders.map((r) => (
+            <div key={r.id} className="bg-white rounded-2xl border border-gray-200 p-5 space-y-3">
+              <div className="flex items-start justify-between gap-2">
+                <div>
+                  <div className="flex items-center gap-2">
+                    <span className="text-[10px] font-black px-2 py-0.5 rounded-full bg-slate-100 text-slate-700">
+                      {r.riderNumber}
+                    </span>
+                    <span
+                      className={`text-[10px] font-black px-2 py-0.5 rounded-full ${
+                        r.riderType === 'FULL_TIME'
+                          ? 'bg-indigo-100 text-indigo-800'
+                          : 'bg-teal-100 text-teal-800'
+                      }`}
+                    >
+                      {r.riderType === 'FULL_TIME' ? 'FULL-TIME' : 'PART-TIME'}
+                    </span>
+                    {!r.isActive && (
+                      <span className="text-[10px] font-black px-2 py-0.5 rounded-full bg-red-100 text-red-700">
+                        SUSPENDED
+                      </span>
+                    )}
+                  </div>
+                  <h4 className="text-base font-black text-gray-900 mt-1">{r.name}</h4>
+                  <p className="text-xs text-gray-500 flex items-center gap-1">
+                    <Phone size={12} /> {r.phone} • @{r.username || r.loginId || 'unlinked'}
+                  </p>
+                  <p className="text-xs text-gray-500 flex items-center gap-1 mt-0.5">
+                    <MapPin size={12} /> {r.zone || 'Hetauda Central'} • {r.vehicleNumber || 'No plate'}
+                  </p>
+                </div>
+
+                <button
+                  onClick={() => handleToggleOnline(r)}
+                  className={`px-2.5 py-1 rounded-full text-[10px] font-black ${
+                    r.status === 'online'
+                      ? 'bg-emerald-100 text-emerald-800'
+                      : r.status === 'busy'
+                        ? 'bg-amber-100 text-amber-800'
+                        : 'bg-gray-100 text-gray-600'
+                  }`}
+                >
+                  {r.status.toUpperCase()}
+                </button>
+              </div>
+
+              <div className="grid grid-cols-3 gap-2 bg-gray-50 p-3 rounded-xl text-center">
+                <div>
+                  <p className="text-[10px] font-bold text-gray-500">Deliveries</p>
+                  <p className="text-sm font-black text-gray-900">{r.totalDeliveries || 0}</p>
+                </div>
+                <div>
+                  <p className="text-[10px] font-bold text-gray-500">Pay Due</p>
+                  <p className="text-sm font-black text-emerald-700">
+                    Rs. {(r.unpaidBalance || 0).toLocaleString('en-NP')}
+                  </p>
+                </div>
+                <div>
+                  <p className="text-[10px] font-bold text-amber-700">Cash Owed</p>
+                  <p className="text-sm font-black text-amber-700">
+                    Rs. {(r.cashToDeposit || 0).toLocaleString('en-NP')}
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap gap-2 pt-1">
+                <button
+                  onClick={() => handleOpenEdit(r)}
+                  className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-gray-100 text-gray-700 text-[11px] font-bold hover:bg-gray-200"
+                >
+                  <Edit2 size={12} /> Edit
+                </button>
+                <button
+                  onClick={() => {
+                    setSelectedRider(r);
+                    setPayoutAmountInput(Math.max(0, r.unpaidBalance || 0));
+                    setShowPayoutModal(true);
+                  }}
+                  className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-50 text-emerald-700 text-[11px] font-bold hover:bg-emerald-100"
+                >
+                  <DollarSign size={12} /> Payout
+                </button>
+                <button
+                  onClick={() => handleResetPassword(r)}
+                  className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-blue-50 text-blue-700 text-[11px] font-bold hover:bg-blue-100"
+                >
+                  <KeyRound size={12} /> Reset Pass
+                </button>
+                <button
+                  onClick={() => handleToggleActive(r)}
+                  className={`flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-bold ${
+                    r.isActive
+                      ? 'bg-red-50 text-red-700 hover:bg-red-100'
+                      : 'bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
+                  }`}
+                >
+                  {r.isActive ? <UserX size={12} /> : <UserCheck size={12} />}
+                  {r.isActive ? 'Suspend' : 'Activate'}
+                </button>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {/* Add / Edit Rider Modal */}
+      {showRiderModal && (
+        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
+          <form
+            onSubmit={handleSaveRider}
+            className="bg-white rounded-2xl max-w-lg w-full p-6 space-y-3.5 max-h-[90vh] overflow-y-auto"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="text-base font-black text-gray-900 flex items-center gap-2">
+                <Bike size={18} className="text-emerald-600" />
+                {editingRider ? `Edit ${editingRider.name}` : 'Create Rider Account (Firebase Auth)'}
+              </h3>
+              <button type="button" onClick={() => setShowRiderModal(false)} className="text-gray-400 font-bold">
+                Close
+              </button>
+            </div>
+
+            {modalError && (
+              <p className="text-xs font-bold text-red-700 bg-red-50 p-2.5 rounded-xl border border-red-200">
+                {modalError}
+              </p>
+            )}
+
+            <div className="grid grid-cols-2 gap-3">
               <input
-                type="number"
-                value={payoutAmountInput}
-                onChange={(e) => setPayoutAmountInput(Number(e.target.value))}
-                className="w-full mt-1 p-2.5 bg-gray-50 border border-gray-200 rounded-xl text-xs font-black text-emerald-800 focus:ring-2 focus:ring-emerald-500 focus:outline-none"
+                placeholder="Full Name"
+                value={nameInput}
+                onChange={(e) => setNameInput(e.target.value)}
+                className="px-3 py-2 text-xs font-bold border rounded-xl"
+                required
+              />
+              <input
+                placeholder="Phone (+977...)"
+                value={phoneInput}
+                onChange={(e) => setPhoneInput(e.target.value)}
+                className="px-3 py-2 text-xs font-bold border rounded-xl"
+                required
               />
             </div>
 
-            <div>
-              <label className="text-[11px] font-bold text-gray-600 uppercase">Payment Method</label>
+            {!editingRider && (
+              <div className="grid grid-cols-2 gap-3 bg-emerald-50/70 p-3 rounded-xl border border-emerald-100">
+                <div>
+                  <label className="text-[10px] font-black text-emerald-800">Unique Username</label>
+                  <input
+                    placeholder="e.g. ramesh_01"
+                    value={usernameInput}
+                    onChange={(e) => setUsernameInput(e.target.value)}
+                    className="w-full mt-1 px-3 py-2 text-xs font-bold border rounded-xl bg-white"
+                    required
+                  />
+                </div>
+                <div>
+                  <label className="text-[10px] font-black text-emerald-800">Temporary Password</label>
+                  <input
+                    type="password"
+                    placeholder="Min 6 chars"
+                    value={tempPassInput}
+                    onChange={(e) => setTempPassInput(e.target.value)}
+                    className="w-full mt-1 px-3 py-2 text-xs font-bold border rounded-xl bg-white"
+                    required
+                  />
+                </div>
+              </div>
+            )}
+
+            <div className="grid grid-cols-2 gap-3">
               <select
-                value={payoutMethodInput}
-                onChange={(e: any) => setPayoutMethodInput(e.target.value)}
-                className="w-full mt-1 p-2.5 bg-gray-50 border border-gray-200 rounded-xl text-xs font-semibold focus:ring-2 focus:ring-emerald-500 focus:outline-none"
+                value={riderTypeInput}
+                onChange={(e) => setRiderTypeInput(e.target.value as RiderType)}
+                className="px-3 py-2 text-xs font-bold border rounded-xl bg-white"
               >
-                <option value="Cash">Cash (Physical Handover)</option>
-                <option value="eSewa">eSewa Mobile Wallet</option>
-                <option value="Khalti">Khalti Mobile Wallet</option>
-                <option value="Bank Transfer">Bank Transfer (Hetauda Branch)</option>
+                <option value="PART_TIME">Part-Time (Slot + 90% Fee)</option>
+                <option value="FULL_TIME">Full-Time (Shift + Fixed Salary)</option>
+              </select>
+              <select
+                value={zoneInput}
+                onChange={(e) => setZoneInput(e.target.value)}
+                className="px-3 py-2 text-xs font-bold border rounded-xl bg-white"
+              >
+                {DEFAULT_RIDER_OPS_CONFIG.zones.map((z) => (
+                  <option key={z} value={z}>{z}</option>
+                ))}
               </select>
             </div>
 
-            <div>
-              <label className="text-[11px] font-bold text-gray-600 uppercase">Audit Note (Optional)</label>
+            <div className="grid grid-cols-2 gap-3">
               <input
-                type="text"
-                placeholder="e.g. Cleared week 46 cash deliveries"
-                value={payoutNoteInput}
-                onChange={(e) => setPayoutNoteInput(e.target.value)}
-                className="w-full mt-1 p-2.5 bg-gray-50 border border-gray-200 rounded-xl text-xs font-semibold focus:ring-2 focus:ring-emerald-500 focus:outline-none"
+                placeholder="Vehicle Number"
+                value={vehicleInput}
+                onChange={(e) => setVehicleInput(e.target.value)}
+                className="px-3 py-2 text-xs font-bold border rounded-xl"
+              />
+              <input
+                placeholder="Address"
+                value={addressInput}
+                onChange={(e) => setAddressInput(e.target.value)}
+                className="px-3 py-2 text-xs font-bold border rounded-xl"
               />
             </div>
 
-            <div className="flex justify-end gap-2 pt-2 border-t">
+            {riderTypeInput === 'FULL_TIME' ? (
+              <div className="grid grid-cols-2 gap-3 bg-indigo-50/60 p-3 rounded-xl border border-indigo-100">
+                <div>
+                  <label className="text-[10px] font-black text-indigo-800">Monthly Salary (Rs.)</label>
+                  <input
+                    type="number"
+                    value={salaryInput}
+                    onChange={(e) => setSalaryInput(Number(e.target.value))}
+                    className="w-full mt-1 px-3 py-2 text-xs font-bold border rounded-xl bg-white"
+                  />
+                </div>
+                <div>
+                  <label className="text-[10px] font-black text-indigo-800">Overtime Share (%)</label>
+                  <input
+                    type="number"
+                    value={overtimePctInput}
+                    onChange={(e) => setOvertimePctInput(Number(e.target.value))}
+                    className="w-full mt-1 px-3 py-2 text-xs font-bold border rounded-xl bg-white"
+                  />
+                </div>
+                <div>
+                  <label className="text-[10px] font-black text-indigo-800">Shift Start</label>
+                  <input
+                    type="time"
+                    value={shiftStartInput}
+                    onChange={(e) => setShiftStartInput(e.target.value)}
+                    className="w-full mt-1 px-3 py-2 text-xs font-bold border rounded-xl bg-white"
+                  />
+                </div>
+                <div>
+                  <label className="text-[10px] font-black text-indigo-800">Shift End</label>
+                  <input
+                    type="time"
+                    value={shiftEndInput}
+                    onChange={(e) => setShiftEndInput(e.target.value)}
+                    className="w-full mt-1 px-3 py-2 text-xs font-bold border rounded-xl bg-white"
+                  />
+                </div>
+              </div>
+            ) : (
+              <div className="bg-teal-50/60 p-3 rounded-xl border border-teal-100">
+                <label className="text-[10px] font-black text-teal-800">Part-Time Rider Share (%)</label>
+                <input
+                  type="number"
+                  value={partTimePctInput}
+                  onChange={(e) => setPartTimePctInput(Number(e.target.value))}
+                  className="w-full mt-1 px-3 py-2 text-xs font-bold border rounded-xl bg-white"
+                />
+              </div>
+            )}
+
+            <button
+              type="submit"
+              disabled={isSaving}
+              className="w-full bg-emerald-600 text-white py-2.5 rounded-xl text-xs font-black hover:bg-emerald-700"
+            >
+              {isSaving ? 'Saving...' : editingRider ? 'Update Rider' : 'Create Secure Rider Account'}
+            </button>
+          </form>
+        </div>
+      )}
+
+      {/* Payout Modal */}
+      {showPayoutModal && selectedRider && (
+        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl max-w-sm w-full p-5 space-y-3">
+            <h3 className="text-sm font-black text-gray-900">Record Payout: {selectedRider.name}</h3>
+            <input
+              type="number"
+              value={payoutAmountInput}
+              onChange={(e) => setPayoutAmountInput(Number(e.target.value))}
+              className="w-full px-3 py-2 text-xs font-bold border rounded-xl"
+              placeholder="Amount Rs."
+            />
+            <select
+              value={payoutMethodInput}
+              onChange={(e) => setPayoutMethodInput(e.target.value as any)}
+              className="w-full px-3 py-2 text-xs font-bold border rounded-xl"
+            >
+              <option value="Cash">Cash</option>
+              <option value="eSewa">eSewa</option>
+              <option value="Khalti">Khalti</option>
+              <option value="Bank Transfer">Bank Transfer</option>
+            </select>
+            <input
+              value={payoutNoteInput}
+              onChange={(e) => setPayoutNoteInput(e.target.value)}
+              className="w-full px-3 py-2 text-xs font-bold border rounded-xl"
+              placeholder="Note (optional)"
+            />
+            <div className="flex gap-2">
               <button
                 onClick={() => setShowPayoutModal(false)}
-                className="px-4 py-2 bg-gray-100 text-gray-700 text-xs font-bold rounded-xl"
+                className="flex-1 py-2 rounded-xl bg-gray-100 text-xs font-bold"
               >
                 Cancel
               </button>
               <button
                 onClick={handleRecordPayout}
-                disabled={isSaving || payoutAmountInput <= 0}
-                className="px-5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold rounded-xl disabled:opacity-50"
+                disabled={isSaving}
+                className="flex-1 py-2 rounded-xl bg-emerald-600 text-white text-xs font-black"
               >
                 Confirm Payout
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* ------------------------------------------------------------- */}
-      {/* ADD / EDIT RIDER MODAL                                        */}
-      {/* ------------------------------------------------------------- */}
-      {showRiderModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm">
-          <div className="bg-white rounded-3xl max-w-lg w-full max-h-[90vh] overflow-y-auto p-6 space-y-4 shadow-2xl">
-            <h3 className="text-base font-black text-gray-900 border-b pb-3">
-              {editingRider ? `Edit ${editingRider.riderNumber}` : 'Register New Fleet Rider'}
-            </h3>
-
-            {/* Full Name & Phone */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div>
-                <label className="text-[11px] font-bold text-gray-600 uppercase">Rider Full Name *</label>
-                <input
-                  type="text"
-                  placeholder="e.g. Ramesh Shrestha"
-                  value={nameInput}
-                  onChange={(e) => setNameInput(e.target.value)}
-                  className="w-full mt-1 p-2.5 bg-gray-50 border border-gray-200 rounded-xl text-xs font-semibold focus:ring-2 focus:ring-emerald-500 focus:outline-none"
-                />
-              </div>
-
-              <div>
-                <label className="text-[11px] font-bold text-gray-600 uppercase">Nepali Phone Number *</label>
-                <input
-                  type="text"
-                  placeholder="+977 98XXXXXXXX"
-                  value={phoneInput}
-                  onChange={(e) => setPhoneInput(e.target.value)}
-                  className="w-full mt-1 p-2.5 bg-gray-50 border border-gray-200 rounded-xl text-xs font-semibold focus:ring-2 focus:ring-emerald-500 focus:outline-none"
-                />
-              </div>
-            </div>
-
-            {/* Address & Bike */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div>
-                <label className="text-[11px] font-bold text-gray-600 uppercase">Address / Ward</label>
-                <input
-                  type="text"
-                  placeholder="e.g. Hetauda-4, School Road"
-                  value={addressInput}
-                  onChange={(e) => setAddressInput(e.target.value)}
-                  className="w-full mt-1 p-2.5 bg-gray-50 border border-gray-200 rounded-xl text-xs font-semibold focus:ring-2 focus:ring-emerald-500 focus:outline-none"
-                />
-              </div>
-
-              <div>
-                <label className="text-[11px] font-bold text-gray-600 uppercase">Bike / Vehicle Number</label>
-                <input
-                  type="text"
-                  placeholder="e.g. Na 45 Pa 6789"
-                  value={vehicleNumberInput}
-                  onChange={(e) => setVehicleNumberInput(e.target.value)}
-                  className="w-full mt-1 p-2.5 bg-gray-50 border border-gray-200 rounded-xl text-xs font-semibold focus:ring-2 focus:ring-emerald-500 focus:outline-none"
-                />
-              </div>
-            </div>
-
-            {/* Rider App Login Credentials */}
-            <div className="bg-purple-50/70 border border-purple-200 p-4 rounded-2xl space-y-3">
-              <span className="text-[11px] font-bold text-purple-900 uppercase tracking-wider block">
-                Rider App Login Credentials (Used in Rider App)
-              </span>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label className="text-[10px] font-bold text-purple-700 uppercase">Login ID / Username *</label>
-                  <input
-                    type="text"
-                    value={loginIdInput}
-                    onChange={(e) => setLoginIdInput(e.target.value)}
-                    className="w-full mt-1 p-2 bg-white border border-purple-200 rounded-xl text-xs font-black text-purple-950 focus:outline-none"
-                  />
-                </div>
-
-                <div>
-                  <div className="flex items-center justify-between">
-                    <label className="text-[10px] font-bold text-purple-700 uppercase">PIN / Password *</label>
-                    <button
-                      type="button"
-                      onClick={() => setShowPin(!showPin)}
-                      className="text-[10px] text-purple-600 font-bold"
-                    >
-                      {showPin ? 'Hide' : 'Show'}
-                    </button>
-                  </div>
-                  <input
-                    type={showPin ? 'text' : 'password'}
-                    value={loginPinInput}
-                    onChange={(e) => setLoginPinInput(e.target.value)}
-                    className="w-full mt-1 p-2 bg-white border border-purple-200 rounded-xl text-xs font-black text-purple-950 focus:outline-none"
-                  />
-                </div>
-              </div>
-            </div>
-
-            {/* Payout & Commission Model */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 bg-gray-50 p-3 rounded-2xl">
-              <div>
-                <label className="text-[10px] font-bold text-gray-500 uppercase">Commission Type</label>
-                <select
-                  value={commissionTypeInput}
-                  onChange={(e: any) => setCommissionTypeInput(e.target.value)}
-                  className="w-full mt-1 p-2 bg-white border border-gray-200 rounded-xl text-xs font-semibold focus:outline-none"
-                >
-                  <option value="fixed">Fixed Rs. per order</option>
-                  <option value="percentage">Percentage (%)</option>
-                </select>
-              </div>
-
-              <div>
-                <label className="text-[10px] font-bold text-gray-500 uppercase">
-                  Payout Rate ({commissionTypeInput === 'fixed' ? 'Rs.' : '%'})
-                </label>
-                <input
-                  type="number"
-                  value={commissionRateInput}
-                  onChange={(e) => setCommissionRateInput(Number(e.target.value))}
-                  className="w-full mt-1 p-2 bg-white border border-gray-200 rounded-xl text-xs font-bold focus:outline-none"
-                />
-              </div>
-            </div>
-
-            <div className="flex justify-end gap-2 pt-3 border-t">
-              <button
-                onClick={() => setShowRiderModal(false)}
-                className="px-4 py-2 bg-gray-100 text-gray-700 text-xs font-bold rounded-xl"
-              >
-                Cancel
-              </button>
-              <button
-                onClick={handleSaveRider}
-                disabled={isSaving || !nameInput.trim()}
-                className="px-6 py-2 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold rounded-xl disabled:opacity-50"
-              >
-                {isSaving ? 'Saving...' : 'Save Rider'}
               </button>
             </div>
           </div>

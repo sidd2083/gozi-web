@@ -228,7 +228,8 @@ export interface Product {
 // Riders Fleet & Payout Ledger
 // ---------------------------------------------------------------------
 
-export type RiderStatus = 'online' | 'busy' | 'offline';
+export type RiderStatus = 'online' | 'busy' | 'offline' | 'on_break';
+export type RiderType = 'FULL_TIME' | 'PART_TIME';
 export type CommissionType = 'fixed' | 'percentage';
 
 export interface RiderPayoutRecord {
@@ -243,33 +244,54 @@ export interface RiderPayoutRecord {
 export interface Rider {
   id: string;
   riderNumber: string; // e.g. "RIDER-01", "RIDER-02"
+  authUid?: string; // Firebase Auth UID mapped via riderAccounts/{uid}
+  username?: string; // Unique Rider App username
   name: string;
   phone: string; // Nepali +977
+  photoUrl?: string;
   address: string; // Hetauda ward/area
+  zone?: string; // Assigned operating zone e.g. "Hetauda Central"
   vehicleNumber: string; // e.g. "Na 45 Pa 6789"
+  riderType?: RiderType; // 'FULL_TIME' | 'PART_TIME'
   
-  // Rider app login credentials
-  loginId: string; // Unique login ID / username for Rider App
-  loginPin: string; // Encrypted/hashed or masked 4-6 digit PIN/password
+  // Legacy fields (kept optional for backward compatibility; never write plaintext passwords)
+  loginId?: string;
+  loginPin?: string;
+  mustChangePassword?: boolean;
   
-  // Payout Configuration
+  // Payout & Shift Configuration
   commissionType: CommissionType; // 'fixed' Rs/order or 'percentage'
   commissionRate: number; // e.g. Rs. 35 per delivery or 10%
   baseAllowance?: number; // Daily base allowance in Rs.
+  monthlySalary?: number; // Full-time fixed monthly salary in Rs.
+  shiftStartTime?: string; // e.g. "09:00"
+  shiftEndTime?: string; // e.g. "18:00"
+  breakMinutes?: number; // Configurable break minutes
+  breakEnabled?: boolean;
+  workingDays?: number[]; // 0=Sun..6=Sat
+  overtimeRiderPct?: number; // Default 80
+  partTimeRiderPct?: number; // Default 90
   
   // Live Status & Tracking
   status: RiderStatus;
   isActive: boolean; // Active vs Suspended
   currentOrderId: string | null;
+  currentAssignmentId?: string | null;
   lat?: number;
   lng?: number;
+  lastLocationAt?: string;
+  fcmToken?: string;
+  lastLoginAt?: string;
   
-  // Performance Ledger
+  // Performance & Cash Ledger
   todayDeliveries: number;
   todayEarnings: number;
   totalDeliveries: number;
-  unpaidBalance: number; // Current unpaid balance due in Rs.
+  unpaidBalance: number; // Current unpaid balance due to rider in Rs.
   totalEarnings: number; // Lifetime total earnings
+  cashToDeposit?: number; // Separate COD cash owed by rider to Gozi in Rs.
+  missedAssignmentsCount?: number;
+  penaltiesTotal?: number;
   lastPayoutDate?: string;
   payoutHistory?: RiderPayoutRecord[];
   
@@ -561,4 +583,232 @@ export interface StockAdjustmentLog {
   actorUid: string;
   referenceId?: string;
   createdAt: string;
+}
+
+
+// ---------------------------------------------------------------------
+// Gozi Rider Operations: Auth, Shifts, Slots, Assignments, Ledgers, Hotspots
+// ---------------------------------------------------------------------
+
+export interface RiderAccountMapping {
+  uid: string;
+  riderId: string;
+  username: string;
+  email: string;
+  isActive: boolean;
+  mustChangePassword: boolean;
+  lastLoginAt?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface RiderOpsConfig {
+  defaultFullTimeSalary: number;
+  defaultShiftStartTime: string; // "09:00"
+  defaultShiftEndTime: string; // "18:00"
+  defaultBreakMinutes: number;
+  defaultWorkingDays: number[]; // [0,1,2,3,4,5]
+  overtimeRiderPct: number; // e.g. 80
+  partTimeRiderPct: number; // e.g. 90
+  assignmentAckTimeoutSeconds: number; // e.g. 120
+  missedAssignmentPenaltyRs: number; // e.g. 50
+  slotCancellationWindowMinutes: number; // e.g. 60
+  zones: string[];
+  updatedAt?: string;
+}
+
+export interface RiderOvertimeRequest {
+  id: string;
+  riderId: string;
+  riderName: string;
+  date: string; // YYYY-MM-DD
+  requestedStartTime: string; // HH:mm
+  requestedEndTime: string; // HH:mm
+  approvedStartTime?: string; // HH:mm
+  approvedEndTime?: string; // HH:mm
+  reason?: string;
+  status: 'pending' | 'approved' | 'rejected' | 'modified';
+  reviewedBy?: string;
+  reviewedAt?: string;
+  reviewNote?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface RiderSlot {
+  id: string;
+  date: string; // YYYY-MM-DD
+  startTime: string; // HH:mm
+  endTime: string; // HH:mm
+  zone: string;
+  eligibleCategories: string[]; // e.g. ['ALL'] or ['Grocery', 'Food']
+  maxRiders: number;
+  bookedCount: number;
+  status: 'open' | 'full' | 'closed' | 'cancelled';
+  bookingDeadline: string; // ISO
+  cancellationWindowMinutes: number;
+  incentiveAmount?: number; // Rs.
+  expectedDemand?: 'LOW' | 'MEDIUM' | 'HIGH';
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface RiderSlotBooking {
+  id: string; // `${slotId}_${riderId}`
+  slotId: string;
+  riderId: string;
+  riderName: string;
+  date: string; // YYYY-MM-DD
+  startTime: string;
+  endTime: string;
+  zone: string;
+  status: 'BOOKED' | 'CANCELLED' | 'COMPLETED';
+  bookedAt: string;
+  cancelledAt?: string;
+  cancelReason?: string;
+  updatedAt: string;
+}
+
+export type RiderAssignmentStatus =
+  | 'PENDING_ACK'
+  | 'READY'
+  | 'ARRIVED_AT_SHOP'
+  | 'PICKED_UP'
+  | 'DELIVERED'
+  | 'FAILED'
+  | 'MISSED'
+  | 'REASSIGNED'
+  | 'CANCELLED';
+
+export interface RiderAssignment {
+  id: string;
+  orderId: string;
+  orderNumber: string;
+  riderId: string;
+  riderName: string;
+  riderPhone: string;
+  riderType: RiderType;
+  zone: string;
+  shopNames: string[];
+  pickupStops: PickupStop[];
+  customerName: string;
+  customerPhone: string;
+  customerAddress: string;
+  dropoffLat: number;
+  dropoffLng: number;
+  deliveryCharge: number;
+  riderEstimatedEarning: number;
+  paymentMethod: 'cod' | 'online';
+  codAmountToCollect: number;
+  status: RiderAssignmentStatus;
+  attemptNumber: number;
+  assignedAt: string;
+  acknowledgementDeadlineAt: string;
+  acknowledgedAt?: string;
+  arrivedAtShopAt?: string;
+  pickedUpAt?: string;
+  deliveredAt?: string;
+  failedAt?: string;
+  failedReason?: string;
+  deliveryNote?: string;
+  deliveryOtp?: string;
+  proofPhotoUrl?: string;
+  isOvertime?: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface RiderLocation {
+  riderId: string;
+  riderName: string;
+  riderType: RiderType;
+  zone: string;
+  status: RiderStatus;
+  lat: number;
+  lng: number;
+  heading?: number;
+  speed?: number;
+  accuracy?: number;
+  isMoving: boolean;
+  currentOrderId: string | null;
+  updatedAt: string;
+}
+
+export interface RiderFinancialLedgerEntry {
+  id: string; // e.g. PT_${orderId}_${riderId} or OT_${orderId}_${riderId}
+  riderId: string;
+  riderName: string;
+  riderType: RiderType;
+  orderId?: string;
+  orderNumber?: string;
+  assignmentId?: string;
+  entryType:
+    | 'PART_TIME_DELIVERY_SHARE'
+    | 'FULL_TIME_OVERTIME_SHARE'
+    | 'SLOT_INCENTIVE'
+    | 'MONTHLY_SALARY_ACCRUAL'
+    | 'PENALTY_DEDUCTION'
+    | 'PENALTY_WAIVER'
+    | 'REVERSAL_ADJUSTMENT'
+    | 'PAYOUT_SETTLED';
+  grossDeliveryCharge: number;
+  riderSharePct: number;
+  goziSharePct: number;
+  riderAmount: number; // positive credit or negative adjustment/payout
+  goziAmount: number;
+  note?: string;
+  date: string; // YYYY-MM-DD
+  createdAt: string;
+}
+
+export interface RiderCashLedgerEntry {
+  id: string; // COD_${orderId} or DEP_${timestamp}_${riderId}
+  riderId: string;
+  riderName: string;
+  orderId?: string;
+  orderNumber?: string;
+  type: 'COD_COLLECTED' | 'DEPOSIT_DECLARED';
+  amount: number;
+  method?: 'CASH_HUB' | 'ESEWA' | 'KHALTI' | 'BANK';
+  reference?: string;
+  note?: string;
+  status: 'CONFIRMED' | 'PENDING_VERIFICATION' | 'VERIFIED' | 'REJECTED';
+  verifiedBy?: string;
+  verifiedAt?: string;
+  rejectionReason?: string;
+  date: string; // YYYY-MM-DD
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface RiderPenalty {
+  id: string;
+  riderId: string;
+  riderName: string;
+  assignmentId?: string;
+  orderId?: string;
+  orderNumber?: string;
+  reason: 'MISSED_ASSIGNMENT' | 'LATE_ARRIVAL' | 'MANUAL';
+  description: string;
+  amount: number;
+  status: 'ACTIVE' | 'DISPUTED' | 'WAIVED' | 'UPHELD';
+  disputeReason?: string;
+  disputedAt?: string;
+  reviewedBy?: string;
+  reviewedAt?: string;
+  reviewNote?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface RiderHotspot {
+  id: string;
+  zone: string;
+  label: string;
+  lat: number;
+  lng: number;
+  orderCount: number;
+  demandLevel: 'LOW' | 'MEDIUM' | 'HIGH' | 'SURGE';
+  radiusMeters: number;
+  updatedAt: string;
 }

@@ -291,6 +291,8 @@ export interface Rider {
   totalEarnings: number; // Lifetime total earnings
   cashToDeposit?: number; // Separate COD cash owed by rider to Gozi in Rs.
   missedAssignmentsCount?: number;
+  failedDeliveriesCount?: number;
+  professionalismScore?: number; // 0-100 reliability score
   penaltiesTotal?: number;
   lastPayoutDate?: string;
   payoutHistory?: RiderPayoutRecord[];
@@ -603,13 +605,26 @@ export interface RiderAccountMapping {
 }
 
 export interface RiderOpsConfig {
-  defaultFullTimeSalary: number;
+  defaultFullTimeSalary: number; // Default Rs. 8000
   defaultShiftStartTime: string; // "09:00"
   defaultShiftEndTime: string; // "18:00"
   defaultBreakMinutes: number;
   defaultWorkingDays: number[]; // [0,1,2,3,4,5]
-  overtimeRiderPct: number; // e.g. 80
-  partTimeRiderPct: number; // e.g. 90
+  overtimeRiderPct: number; // Legacy fallback
+  partTimeRiderPct: number; // Legacy fallback
+  // Blinkit / Zepto Per-Order Payout Model (Customer deliveryFee is hidden from rider)
+  payoutBaseRs: number; // e.g. 15
+  payoutPerKmAfter1KmRs: number; // e.g. 4
+  payoutMaxDistanceBonusRs: number; // e.g. 16
+  payoutFullTimeMinRs: number; // e.g. 20
+  payoutFullTimeMaxRs: number; // e.g. 35
+  payoutOvertimeMaxRs: number; // e.g. 50
+  payoutPartTimeMinRs: number; // e.g. 20
+  payoutPartTimeMaxRs: number; // e.g. 50
+  nightShiftStartTime: string; // "21:00"
+  nightShiftEndTime: string; // "00:00"
+  payoutNightMinRs: number; // e.g. 30
+  payoutNightMaxRs: number; // e.g. 60
   assignmentAckTimeoutSeconds: number; // e.g. 120
   missedAssignmentPenaltyRs: number; // e.g. 50
   slotCancellationWindowMinutes: number; // e.g. 60
@@ -696,8 +711,17 @@ export interface RiderAssignment {
   customerAddress: string;
   dropoffLat: number;
   dropoffLng: number;
-  deliveryCharge: number;
+  deliveryCharge?: number; // Admin/internal only — never display to rider
+  distanceKm?: number;
   riderEstimatedEarning: number;
+  payoutBreakdown?: {
+    baseRs: number;
+    distanceRs: number;
+    volumeSupplyRs: number;
+    professionalismRs: number;
+    minFloorRs: number;
+    maxCapRs: number;
+  };
   paymentMethod: 'cod' | 'online';
   codAmountToCollect: number;
   status: RiderAssignmentStatus;
@@ -714,6 +738,7 @@ export interface RiderAssignment {
   deliveryOtp?: string;
   proofPhotoUrl?: string;
   isOvertime?: boolean;
+  isNightShift?: boolean;
   createdAt: string;
   updatedAt: string;
 }
@@ -810,5 +835,9 @@ export interface RiderHotspot {
   orderCount: number;
   demandLevel: 'LOW' | 'MEDIUM' | 'HIGH' | 'SURGE';
   radiusMeters: number;
+  isCustom?: boolean;
+  nearestRiderId?: string;
+  nearestRiderName?: string;
+  nearestRiderDistanceKm?: number;
   updatedAt: string;
 }

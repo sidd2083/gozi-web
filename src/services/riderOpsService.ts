@@ -1,5 +1,6 @@
 import {
   collection,
+  deleteDoc,
   doc,
   getDoc,
   getDocs,
@@ -46,13 +47,25 @@ import {
 } from '@/types';
 
 export const DEFAULT_RIDER_OPS_CONFIG: RiderOpsConfig = {
-  defaultFullTimeSalary: 22000,
+  defaultFullTimeSalary: 8000,
   defaultShiftStartTime: '09:00',
   defaultShiftEndTime: '18:00',
   defaultBreakMinutes: 45,
   defaultWorkingDays: [0, 1, 2, 3, 4, 5],
   overtimeRiderPct: 80,
   partTimeRiderPct: 90,
+  payoutBaseRs: 15,
+  payoutPerKmAfter1KmRs: 4,
+  payoutMaxDistanceBonusRs: 16,
+  payoutFullTimeMinRs: 20,
+  payoutFullTimeMaxRs: 35,
+  payoutOvertimeMaxRs: 50,
+  payoutPartTimeMinRs: 20,
+  payoutPartTimeMaxRs: 50,
+  nightShiftStartTime: '21:00',
+  nightShiftEndTime: '00:00',
+  payoutNightMinRs: 30,
+  payoutNightMaxRs: 60,
   assignmentAckTimeoutSeconds: 120,
   missedAssignmentPenaltyRs: 50,
   slotCancellationWindowMinutes: 60,
@@ -97,31 +110,100 @@ export async function saveRiderOpsConfig(config: Partial<RiderOpsConfig>): Promi
   );
 }
 
-/**
- * Pure calculation helper for rider earning on a delivered order.
- */
-export function calculateRiderDeliveryShare(params: {
-  rider: Pick<Rider, 'riderType' | 'overtimeRiderPct' | 'partTimeRiderPct'>;
-  deliveryCharge: number;
-  isOvertime: boolean;
-  config: RiderOpsConfig;
-}): { riderAmount: number; goziAmount: number; riderSharePct: number; goziSharePct: number } {
-  const charge = Math.max(0, toSafeNumber(params.deliveryCharge, 0));
-  const riderType = params.rider.riderType || 'PART_TIME';
+export function isNightShiftTime(now = new Date(), config: RiderOpsConfig = DEFAULT_RIDER_OPS_CONFIG): boolean {
+  const mins = currentTimeMinutes(now);
+  const start = timeStringToMinutes(config.nightShiftStartTime || '21:00');
+  const endRaw = config.nightShiftEndTime || '00:00';
+  const end = endRaw === '00:00' ? 24 * 60 : timeStringToMinutes(endRaw);
+  if (end >= start) return mins >= start && mins <= end;
+  return mins >= start || mins <= end;
+}
 
-  if (riderType === 'FULL_TIME') {
-    if (!params.isOvertime) {
-      // Full-time riders earn fixed monthly salary during normal shift; no per-order commission or deduction
-      return { riderAmount: 0, goziAmount: charge, riderSharePct: 0, goziSharePct: 100 };
-    }
-    const pct = Math.min(100, Math.max(0, params.rider.overtimeRiderPct ?? params.config.overtimeRiderPct));
-    const riderAmount = Math.round((charge * pct) / 100);
-    return { riderAmount, goziAmount: Math.max(0, charge - riderAmount), riderSharePct: pct, goziSharePct: 100 - pct };
+export function computeProfessionalismScore(
+  rider: Pick<Rider, 'professionalismScore' | 'missedAssignmentsCount' | 'failedDeliveriesCount' | 'totalDeliveries'>
+): number {
+  if (typeof rider.professionalismScore === 'number' && Number.isFinite(rider.professionalismScore)) {
+    return Math.max(0, Math.min(100, Math.round(rider.professionalismScore)));
+  }
+  const missed = toSafeNumber(rider.missedAssignmentsCount, 0);
+  const failed = toSafeNumber(rider.failedDeliveriesCount, 0);
+  const delivered = toSafeNumber(rider.totalDeliveries, 0);
+  const raw = 100 - missed * 10 - failed * 5 + Math.floor(delivered / 10);
+  return Math.max(0, Math.min(100, raw));
+}
+
+/**
+ * Blinkit / Zepto / Zomato style algorithmic payout:
+ * - Full-Time normal shift: Rs. 20 - Rs. 35 (+ Rs. 8,000 base monthly salary)
+ * - Full-Time approved overtime: Rs. 20 - Rs. 50
+ * - Part-Time normal shift: Rs. 20 - Rs. 50
+ * - Night Shift (9 PM - 12 AM): Rs. 30 - Rs. 60
+ * Customer deliveryFee is NEVER exposed or used in the rider payout calculation.
+ */
+export function calculateAlgorithmicRiderPayout(params: {
+  rider: Pick<Rider, 'riderType' | 'professionalismScore' | 'missedAssignmentsCount' | 'failedDeliveriesCount' | 'totalDeliveries'>;
+  distanceKm: number;
+  todayOrderCount: number;
+  activeOrdersCount: number;
+  onlineRidersCount: number;
+  isOvertime: boolean;
+  isNightShift: boolean;
+  config: RiderOpsConfig;
+}): {
+  riderAmount: number;
+  breakdown: {
+    baseRs: number;
+    distanceRs: number;
+    volumeSupplyRs: number;
+    professionalismRs: number;
+    minFloorRs: number;
+    maxCapRs: number;
+  };
+} {
+  const { config, rider } = params;
+  const baseRs = toSafeNumber(config.payoutBaseRs, 15);
+  const dist = Math.max(0, toSafeNumber(params.distanceKm, 1));
+  const extraKm = Math.max(0, dist - 1);
+  const distanceRs = Math.min(
+    toSafeNumber(config.payoutMaxDistanceBonusRs, 16),
+    Math.round(extraKm * toSafeNumber(config.payoutPerKmAfter1KmRs, 4))
+  );
+
+  const volBonus = params.todayOrderCount >= 80 ? 6 : params.todayOrderCount >= 30 ? 3 : 0;
+  const supplyRatio = params.activeOrdersCount / Math.max(1, params.onlineRidersCount);
+  const supplyBonus = supplyRatio >= 2.0 ? 6 : supplyRatio >= 1.0 ? 3 : 0;
+  const volumeSupplyRs = volBonus + supplyBonus;
+
+  const profScore = computeProfessionalismScore(rider);
+  const professionalismRs = profScore >= 90 ? 7 : profScore >= 75 ? 4 : 0;
+
+  let minFloorRs = toSafeNumber(config.payoutPartTimeMinRs, 20);
+  let maxCapRs = toSafeNumber(config.payoutPartTimeMaxRs, 50);
+
+  if (params.isNightShift) {
+    minFloorRs = toSafeNumber(config.payoutNightMinRs, 30);
+    maxCapRs = toSafeNumber(config.payoutNightMaxRs, 60);
+  } else if ((rider.riderType || 'PART_TIME') === 'FULL_TIME') {
+    minFloorRs = toSafeNumber(config.payoutFullTimeMinRs, 20);
+    maxCapRs = params.isOvertime
+      ? toSafeNumber(config.payoutOvertimeMaxRs, 50)
+      : toSafeNumber(config.payoutFullTimeMaxRs, 35);
   }
 
-  const pct = Math.min(100, Math.max(0, params.rider.partTimeRiderPct ?? params.config.partTimeRiderPct));
-  const riderAmount = Math.round((charge * pct) / 100);
-  return { riderAmount, goziAmount: Math.max(0, charge - riderAmount), riderSharePct: pct, goziSharePct: 100 - pct };
+  const raw = Math.round(baseRs + distanceRs + volumeSupplyRs + professionalismRs);
+  const riderAmount = Math.max(minFloorRs, Math.min(maxCapRs, raw));
+
+  return {
+    riderAmount,
+    breakdown: {
+      baseRs,
+      distanceRs,
+      volumeSupplyRs,
+      professionalismRs,
+      minFloorRs,
+      maxCapRs,
+    },
+  };
 }
 
 /**
@@ -297,10 +379,18 @@ export async function reviewOvertimeRequest(params: {
   actorEmail: string;
 }): Promise<void> {
   const now = new Date().toISOString();
-  await updateDoc(doc(db, 'riderOvertimeRequests', params.requestId), {
+  const ref = doc(db, 'riderOvertimeRequests', params.requestId);
+  const snap = await getDoc(ref);
+  const existing = snap.exists() ? (snap.data() as RiderOvertimeRequest) : null;
+
+  await updateDoc(ref, {
     status: params.status,
-    ...(params.approvedStartTime ? { approvedStartTime: params.approvedStartTime } : {}),
-    ...(params.approvedEndTime ? { approvedEndTime: params.approvedEndTime } : {}),
+    ...(params.status === 'approved' || params.status === 'modified'
+      ? {
+          approvedStartTime: params.approvedStartTime || existing?.requestedStartTime || '18:00',
+          approvedEndTime: params.approvedEndTime || existing?.requestedEndTime || '21:00',
+        }
+      : {}),
     reviewNote: params.reviewNote || '',
     reviewedBy: params.actorEmail,
     reviewedAt: now,
@@ -380,13 +470,26 @@ export async function assignRiderWithEligibilityTx(params: {
 
     const chosen = valid[0];
     const assignmentRef = doc(collection(db, 'riderAssignments'));
-    const deliveryCharge = toSafeNumber((order as any).deliveryFee ?? (order as any).pricing?.deliveryFee ?? (order as any).totals?.deliveryFee, 0);
+    const dropLat = toSafeNumber(order.deliveryAddress?.lat, 27.4287);
+    const dropLng = toSafeNumber(order.deliveryAddress?.lng, 85.0331);
+    const pickupLat = toSafeNumber(order.pickupStops?.[0]?.lat, dropLat);
+    const pickupLng = toSafeNumber(order.pickupStops?.[0]?.lng, dropLng);
+    const distanceKm = Math.max(0.5, Number(calculateDistanceKm(pickupLat, pickupLng, dropLat, dropLng).toFixed(2)));
     const orderTotal = toSafeNumber((order as any).total ?? (order as any).pricing?.total ?? (order as any).totals?.total, 0);
     const isCod = String(order.paymentMethod || '').toLowerCase() === 'cod';
-    const share = calculateRiderDeliveryShare({
+    const isNightShift = isNightShiftTime(now, config);
+    const onlineRidersCount = ridersSnap.docs.filter((d) => {
+      const r = d.data() as Rider;
+      return r.isActive && (r.status === 'online' || r.status === 'busy');
+    }).length;
+    const payout = calculateAlgorithmicRiderPayout({
       rider: chosen.rider,
-      deliveryCharge,
+      distanceKm,
+      todayOrderCount: 30,
+      activeOrdersCount: valid.length > 0 ? 2 : 1,
+      onlineRidersCount: Math.max(1, onlineRidersCount),
       isOvertime: chosen.isOvertime,
+      isNightShift,
       config,
     });
 
@@ -404,10 +507,11 @@ export async function assignRiderWithEligibilityTx(params: {
       customerName: order.customerName,
       customerPhone: order.customerPhone,
       customerAddress: order.deliveryAddress?.fullAddress || 'Hetauda',
-      dropoffLat: toSafeNumber(order.deliveryAddress?.lat, 27.4287),
-      dropoffLng: toSafeNumber(order.deliveryAddress?.lng, 85.0331),
-      deliveryCharge,
-      riderEstimatedEarning: share.riderAmount,
+      dropoffLat: dropLat,
+      dropoffLng: dropLng,
+      distanceKm,
+      riderEstimatedEarning: payout.riderAmount,
+      payoutBreakdown: payout.breakdown,
       paymentMethod: isCod ? 'cod' : 'online',
       codAmountToCollect: isCod ? orderTotal : 0,
       status: 'PENDING_ACK',
@@ -415,6 +519,7 @@ export async function assignRiderWithEligibilityTx(params: {
       assignedAt: nowIso,
       acknowledgementDeadlineAt: ackDeadline,
       isOvertime: chosen.isOvertime,
+      isNightShift,
       createdAt: nowIso,
       updatedAt: nowIso,
     };
@@ -622,19 +727,28 @@ export async function transitionRiderAssignmentTx(params: {
     if (params.nextStatus === 'DELIVERED') {
       const ledgerId =
         rider.riderType === 'FULL_TIME'
-          ? `OT_${assignment.orderId}_${rider.id}`
+          ? assignment.isOvertime
+            ? `OT_${assignment.orderId}_${rider.id}`
+            : `FT_${assignment.orderId}_${rider.id}`
           : `PT_${assignment.orderId}_${rider.id}`;
       const ledgerRef = doc(db, 'riderFinancialLedger', ledgerId);
       const existingLedger = await tx.get(ledgerRef);
 
-      const share = calculateRiderDeliveryShare({
-        rider,
-        deliveryCharge: assignment.deliveryCharge,
-        isOvertime: Boolean(assignment.isOvertime),
-        config,
-      });
+      const payoutAmt =
+        toSafeNumber(assignment.riderEstimatedEarning, 0) > 0
+          ? toSafeNumber(assignment.riderEstimatedEarning, 0)
+          : calculateAlgorithmicRiderPayout({
+              rider,
+              distanceKm: toSafeNumber(assignment.distanceKm, 1.5),
+              todayOrderCount: 30,
+              activeOrdersCount: 1,
+              onlineRidersCount: 1,
+              isOvertime: Boolean(assignment.isOvertime),
+              isNightShift: Boolean(assignment.isNightShift) || isNightShiftTime(new Date(), config),
+              config,
+            }).riderAmount;
 
-      if (!existingLedger.exists() && share.riderAmount > 0) {
+      if (!existingLedger.exists() && payoutAmt > 0) {
         const entry: RiderFinancialLedgerEntry = {
           id: ledgerId,
           riderId: rider.id,
@@ -644,12 +758,15 @@ export async function transitionRiderAssignmentTx(params: {
           orderNumber: assignment.orderNumber,
           assignmentId: assignment.id,
           entryType:
-            rider.riderType === 'FULL_TIME' ? 'FULL_TIME_OVERTIME_SHARE' : 'PART_TIME_DELIVERY_SHARE',
-          grossDeliveryCharge: assignment.deliveryCharge,
-          riderSharePct: share.riderSharePct,
-          goziSharePct: share.goziSharePct,
-          riderAmount: share.riderAmount,
-          goziAmount: share.goziAmount,
+            rider.riderType === 'FULL_TIME' && assignment.isOvertime
+              ? 'FULL_TIME_OVERTIME_SHARE'
+              : 'PART_TIME_DELIVERY_SHARE',
+          grossDeliveryCharge: 0,
+          riderSharePct: 0,
+          goziSharePct: 0,
+          riderAmount: payoutAmt,
+          goziAmount: 0,
+          note: `${assignment.isNightShift ? 'Night Shift ' : ''}${assignment.distanceKm ?? 1.5} km order payout`,
           date: today,
           createdAt: nowIso,
         };
@@ -702,9 +819,9 @@ export async function transitionRiderAssignmentTx(params: {
         currentAssignmentId: null,
         todayDeliveries: (rider.todayDeliveries || 0) + 1,
         totalDeliveries: (rider.totalDeliveries || 0) + 1,
-        todayEarnings: (rider.todayEarnings || 0) + share.riderAmount,
-        totalEarnings: (rider.totalEarnings || 0) + share.riderAmount,
-        unpaidBalance: (rider.unpaidBalance || 0) + share.riderAmount,
+        todayEarnings: (rider.todayEarnings || 0) + payoutAmt,
+        totalEarnings: (rider.totalEarnings || 0) + payoutAmt,
+        unpaidBalance: (rider.unpaidBalance || 0) + payoutAmt,
         cashToDeposit: (rider.cashToDeposit || 0) + codIncrement,
         updatedAt: nowIso,
       });
@@ -835,56 +952,164 @@ export async function reviewRiderPenaltyTx(params: {
   });
 }
 
+function findNearestRiderForPoint(
+  lat: number,
+  lng: number,
+  onlineRiders: Rider[]
+): { nearestRiderId?: string; nearestRiderName?: string; nearestRiderDistanceKm?: number } {
+  let best: Rider | null = null;
+  let bestDist = Infinity;
+  for (const r of onlineRiders) {
+    if (typeof r.lat !== 'number' || typeof r.lng !== 'number') continue;
+    const d = calculateDistanceKm(lat, lng, r.lat, r.lng);
+    if (d < bestDist) {
+      bestDist = d;
+      best = r;
+    }
+  }
+  if (!best) return {};
+  return {
+    nearestRiderId: best.id,
+    nearestRiderName: best.name,
+    nearestRiderDistanceKm: Number(bestDist.toFixed(2)),
+  };
+}
+
 /**
- * Aggregates recent orders into Hetauda demand hotspots so riders see high-demand zones
- * without querying the entire orders collection from the rider app.
+ * Clusters real order coordinates into demand hotspots, preserves admin-created
+ * custom hotspots, and attaches the nearest active online rider to each hotspot.
  */
 export async function refreshRiderHotspots(): Promise<RiderHotspot[]> {
-  const ordersSnap = await getDocs(
-    query(collection(db, 'orders'), orderBy('createdAt', 'desc'), limit(80))
-  );
+  const [ordersSnap, ridersSnap, existingHotspotsSnap] = await Promise.all([
+    getDocs(query(collection(db, 'orders'), orderBy('createdAt', 'desc'), limit(120))),
+    getDocs(collection(db, 'riders')),
+    getDocs(collection(db, 'riderHotspots')),
+  ]);
 
-  const buckets: Array<{ id: string; zone: string; label: string; lat: number; lng: number; count: number }> = [
-    { id: 'hs_central', zone: 'Hetauda Central', label: 'Main Road & Buddha Chowk', lat: 27.4287, lng: 85.0331, count: 0 },
-    { id: 'hs_tcn', zone: 'TCN Road', label: 'TCN & Buspark Hub', lat: 27.4225, lng: 85.0365, count: 0 },
-    { id: 'hs_hatiya', zone: 'Hatiya', label: 'Hatiya Market', lat: 27.4198, lng: 85.0558, count: 0 },
-    { id: 'hs_chaughada', zone: 'Chaughada', label: 'Chaughada Bazaar', lat: 27.4075, lng: 85.0685, count: 0 },
-    { id: 'hs_basamadi', zone: 'Basamadi', label: 'Basamadi Highway', lat: 27.4412, lng: 84.9965, count: 0 },
-  ];
+  const onlineRiders = ridersSnap.docs
+    .map((d) => ({ id: d.id, ...(d.data() as Omit<Rider, 'id'>) }))
+    .filter((r) => r.isActive && (r.status === 'online' || r.status === 'busy'));
 
+  // Remove old auto-generated hotspots; keep admin custom hotspots
+  const customHotspots: RiderHotspot[] = [];
+  for (const d of existingHotspotsSnap.docs) {
+    const h = { id: d.id, ...(d.data() as Omit<RiderHotspot, 'id'>) };
+    if (h.isCustom) {
+      customHotspots.push(h);
+    } else {
+      await deleteDoc(doc(db, 'riderHotspots', d.id)).catch(() => {});
+    }
+  }
+
+  // Greedy 1.0km radius clustering over real order coordinates
+  const clusters: Array<{ latSum: number; lngSum: number; lat: number; lng: number; count: number; label: string }> = [];
   for (const d of ordersSnap.docs) {
     const o = d.data() as Order;
-    const lat = toSafeNumber(o.deliveryAddress?.lat, 27.4287);
-    const lng = toSafeNumber(o.deliveryAddress?.lng, 85.0331);
-    let best = buckets[0];
-    let bestDist = Infinity;
-    for (const b of buckets) {
-      const dist = calculateDistanceKm(lat, lng, b.lat, b.lng);
-      if (dist < bestDist) {
-        bestDist = dist;
-        best = b;
-      }
+    const lat = o.deliveryAddress?.lat;
+    const lng = o.deliveryAddress?.lng;
+    if (typeof lat !== 'number' || typeof lng !== 'number' || (lat === 0 && lng === 0)) continue;
+
+    let matched = clusters.find((c) => calculateDistanceKm(lat, lng, c.lat, c.lng) <= 1.0);
+    if (!matched) {
+      clusters.push({
+        latSum: lat,
+        lngSum: lng,
+        lat,
+        lng,
+        count: 1,
+        label: o.deliveryAddress?.landmark || o.deliveryAddress?.fullAddress?.split(',')[0] || 'Order Cluster',
+      });
+    } else {
+      matched.count += 1;
+      matched.latSum += lat;
+      matched.lngSum += lng;
+      matched.lat = matched.latSum / matched.count;
+      matched.lng = matched.lngSum / matched.count;
     }
-    best.count += 1;
   }
 
   const nowIso = new Date().toISOString();
-  const hotspots: RiderHotspot[] = buckets.map((b) => {
-    const demandLevel: RiderHotspot['demandLevel'] =
-      b.count >= 20 ? 'SURGE' : b.count >= 10 ? 'HIGH' : b.count >= 4 ? 'MEDIUM' : 'LOW';
+  const autoHotspots: RiderHotspot[] = clusters
+    .sort((a, b) => b.count - a.count)
+    .slice(0, 8)
+    .map((c, idx) => {
+      const demandLevel: RiderHotspot['demandLevel'] =
+        c.count >= 15 ? 'SURGE' : c.count >= 8 ? 'HIGH' : c.count >= 3 ? 'MEDIUM' : 'LOW';
+      const nearest = findNearestRiderForPoint(c.lat, c.lng, onlineRiders);
+      return {
+        id: `hs_auto_${idx + 1}`,
+        zone: c.label,
+        label: `${c.count} real orders clustered here`,
+        lat: Number(c.lat.toFixed(6)),
+        lng: Number(c.lng.toFixed(6)),
+        orderCount: c.count,
+        demandLevel,
+        radiusMeters: 700,
+        isCustom: false,
+        ...nearest,
+        updatedAt: nowIso,
+      };
+    });
+
+  // Update order counts & nearest riders for custom hotspots too
+  const updatedCustom: RiderHotspot[] = customHotspots.map((ch) => {
+    let count = 0;
+    for (const d of ordersSnap.docs) {
+      const o = d.data() as Order;
+      const lat = o.deliveryAddress?.lat;
+      const lng = o.deliveryAddress?.lng;
+      if (typeof lat === 'number' && typeof lng === 'number') {
+        if (calculateDistanceKm(lat, lng, ch.lat, ch.lng) <= (ch.radiusMeters || 700) / 1000) {
+          count += 1;
+        }
+      }
+    }
+    const nearest = findNearestRiderForPoint(ch.lat, ch.lng, onlineRiders);
     return {
-      id: b.id,
-      zone: b.zone,
-      label: b.label,
-      lat: b.lat,
-      lng: b.lng,
-      orderCount: b.count,
-      demandLevel,
-      radiusMeters: 650,
+      ...ch,
+      orderCount: count,
+      ...nearest,
       updatedAt: nowIso,
     };
   });
 
-  await Promise.all(hotspots.map((h) => setDoc(doc(db, 'riderHotspots', h.id), h)));
-  return hotspots;
+  const all = [...updatedCustom, ...autoHotspots];
+  await Promise.all(all.map((h) => setDoc(doc(db, 'riderHotspots', h.id), h)));
+  return all;
+}
+
+export async function upsertCustomHotspot(params: {
+  id?: string;
+  zone: string;
+  label: string;
+  lat: number;
+  lng: number;
+  radiusMeters: number;
+  demandLevel: RiderHotspot['demandLevel'];
+}): Promise<void> {
+  const ridersSnap = await getDocs(collection(db, 'riders'));
+  const onlineRiders = ridersSnap.docs
+    .map((d) => ({ id: d.id, ...(d.data() as Omit<Rider, 'id'>) }))
+    .filter((r) => r.isActive && (r.status === 'online' || r.status === 'busy'));
+
+  const nearest = findNearestRiderForPoint(params.lat, params.lng, onlineRiders);
+  const id = params.id || `hs_custom_${Date.now()}`;
+  const hotspot: RiderHotspot = {
+    id,
+    zone: params.zone.trim(),
+    label: params.label.trim() || params.zone.trim(),
+    lat: Number(params.lat),
+    lng: Number(params.lng),
+    orderCount: 0,
+    demandLevel: params.demandLevel,
+    radiusMeters: Number(params.radiusMeters) || 700,
+    isCustom: true,
+    ...nearest,
+    updatedAt: new Date().toISOString(),
+  };
+  await setDoc(doc(db, 'riderHotspots', id), hotspot);
+}
+
+export async function deleteRiderHotspot(id: string): Promise<void> {
+  await deleteDoc(doc(db, 'riderHotspots', id));
 }

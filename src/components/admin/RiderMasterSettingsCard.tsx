@@ -114,26 +114,92 @@ export const RiderMasterSettingsCard: React.FC = () => {
         </div>
 
         <div>
-          <label className="text-[11px] font-bold text-gray-600">Overtime Rider Share (%)</label>
+          <label className="text-[11px] font-bold text-gray-600">Order Base Pay (Rs.)</label>
           <input
             type="number"
             min={0}
-            max={100}
-            value={config.overtimeRiderPct}
-            onChange={(e) => setConfig({ ...config, overtimeRiderPct: Number(e.target.value) })}
+            value={config.payoutBaseRs}
+            onChange={(e) => setConfig({ ...config, payoutBaseRs: Number(e.target.value) })}
             className="w-full mt-1 px-3 py-2 text-xs font-bold border rounded-xl bg-gray-50"
           />
         </div>
         <div>
-          <label className="text-[11px] font-bold text-gray-600">Part-Time Rider Share (%)</label>
+          <label className="text-[11px] font-bold text-gray-600">Extra Rs./km (after 1 km)</label>
           <input
             type="number"
             min={0}
-            max={100}
-            value={config.partTimeRiderPct}
-            onChange={(e) => setConfig({ ...config, partTimeRiderPct: Number(e.target.value) })}
+            value={config.payoutPerKmAfter1KmRs}
+            onChange={(e) => setConfig({ ...config, payoutPerKmAfter1KmRs: Number(e.target.value) })}
             className="w-full mt-1 px-3 py-2 text-xs font-bold border rounded-xl bg-gray-50"
           />
+        </div>
+        <div>
+          <label className="text-[11px] font-bold text-gray-600">Full-Time Normal (Min / Max Rs.)</label>
+          <div className="grid grid-cols-2 gap-1.5 mt-1">
+            <input
+              type="number"
+              value={config.payoutFullTimeMinRs}
+              onChange={(e) => setConfig({ ...config, payoutFullTimeMinRs: Number(e.target.value) })}
+              className="px-2.5 py-2 text-xs font-bold border rounded-xl bg-gray-50"
+            />
+            <input
+              type="number"
+              value={config.payoutFullTimeMaxRs}
+              onChange={(e) => setConfig({ ...config, payoutFullTimeMaxRs: Number(e.target.value) })}
+              className="px-2.5 py-2 text-xs font-bold border rounded-xl bg-gray-50"
+            />
+          </div>
+        </div>
+        <div>
+          <label className="text-[11px] font-bold text-gray-600">Part-Time / OT (Min / Max Rs.)</label>
+          <div className="grid grid-cols-2 gap-1.5 mt-1">
+            <input
+              type="number"
+              value={config.payoutPartTimeMinRs}
+              onChange={(e) => setConfig({ ...config, payoutPartTimeMinRs: Number(e.target.value) })}
+              className="px-2.5 py-2 text-xs font-bold border rounded-xl bg-gray-50"
+            />
+            <input
+              type="number"
+              value={config.payoutPartTimeMaxRs}
+              onChange={(e) => setConfig({ ...config, payoutPartTimeMaxRs: Number(e.target.value), payoutOvertimeMaxRs: Number(e.target.value) })}
+              className="px-2.5 py-2 text-xs font-bold border rounded-xl bg-gray-50"
+            />
+          </div>
+        </div>
+        <div>
+          <label className="text-[11px] font-bold text-gray-600">Night Shift Window (9 PM - 12 AM)</label>
+          <div className="grid grid-cols-2 gap-1.5 mt-1">
+            <input
+              type="time"
+              value={config.nightShiftStartTime}
+              onChange={(e) => setConfig({ ...config, nightShiftStartTime: e.target.value })}
+              className="px-2 py-2 text-xs font-bold border rounded-xl bg-gray-50"
+            />
+            <input
+              type="time"
+              value={config.nightShiftEndTime}
+              onChange={(e) => setConfig({ ...config, nightShiftEndTime: e.target.value })}
+              className="px-2 py-2 text-xs font-bold border rounded-xl bg-gray-50"
+            />
+          </div>
+        </div>
+        <div>
+          <label className="text-[11px] font-bold text-gray-600">Night Shift Pay (Min / Max Rs.)</label>
+          <div className="grid grid-cols-2 gap-1.5 mt-1">
+            <input
+              type="number"
+              value={config.payoutNightMinRs}
+              onChange={(e) => setConfig({ ...config, payoutNightMinRs: Number(e.target.value) })}
+              className="px-2.5 py-2 text-xs font-bold border rounded-xl bg-gray-50"
+            />
+            <input
+              type="number"
+              value={config.payoutNightMaxRs}
+              onChange={(e) => setConfig({ ...config, payoutNightMaxRs: Number(e.target.value) })}
+              className="px-2.5 py-2 text-xs font-bold border rounded-xl bg-gray-50"
+            />
+          </div>
         </div>
         <div>
           <label className="text-[11px] font-bold text-gray-600">Ack Timeout (Seconds)</label>

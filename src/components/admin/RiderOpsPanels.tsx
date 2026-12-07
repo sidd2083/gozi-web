@@ -28,12 +28,14 @@ import {
 import { auth, db } from '@/lib/firebase';
 import {
   DEFAULT_RIDER_OPS_CONFIG,
+  deleteRiderHotspot,
   refreshRiderHotspots,
   reviewOvertimeRequest,
   reviewRiderPenaltyTx,
   saveRiderOpsConfig,
   sweepExpiredRiderAssignments,
   todayDateString,
+  upsertCustomHotspot,
   verifyCashDepositTx,
 } from '@/services/riderOpsService';
 import {
@@ -438,6 +440,33 @@ export const RiderLiveMapAndConfigPanel: React.FC = () => {
   const [refreshingHotspots, setRefreshingHotspots] = useState(false);
   const [savingConfig, setSavingConfig] = useState(false);
 
+  // Custom Hotspot Form
+  const [hsZone, setHsZone] = useState('Hetauda Central');
+  const [hsLabel, setHsLabel] = useState('');
+  const [hsLat, setHsLat] = useState('27.4287');
+  const [hsLng, setHsLng] = useState('85.0331');
+  const [hsDemand, setHsDemand] = useState<RiderHotspot['demandLevel']>('HIGH');
+  const [hsRadius, setHsRadius] = useState(700);
+  const [addingHs, setAddingHs] = useState(false);
+
+  const handleAddCustomHotspot = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setAddingHs(true);
+    try {
+      await upsertCustomHotspot({
+        zone: hsZone,
+        label: hsLabel || `${hsZone} Hotspot`,
+        lat: Number(hsLat),
+        lng: Number(hsLng),
+        radiusMeters: Number(hsRadius) || 700,
+        demandLevel: hsDemand,
+      });
+      setHsLabel('');
+    } finally {
+      setAddingHs(false);
+    }
+  };
+
   useEffect(() => {
     const unsub1 = onSnapshot(collection(db, 'riderLocation'), (snap) =>
       setLocations(snap.docs.map((d) => d.data() as RiderLocation))
@@ -498,17 +527,88 @@ export const RiderLiveMapAndConfigPanel: React.FC = () => {
           </button>
         </div>
 
+        {/* Custom Hotspot Creator */}
+        <form onSubmit={handleAddCustomHotspot} className="grid grid-cols-2 sm:grid-cols-6 gap-2 bg-orange-50/40 p-3 rounded-xl border border-orange-100">
+          <input
+            placeholder="Zone Name"
+            value={hsZone}
+            onChange={(e) => setHsZone(e.target.value)}
+            className="px-2.5 py-1.5 text-xs font-bold border rounded-lg bg-white"
+            required
+          />
+          <input
+            placeholder="Spot Label"
+            value={hsLabel}
+            onChange={(e) => setHsLabel(e.target.value)}
+            className="px-2.5 py-1.5 text-xs font-bold border rounded-lg bg-white"
+          />
+          <input
+            type="number"
+            step="any"
+            placeholder="Lat"
+            value={hsLat}
+            onChange={(e) => setHsLat(e.target.value)}
+            className="px-2.5 py-1.5 text-xs font-bold border rounded-lg bg-white"
+            required
+          />
+          <input
+            type="number"
+            step="any"
+            placeholder="Lng"
+            value={hsLng}
+            onChange={(e) => setHsLng(e.target.value)}
+            className="px-2.5 py-1.5 text-xs font-bold border rounded-lg bg-white"
+            required
+          />
+          <select
+            value={hsDemand}
+            onChange={(e) => setHsDemand(e.target.value as RiderHotspot['demandLevel'])}
+            className="px-2.5 py-1.5 text-xs font-bold border rounded-lg bg-white"
+          >
+            <option value="SURGE">SURGE</option>
+            <option value="HIGH">HIGH</option>
+            <option value="MEDIUM">MEDIUM</option>
+            <option value="LOW">LOW</option>
+          </select>
+          <button
+            type="submit"
+            disabled={addingHs}
+            className="bg-slate-900 text-white text-xs font-black rounded-lg px-3 py-1.5 hover:bg-slate-800"
+          >
+            {addingHs ? 'Adding...' : '+ Add Pin'}
+          </button>
+        </form>
+
         {/* Hotspots Summary */}
-        <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+        <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2.5">
+          {hotspots.length === 0 && (
+            <p className="text-xs text-gray-500 col-span-full">
+              No hotspots yet. Click &quot;Refresh Hotspots&quot; to cluster real orders or add a custom pin above.
+            </p>
+          )}
           {hotspots.map((h) => (
-            <div key={h.id} className="p-3 rounded-xl border border-orange-100 bg-orange-50/50">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-black text-gray-900">{h.zone}</span>
+            <div key={h.id} className="p-3 rounded-xl border border-orange-100 bg-orange-50/50 space-y-1">
+              <div className="flex items-center justify-between gap-1">
+                <span className="text-xs font-black text-gray-900 truncate">{h.zone}</span>
                 <span className="text-[10px] font-black px-2 py-0.5 rounded-full bg-orange-600 text-white">
                   {h.demandLevel}
                 </span>
               </div>
-              <p className="text-[11px] text-gray-600 mt-1">{h.orderCount} recent orders</p>
+              <p className="text-[11px] text-gray-600">
+                {h.orderCount} orders • {h.isCustom ? 'Custom Pin' : 'Auto Cluster'}
+              </p>
+              <p className="text-[11px] font-bold text-emerald-700">
+                {h.nearestRiderName
+                  ? `Nearest: ${h.nearestRiderName} (${h.nearestRiderDistanceKm} km)`
+                  : 'No online rider nearby'}
+              </p>
+              <button
+                type="button"
+                onClick={() => deleteRiderHotspot(h.id)}
+                className="text-[10px] font-bold text-red-600 hover:underline"
+              >
+                Remove Hotspot
+              </button>
             </div>
           ))}
         </div>

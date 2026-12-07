@@ -74,6 +74,20 @@ service cloud.firestore {
              !exists(/databases/$(database)/documents/riders/$(request.auth.uid));
     }
 
+    function isShopAssignedToOrder(orderData) {
+      return isShopUser() && (
+        ('shopIds' in orderData && orderData.shopIds is list && shopAccountData().shopId in orderData.shopIds) ||
+        ('shopId' in orderData && orderData.shopId == shopAccountData().shopId) ||
+        ('storeId' in orderData && orderData.storeId == shopAccountData().shopId)
+      );
+    }
+
+    function isCustomerClient() {
+      return !hasShopAccount() &&
+             !hasRiderAccount() &&
+             (!isAuthenticated() || !exists(/databases/$(database)/documents/riders/$(request.auth.uid)));
+    }
+
     function hasRequiredFields(data, fields) {
       return data.keys().hasAll(fields);
     }
@@ -92,6 +106,7 @@ service cloud.firestore {
 
     function isValidOptionalString(data, field, minLen, maxLen) {
       return !(field in data) ||
+             data[field] == null ||
              (data[field] is string &&
               data[field].size() >= minLen &&
               data[field].size() <= maxLen);
@@ -184,10 +199,7 @@ service cloud.firestore {
                  'riderName',
                  'riderPhone',
                  'riderDetails',
-                 'shopIds',
                  'excludedShopIds',
-                 'subOrderIds',
-                 'pickupStops',
                  'failureReason',
                  'updatedAt'
                ]) &&
@@ -195,12 +207,37 @@ service cloud.firestore {
                'id',
                'orderNumber',
                'userId',
+               'customerName',
+               'customerPhone',
+               'deliveryAddress',
                'bill',
                'items',
                'paymentMethod',
                'platformFeeTotal',
+               'shopIds',
+               'subOrderIds',
+               'pickupStops',
+               'idempotencyKey',
                'createdAt'
              ]) &&
+             (
+               data.status == resource.data.status ||
+               data.status in [
+                 'pending',
+                 'placed',
+                 'finding_shops',
+                 'pending_acceptance',
+                 'shop_accepted',
+                 'preparing',
+                 'packing',
+                 'packed',
+                 'ready_to_deliver',
+                 'queued_for_rider',
+                 'waiting_for_rider',
+                 'needs_admin_intervention',
+                 'rejected'
+               ]
+             ) &&
              isValidOptionalString(data, 'riderId', 1, 128) &&
              isValidOptionalString(data, 'riderName', 0, 120) &&
              isValidOptionalString(data, 'riderPhone', 0, 32) &&
@@ -373,7 +410,7 @@ service cloud.firestore {
     match /products/{productId} {
       allow read: if true;
       allow write: if isAdminUser() ||
-                      (request.auth == null &&
+                      (isCustomerClient() &&
                        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['stockQuantity', 'inStock', 'updatedAt']));
     }
 
@@ -394,22 +431,24 @@ service cloud.firestore {
 
     // 8. Users Collection (Customer profiles & saved addresses)
     match /users/{userId} {
-      allow read, create, update: if isAdminUser() || request.auth == null || (isAuthenticated() && request.auth.uid == userId);
+      allow read, create, update: if isAdminUser() || request.auth == null || (isAuthenticated() && !hasShopAccount() && request.auth.uid == userId);
       allow delete: if isAdminUser();
     }
 
     // 9. Orders Collection
     match /orders/{orderId} {
       allow read: if isAdminUser() ||
-                     (hasShopAccount() && shopAccountData().shopId in resource.data.shopIds) ||
+                     isShopAssignedToOrder(resource.data) ||
+                     isRiderUser() ||
                      !hasShopAccount();
       allow create: if isAdminUser() ||
                        (!hasShopAccount() &&
-                        hasRequiredFields(request.resource.data, ['id', 'orderNumber', 'userId', 'items', 'bill', 'status', 'createdAt']));
+                        hasRequiredFields(request.resource.data, ['id', 'orderNumber', 'userId', 'items', 'bill', 'status', 'createdAt']) &&
+                        request.resource.data.items is list &&
+                        request.resource.data.items.size() > 0 &&
+                        request.resource.data.bill is map);
       allow update: if isAdminUser() ||
-                       (hasShopAccount() &&
-                        shopAccountData().isActive == true &&
-                        shopAccountData().shopId in resource.data.shopIds &&
+                       (isShopAssignedToOrder(resource.data) &&
                         isValidShopParentOrderSyncUpdate()) ||
                        (isRiderUser() && isValidRiderDeliveryUpdate());
       allow delete: if isAdminUser();
@@ -434,22 +473,31 @@ service cloud.firestore {
       allow read: if true;
       allow create, delete: if isAdminUser();
       allow update: if isAdminUser() ||
-                       (hasShopAccount() &&
-                        isActiveShopOwner(shopId) &&
+                       (isActiveShopOwner(shopId) &&
                         isValidShopOwnerUpdate()) ||
-                       (request.auth == null && isValidCheckoutStockReservationUpdate());
+                       (isCustomerClient() && isValidCheckoutStockReservationUpdate());
     }
 
     // 12. Sub-Orders Collection (Strict Shop Isolation)
     match /subOrders/{subOrderId} {
-      allow read: if true;
+      allow get: if isAdminUser() ||
+                    isActiveShopOwner(resource.data.shopId) ||
+                    (isShopUser() &&
+                     resource.data.parentOrderId is string &&
+                     exists(/databases/$(database)/documents/orders/$(resource.data.parentOrderId)) &&
+                     isShopAssignedToOrder(get(/databases/$(database)/documents/orders/$(resource.data.parentOrderId)).data)) ||
+                    isRiderUser() ||
+                    !hasShopAccount();
+      allow list: if isAdminUser() ||
+                     (isShopUser() && resource.data.shopId == shopAccountData().shopId) ||
+                     isRiderUser() ||
+                     !hasShopAccount();
       allow create: if isAdminUser() ||
-                       !hasShopAccount() ||
-                       (hasShopAccount() &&
-                        exists(/databases/$(database)/documents/shops/$(request.resource.data.shopId)));
+                       (!hasShopAccount() &&
+                        hasRequiredFields(request.resource.data, ['id', 'parentOrderId', 'shopId', 'items', 'status', 'createdAt']));
       allow update: if isAdminUser() ||
-                       (hasShopAccount() &&
-                        isActiveShopOwner(resource.data.shopId) &&
+                       (isActiveShopOwner(resource.data.shopId) &&
+                        request.resource.data.shopId == resource.data.shopId &&
                         isValidShopSubOrderUpdate()) ||
                        (isRiderUser() && isValidRiderDeliveryUpdate());
       allow delete: if isAdminUser();
@@ -471,8 +519,8 @@ service cloud.firestore {
       allow read: if isAdminUser() ||
                      (hasShopAccount() && isActiveShopOwner(resource.data.shopId));
       allow create: if (isAdminUser() ||
-                        (hasShopAccount() && isActiveShopOwner(request.resource.data.shopId)) ||
-                        request.auth == null) &&
+                        isActiveShopOwner(request.resource.data.shopId) ||
+                        isCustomerClient()) &&
                        isValidStockLog(request.resource.data);
       allow update, delete: if false;
     }

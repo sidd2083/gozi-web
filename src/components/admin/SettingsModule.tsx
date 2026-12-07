@@ -24,6 +24,7 @@ import {
 import { db } from '@/lib/firebase';
 import { AppConfig, AdminUser } from '@/types';
 import { PRIMARY_OWNER_EMAIL } from '@/lib/adminAuth';
+import { RiderMasterSettingsCard } from './RiderMasterSettingsCard';
 
 export const SettingsModule: React.FC = () => {
   // Store Settings
@@ -456,6 +457,8 @@ export const SettingsModule: React.FC = () => {
           </button>
         </div>
       </div>
+
+      <RiderMasterSettingsCard />
     </div>
   );
 };

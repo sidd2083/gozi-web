@@ -22,8 +22,12 @@ import { Rider, RiderAccountMapping, RiderType } from '@/types';
 
 const PROVISIONER_APP_NAME = 'gozi-rider-provisioner';
 
-export function buildRiderAuthEmail(username: string): string {
-  const clean = username.trim().toLowerCase().replace(/[^a-z0-9._-]/g, '');
+export function buildRiderAuthEmail(usernameOrEmail: string): string {
+  const trimmed = usernameOrEmail.trim().toLowerCase();
+  if (trimmed.includes('@')) {
+    return trimmed;
+  }
+  const clean = trimmed.replace(/[^a-z0-9._-]/g, '');
   return `${clean}@rider.gozi.app`;
 }
 
@@ -33,20 +37,22 @@ export async function provisionRiderAuthAccount(params: {
   tempPassword: string;
   displayName: string;
 }): Promise<{ uid: string; email: string; username: string }> {
-  const cleanUsername = params.username.trim().toLowerCase().replace(/[^a-z0-9._-]/g, '');
+  const raw = params.username.trim().toLowerCase();
+  const isEmail = raw.includes('@');
+  const cleanUsername = isEmail ? raw : raw.replace(/[^a-z0-9._-]/g, '');
   if (!cleanUsername || cleanUsername.length < 3) {
-    throw new Error('Username must be at least 3 characters (letters, numbers, ., _, -).');
+    throw new Error('Username or email must be at least 3 characters.');
   }
   if (!params.tempPassword || params.tempPassword.length < 6) {
     throw new Error('Temporary password must be at least 6 characters.');
   }
 
-  // Ensure unique username in riderAccounts
+  // Ensure unique username/email in riderAccounts
   const existingSnap = await getDocs(
     query(collection(db, 'riderAccounts'), where('username', '==', cleanUsername))
   );
   if (!existingSnap.empty) {
-    throw new Error(`Username "${cleanUsername}" is already assigned to another rider.`);
+    throw new Error(`Username/Email "${cleanUsername}" is already assigned to another rider.`);
   }
 
   const email = buildRiderAuthEmail(cleanUsername);

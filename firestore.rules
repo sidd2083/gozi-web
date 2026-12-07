@@ -379,10 +379,7 @@ service cloud.firestore {
 
     // 6. Riders Collection
     match /riders/{riderId} {
-      allow read: if isAdminUser() ||
-                     isShopUser() ||
-                     isThisRider(riderId) ||
-                     (isAuthenticated() && resource.data.currentOrderId != null);
+      allow read: if true;
       allow create, delete: if isAdminUser();
       allow update: if isAdminUser() ||
                        (isShopUser() && isValidShopRiderLockUpdate()) ||

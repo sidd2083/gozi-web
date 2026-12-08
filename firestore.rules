@@ -307,14 +307,24 @@ service cloud.firestore {
              data.diff(resource.data).affectedKeys()
                .hasOnly([
                  'status',
+                 'fulfillmentStage',
+                 'timeline',
                  'paymentStatus',
+                 'arrivedAt',
                  'deliveredAt',
                  'deliveredDate',
                  'pickedUpAt',
                  'failureReason',
+                 'riderId',
+                 'riderName',
+                 'riderPhone',
                  'updatedAt'
                ]) &&
+             (!('riderId' in data.diff(resource.data).affectedKeys()) || data.riderId == null) &&
+             (!('riderName' in data.diff(resource.data).affectedKeys()) || data.riderName == null) &&
+             (!('riderPhone' in data.diff(resource.data).affectedKeys()) || data.riderPhone == null) &&
              isValidOptionalString(data, 'status', 1, 64) &&
+             isValidOptionalString(data, 'fulfillmentStage', 1, 64) &&
              isValidOptionalString(data, 'paymentStatus', 1, 64) &&
              isValidOptionalString(data, 'failureReason', 0, 500);
     }
@@ -592,7 +602,29 @@ service cloud.firestore {
                        isShopUser() ||
                        (isRiderUser() &&
                         resource.data.riderId == myRiderId() &&
-                        request.resource.data.riderId == myRiderId());
+                        areImmutableFieldsUnchanged([
+                          'id',
+                          'orderId',
+                          'orderNumber',
+                          'riderId',
+                          'riderEstimatedEarning',
+                          'createdAt'
+                        ]) &&
+                        request.resource.data.diff(resource.data).affectedKeys()
+                          .hasOnly([
+                            'status',
+                            'acceptedAt',
+                            'arrivedAtShopAt',
+                            'pickedUpAt',
+                            'arrivedAtCustomerAt',
+                            'deliveredAt',
+                            'rejectedAt',
+                            'rejectedReason',
+                            'codCollected',
+                            'updatedAt'
+                          ]) &&
+                        isValidOptionalString(request.resource.data, 'status', 1, 64) &&
+                        isValidOptionalString(request.resource.data, 'rejectedReason', 0, 500));
       allow delete: if isAdminUser();
     }
 

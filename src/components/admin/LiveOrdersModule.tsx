@@ -42,6 +42,8 @@ import {
   cancelOrderTx,
 } from '@/services/orderTransactionService';
 import {
+  adminApproveAndRouteOrderTx,
+  adminRejectOrderTx,
   adminReassignSubOrderToShopTx,
   assignRiderToClusterOrderTx,
   markOrderFailedTx,
@@ -66,6 +68,18 @@ const STATUS_CONFIG: Record<
   string,
   { label: string; color: string; bg: string; border: string }
 > = {
+  pending_admin_approval: {
+    label: 'Pending Admin Approval',
+    color: 'text-rose-700',
+    bg: 'bg-rose-50',
+    border: 'border-rose-300',
+  },
+  pending_shop_acceptance: {
+    label: 'Pending Shop Acceptance',
+    color: 'text-amber-800',
+    bg: 'bg-amber-50',
+    border: 'border-amber-300',
+  },
   pending: {
     label: 'Pending / Waiting Shop',
     color: 'text-amber-700',
@@ -162,6 +176,12 @@ const STATUS_CONFIG: Record<
     bg: 'bg-indigo-50',
     border: 'border-indigo-300',
   },
+  out_for_delivery: {
+    label: 'Out For Delivery',
+    color: 'text-indigo-700',
+    bg: 'bg-indigo-50',
+    border: 'border-indigo-300',
+  },
   reached: {
     label: 'Reached Doorstep',
     color: 'text-teal-700',
@@ -196,6 +216,7 @@ const STATUS_CONFIG: Record<
 
 type LiveTabKey =
   | 'all'
+  | 'pending_approval'
   | 'with_shops'
   | 'with_rider'
   | 'intervention'
@@ -262,6 +283,8 @@ export const LiveOrdersModule: React.FC<LiveOrdersModuleProps> = ({
     const q = query(
       collection(db, 'orders'),
       where('status', 'in', [
+        'pending_admin_approval',
+        'pending_shop_acceptance',
         'pending',
         'placed',
         'finding_shops',
@@ -277,6 +300,7 @@ export const LiveOrdersModule: React.FC<LiveOrdersModuleProps> = ({
         'rider_assigned',
         'handover',
         'picked_up',
+        'out_for_delivery',
         'on_the_way',
         'reached',
       ])
@@ -294,7 +318,9 @@ export const LiveOrdersModule: React.FC<LiveOrdersModuleProps> = ({
 
           if (
             !initialLoadRef.current &&
-            (data.status === 'pending' || data.status === 'pending_acceptance') &&
+            (data.status === 'pending_admin_approval' ||
+              data.status === 'pending' ||
+              data.status === 'pending_acceptance') &&
             !seenOrderIdsRef.current.has(data.id)
           ) {
             hasNewPendingOrder = true;
@@ -307,23 +333,26 @@ export const LiveOrdersModule: React.FC<LiveOrdersModuleProps> = ({
         }
 
         const priority: Record<string, number> = {
-          needs_admin_intervention: 0,
-          queued_for_rider: 1,
-          waiting_for_rider: 1,
-          pending: 2,
-          pending_acceptance: 2,
-          finding_shops: 2,
-          placed: 2,
-          shop_accepted: 3,
-          preparing: 4,
-          packing: 4,
-          ready_to_deliver: 5,
-          packed: 5,
-          handover: 6,
-          rider_assigned: 6,
-          picked_up: 7,
-          on_the_way: 8,
-          reached: 9,
+          pending_admin_approval: 0,
+          needs_admin_intervention: 1,
+          queued_for_rider: 2,
+          waiting_for_rider: 2,
+          pending_shop_acceptance: 3,
+          pending: 3,
+          pending_acceptance: 3,
+          finding_shops: 3,
+          placed: 3,
+          shop_accepted: 4,
+          preparing: 5,
+          packing: 5,
+          ready_to_deliver: 6,
+          packed: 6,
+          handover: 7,
+          rider_assigned: 7,
+          picked_up: 8,
+          out_for_delivery: 9,
+          on_the_way: 9,
+          reached: 10,
         };
         liveOrders.sort((a, b) => {
           const pA = priority[a.status] ?? 99;
@@ -461,8 +490,13 @@ export const LiveOrdersModule: React.FC<LiveOrdersModuleProps> = ({
     const nowMs = Date.now();
     const acceptingShops = shops.filter((s) => evaluateShopAvailability(s).eligible);
     const unavailableShops = shops.filter((s) => !evaluateShopAvailability(s).eligible);
+    const waitingAdminApproval = orders.filter(
+      (o) => o.status === 'pending_admin_approval'
+    );
     const waitingAcceptance = orders.filter((o) =>
-      ['pending', 'placed', 'finding_shops', 'pending_acceptance'].includes(o.status)
+      ['pending_shop_acceptance', 'pending', 'placed', 'finding_shops', 'pending_acceptance'].includes(
+        o.status
+      )
     );
     const delayedPrep = orders.filter((o) => {
       if (!['shop_accepted', 'preparing', 'packing'].includes(o.status)) return false;
@@ -473,13 +507,16 @@ export const LiveOrdersModule: React.FC<LiveOrdersModuleProps> = ({
       ['ready_to_deliver', 'packed', 'queued_for_rider', 'waiting_for_rider'].includes(o.status)
     );
     const activeDeliveries = orders.filter((o) =>
-      ['handover', 'rider_assigned', 'picked_up', 'on_the_way', 'reached'].includes(o.status)
+      ['handover', 'rider_assigned', 'picked_up', 'out_for_delivery', 'on_the_way', 'reached'].includes(
+        o.status
+      )
     );
     const interventions = orders.filter((o) => o.status === 'needs_admin_intervention');
 
     return {
       acceptingShopsCount: acceptingShops.length,
       unavailableShopsCount: unavailableShops.length,
+      waitingAdminApprovalCount: waitingAdminApproval.length,
       waitingAcceptanceCount: waitingAcceptance.length,
       delayedPrepCount: delayedPrep.length,
       waitingRiderCount: waitingRider.length,
@@ -491,8 +528,10 @@ export const LiveOrdersModule: React.FC<LiveOrdersModuleProps> = ({
   const tabCounts = useMemo(
     () => ({
       all: orders.length,
+      pending_approval: orders.filter((o) => o.status === 'pending_admin_approval').length,
       with_shops: orders.filter((o) =>
         [
+          'pending_shop_acceptance',
           'pending',
           'placed',
           'finding_shops',
@@ -511,6 +550,7 @@ export const LiveOrdersModule: React.FC<LiveOrdersModuleProps> = ({
           'handover',
           'rider_assigned',
           'picked_up',
+          'out_for_delivery',
           'on_the_way',
           'reached',
         ].includes(o.status)
@@ -524,9 +564,12 @@ export const LiveOrdersModule: React.FC<LiveOrdersModuleProps> = ({
 
   const displayList = useMemo(() => {
     let baseList: Order[] = orders;
-    if (activeTab === 'with_shops') {
+    if (activeTab === 'pending_approval') {
+      baseList = orders.filter((o) => o.status === 'pending_admin_approval');
+    } else if (activeTab === 'with_shops') {
       baseList = orders.filter((o) =>
         [
+          'pending_shop_acceptance',
           'pending',
           'placed',
           'finding_shops',
@@ -546,6 +589,7 @@ export const LiveOrdersModule: React.FC<LiveOrdersModuleProps> = ({
           'handover',
           'rider_assigned',
           'picked_up',
+          'out_for_delivery',
           'on_the_way',
           'reached',
         ].includes(o.status)
@@ -607,6 +651,43 @@ export const LiveOrdersModule: React.FC<LiveOrdersModuleProps> = ({
     searchQuery,
     subOrdersByParent,
   ]);
+
+  const handleAdminApproveOrder = async (order: Order) => {
+    if (isProcessing) return;
+    try {
+      setIsProcessing(true);
+      const res = await withLoading(() =>
+        adminApproveAndRouteOrderTx(order.id, actorEmail)
+      );
+      setSweepNotice(
+        `Order ${order.orderNumber} approved & routed to ${res.subOrderIds.length} shop stop(s).`
+      );
+    } catch (err: any) {
+      alert(err?.message || 'Failed to approve & route order');
+    } finally {
+      setIsProcessing(false);
+    }
+  };
+
+  const handleAdminRejectOrder = async (order: Order) => {
+    if (isProcessing) return;
+    const reason = window.prompt(
+      `Reject order ${order.orderNumber}? Enter reason for customer:`,
+      'Unable to fulfill at this moment'
+    );
+    if (reason === null) return;
+    try {
+      setIsProcessing(true);
+      await withLoading(() =>
+        adminRejectOrderTx(order.id, reason.trim() || 'Rejected by Gozi Admin', actorEmail)
+      );
+      setSweepNotice(`Order ${order.orderNumber} rejected.`);
+    } catch (err: any) {
+      alert(err?.message || 'Failed to reject order');
+    } finally {
+      setIsProcessing(false);
+    }
+  };
 
   const handleAssignRiderAndHandover = async (orderId: string, rider: Rider) => {
     try {
@@ -885,6 +966,11 @@ export const LiveOrdersModule: React.FC<LiveOrdersModuleProps> = ({
         {(
           [
             { key: 'all', label: 'All Active', count: tabCounts.all },
+            {
+              key: 'pending_approval',
+              label: 'Pending Approval',
+              count: tabCounts.pending_approval,
+            },
             { key: 'with_shops', label: 'With Shops (Accept / Pack)', count: tabCounts.with_shops },
             { key: 'with_rider', label: 'With Rider (Delivery)', count: tabCounts.with_rider },
             { key: 'intervention', label: 'Needs Attention', count: tabCounts.intervention },
@@ -1119,6 +1205,10 @@ export const LiveOrdersModule: React.FC<LiveOrdersModuleProps> = ({
                       </div>
                     ))}
                   </div>
+                ) : order.status === 'pending_admin_approval' ? (
+                  <div className="p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-[11px] font-semibold text-rose-800">
+                    Stage 1: Awaiting Admin Approval before selecting &amp; notifying shops
+                  </div>
                 ) : (
                   order.pickupStops &&
                   order.pickupStops.length === 0 && (
@@ -1147,6 +1237,26 @@ export const LiveOrdersModule: React.FC<LiveOrdersModuleProps> = ({
 
                 {/* Clean Card Actions */}
                 <div className="space-y-2 pt-1 border-t border-gray-100">
+                  {order.status === 'pending_admin_approval' && (
+                    <div className="grid grid-cols-2 gap-2">
+                      <button
+                        onClick={() => handleAdminApproveOrder(order)}
+                        disabled={isProcessing}
+                        className="py-2.5 px-3 bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs rounded-xl transition flex items-center justify-center gap-1.5 disabled:opacity-50"
+                      >
+                        <CheckCircle size={14} />
+                        <span>Accept Order</span>
+                      </button>
+                      <button
+                        onClick={() => handleAdminRejectOrder(order)}
+                        disabled={isProcessing}
+                        className="py-2.5 px-3 bg-red-50 hover:bg-red-100 text-red-700 border border-red-200 font-bold text-xs rounded-xl transition flex items-center justify-center gap-1.5 disabled:opacity-50"
+                      >
+                        <span>Reject Order</span>
+                      </button>
+                    </div>
+                  )}
+
                   {order.status === 'needs_admin_intervention' && (
                     <button
                       onClick={() => setSelectedOrderId(order.id)}
@@ -1158,9 +1268,18 @@ export const LiveOrdersModule: React.FC<LiveOrdersModuleProps> = ({
                   )}
 
                   {!order.riderId &&
-                    !['delivered', 'cancelled', 'failed', 'needs_admin_intervention'].includes(
-                      order.status
-                    ) && (
+                    ![
+                      'pending_admin_approval',
+                      'pending_shop_acceptance',
+                      'pending_acceptance',
+                      'pending',
+                      'placed',
+                      'finding_shops',
+                      'delivered',
+                      'cancelled',
+                      'failed',
+                      'needs_admin_intervention',
+                    ].includes(order.status) && (
                       <button
                         onClick={() => setAssigningRiderOrder(order)}
                         disabled={isProcessing}

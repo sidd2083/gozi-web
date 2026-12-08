@@ -4,6 +4,8 @@
 
 // Exact cross-app Order Lifecycle Statuses (backward-compatible + multi-shop stages)
 export type OrderStatus =
+  | 'pending_admin_approval'
+  | 'pending_shop_acceptance'
   | 'pending'
   | 'placed'
   | 'finding_shops'
@@ -20,6 +22,7 @@ export type OrderStatus =
   | 'handover'
   | 'picked_up'
   | 'on_the_way'
+  | 'out_for_delivery'
   | 'reached'
   | 'delivered'
   | 'rejected'
@@ -27,6 +30,7 @@ export type OrderStatus =
   | 'failed';
 
 export type FulfillmentStage =
+  | 'PENDING_ADMIN_APPROVAL'
   | 'ORDER_PLACED'
   | 'FINDING_SHOPS'
   | 'WAITING_FOR_SHOP_ACCEPTANCE'
@@ -143,6 +147,12 @@ export interface Order {
   platformFeeTotal?: number;
   deliveryEtaMinutes?: number;
   specialInstructions?: string;
+  adminApprovalStatus?: 'PENDING' | 'APPROVED' | 'REJECTED';
+  adminApprovedBy?: string;
+  adminApprovedAt?: string;
+  adminRejectedBy?: string;
+  adminRejectedAt?: string;
+  adminRejectionReason?: string;
   failureReason?: string;
   idempotencyKey?: string;
   cancelReason?: string;
@@ -689,7 +699,9 @@ export type RiderAssignmentStatus =
   | 'READY'
   | 'ARRIVED_AT_SHOP'
   | 'PICKED_UP'
+  | 'ARRIVED_AT_CUSTOMER'
   | 'DELIVERED'
+  | 'REJECTED'
   | 'FAILED'
   | 'MISSED'
   | 'REASSIGNED'
@@ -729,9 +741,13 @@ export interface RiderAssignment {
   assignedAt: string;
   acknowledgementDeadlineAt: string;
   acknowledgedAt?: string;
+  acceptedAt?: string;
   arrivedAtShopAt?: string;
   pickedUpAt?: string;
+  arrivedAtCustomerAt?: string;
   deliveredAt?: string;
+  rejectedAt?: string;
+  rejectedReason?: string;
   failedAt?: string;
   failedReason?: string;
   deliveryNote?: string;

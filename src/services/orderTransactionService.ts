@@ -9,10 +9,24 @@ import {
   where,
 } from 'firebase/firestore';
 import { db } from '@/lib/firebase';
-import { toSafeNumber, toSafePositiveInt } from '@/lib/numberUtils';
+import { calculateDistanceKm, toSafeNumber, toSafePositiveInt } from '@/lib/numberUtils';
 import { stripUndefinedDeep } from '@/lib/orderStateMachine';
 import { writeAuditLogTx } from '@/services/orderRoutingService';
-import { Order, Rider, Shop, ShopLedgerEntry, ShopPayoutRecord, SubOrder } from '@/types';
+import {
+  calculateAlgorithmicRiderPayout,
+  DEFAULT_RIDER_OPS_CONFIG,
+  isNightShiftTime,
+} from '@/services/riderOpsService';
+import {
+  Order,
+  Rider,
+  RiderAssignment,
+  RiderOpsConfig,
+  Shop,
+  ShopLedgerEntry,
+  ShopPayoutRecord,
+  SubOrder,
+} from '@/types';
 
 function todayKey(): string {
   const d = new Date();
@@ -28,7 +42,7 @@ function todayKey(): string {
 export async function tryDispatchQueuedOrderToRider(riderId: string): Promise<string | null> {
   const queuedQ = query(
     collection(db, 'orders'),
-    where('status', '==', 'queued_for_rider'),
+    where('status', 'in', ['queued_for_rider', 'waiting_for_rider']),
     limit(10)
   );
   const queuedSnap = await getDocs(queuedQ);
@@ -36,6 +50,7 @@ export async function tryDispatchQueuedOrderToRider(riderId: string): Promise<st
 
   const sorted = queuedSnap.docs
     .map((d) => ({ id: d.id, ...(d.data() as Omit<Order, 'id'>) }))
+    .filter((o) => o.status !== 'pending_admin_approval' && o.status !== 'pending_shop_acceptance')
     .sort((a, b) => new Date(a.createdAt || 0).getTime() - new Date(b.createdAt || 0).getTime());
 
   const targetOrder = sorted[0];
@@ -45,30 +60,103 @@ export async function tryDispatchQueuedOrderToRider(riderId: string): Promise<st
     const riderRef = doc(db, 'riders', riderId);
     const orderRef = doc(db, 'orders', targetOrder.id);
 
-    const [riderSnap, orderSnap] = await Promise.all([tx.get(riderRef), tx.get(orderRef)]);
+    const [riderSnap, orderSnap, riderCfgSnap] = await Promise.all([
+      tx.get(riderRef),
+      tx.get(orderRef),
+      tx.get(doc(db, 'settings', 'riderConfig')),
+    ]);
     if (!riderSnap.exists() || !orderSnap.exists()) return null;
 
     const riderData = riderSnap.data() as Rider;
     const orderData = orderSnap.data() as Order;
+    const riderCfg: RiderOpsConfig = riderCfgSnap.exists()
+      ? { ...DEFAULT_RIDER_OPS_CONFIG, ...(riderCfgSnap.data() as Partial<RiderOpsConfig>) }
+      : DEFAULT_RIDER_OPS_CONFIG;
 
     if (!riderData.isActive || riderData.status !== 'online' || riderData.currentOrderId) {
       return null;
     }
-    if (orderData.status !== 'queued_for_rider' || orderData.riderId) {
+    if (
+      (orderData.status !== 'queued_for_rider' && orderData.status !== 'waiting_for_rider') ||
+      orderData.riderId
+    ) {
       return null;
     }
 
     const nowIso = new Date().toISOString();
+    const assignmentRef = doc(collection(db, 'riderAssignments'));
+    const anchorLat = toSafeNumber(orderData.pickupStops?.[0]?.lat ?? orderData.deliveryAddress?.lat, 27.4287);
+    const anchorLng = toSafeNumber(orderData.pickupStops?.[0]?.lng ?? orderData.deliveryAddress?.lng, 85.0331);
+    const dropLat = toSafeNumber(orderData.deliveryAddress?.lat, 27.4287);
+    const dropLng = toSafeNumber(orderData.deliveryAddress?.lng, 85.0331);
+    const distKm = Math.max(0.5, Number(calculateDistanceKm(anchorLat, anchorLng, dropLat, dropLng).toFixed(2)));
+    const nightShift = isNightShiftTime(new Date(), riderCfg);
+    const payout = calculateAlgorithmicRiderPayout({
+      rider: riderData,
+      distanceKm: distKm,
+      todayOrderCount: 0,
+      activeOrdersCount: 1,
+      onlineRidersCount: 1,
+      isOvertime: false,
+      isNightShift: nightShift,
+      config: riderCfg,
+    });
+    const ackDeadline = new Date(
+      Date.now() + toSafePositiveInt(riderCfg.assignmentAckTimeoutSeconds, 120) * 1000
+    ).toISOString();
+
+    const assignmentDoc: RiderAssignment = {
+      id: assignmentRef.id,
+      orderId: targetOrder.id,
+      orderNumber: orderData.orderNumber || targetOrder.id,
+      riderId: riderSnap.id,
+      riderName: riderData.name,
+      riderPhone: riderData.phone,
+      riderType: riderData.riderType || 'PART_TIME',
+      zone: riderData.zone || 'Hetauda Central',
+      shopNames: (orderData.pickupStops || []).map((p) => p.shopName),
+      pickupStops: (orderData.pickupStops || []).map((p) => ({
+        shopId: p.shopId,
+        shopName: p.shopName,
+        shopPhone: p.phone || '',
+        shopAddress: p.address || 'Hetauda',
+        lat: p.lat,
+        lng: p.lng,
+        subOrderId: p.shopId,
+        subOrderNumber: orderData.orderNumber,
+        status: 'ACCEPTED',
+      })),
+      customerName: orderData.customerName || 'Customer',
+      customerPhone: orderData.customerPhone || '',
+      customerAddress: orderData.deliveryAddress?.fullAddress || 'Hetauda',
+      dropoffLat: dropLat,
+      dropoffLng: dropLng,
+      distanceKm: distKm,
+      riderEstimatedEarning: payout.riderAmount,
+      paymentMethod: 'cod',
+      codAmountToCollect: toSafeNumber(orderData.bill?.grandTotal, 0),
+      status: 'PENDING_ACK',
+      attemptNumber: 1,
+      assignedAt: nowIso,
+      acknowledgementDeadlineAt: ackDeadline,
+      isOvertime: false,
+      isNightShift: nightShift,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+
+    tx.set(assignmentRef, stripUndefinedDeep(assignmentDoc));
     tx.update(riderRef, {
       status: 'busy',
       currentOrderId: targetOrder.id,
+      currentAssignmentId: assignmentRef.id,
       updatedAt: nowIso,
     });
 
     const nextTimeline = [
       ...(orderData.timeline || []),
       {
-        status: 'handover',
+        status: 'rider_assigned',
         stage: 'RIDER_ASSIGNED' as const,
         title: 'Rider Auto-Dispatched',
         description: `Dispatched to ${riderData.name}`,
@@ -78,7 +166,7 @@ export async function tryDispatchQueuedOrderToRider(riderId: string): Promise<st
     ];
 
     tx.update(orderRef, {
-      status: 'handover',
+      status: 'rider_assigned',
       fulfillmentStage: 'RIDER_ASSIGNED',
       riderId: riderSnap.id,
       riderName: riderData.name,
@@ -118,6 +206,9 @@ export async function assignRiderTx(
 
     const order = orderSnap.data() as Order;
     const rider = riderSnap.data() as Rider;
+    if (order.status === 'pending_admin_approval' || order.status === 'pending_shop_acceptance') {
+      throw new Error('Cannot assign rider before Admin approval and Shop acceptance.');
+    }
     if (!rider.isActive) throw new Error('Rider is suspended');
     if (rider.currentOrderId && rider.currentOrderId !== orderId) {
       throw new Error('Rider is already assigned to another active order');

@@ -15,12 +15,20 @@ import {
   stripUndefinedDeep,
 } from '@/lib/orderStateMachine';
 import {
+  calculateAlgorithmicRiderPayout,
+  DEFAULT_RIDER_OPS_CONFIG,
+  isNightShiftTime,
+} from '@/services/riderOpsService';
+import {
   AppConfig,
   AuditLogEntry,
   Order,
   OrderStatus,
+  PickupStop,
   Product,
   Rider,
+  RiderAssignment,
+  RiderOpsConfig,
   Shop,
   ShopLedgerEntry,
   StockAdjustmentLog,
@@ -1469,8 +1477,349 @@ export async function markSubOrderDeliveredTx(
 }
 
 /**
+ * Stage 2 — Admin Approves & Routes Order:
+ * - Validates order is still pending_admin_approval inside runTransaction (prevents duplicate approval)
+ * - Runs selectOptimalShopCluster across eligible open nearby shops
+ * - Reserves shop stock atomically, logs stockLogs, creates subOrders (PENDING_ACCEPTANCE)
+ * - Updates order status to 'pending_shop_acceptance' (never assigns rider yet)
+ */
+export async function adminApproveAndRouteOrderTx(
+  orderId: string,
+  actorEmail: string
+): Promise<{ shopNames: string[]; subOrderCount: number }> {
+  const [shopsSnap, productsSnap] = await Promise.all([
+    getDocs(collection(db, 'shops')),
+    getDocs(collection(db, 'products')),
+  ]);
+  const allShopIds = shopsSnap.docs.map((d) => d.id);
+  const masterMap = new Map<string, Product>();
+  productsSnap.docs.forEach((d) => {
+    masterMap.set(d.id, { id: d.id, ...(d.data() as Omit<Product, 'id'>) } as Product);
+  });
+
+  let assignedShopNames: string[] = [];
+  let createdSubCount = 0;
+
+  await runTransaction(db, async (tx) => {
+    const orderRef = doc(db, 'orders', orderId);
+    const orderSnap = await tx.get(orderRef);
+    if (!orderSnap.exists()) throw new Error('Order not found.');
+    const order = { id: orderSnap.id, ...(orderSnap.data() as Omit<Order, 'id'>) } as Order;
+
+    if (order.status !== 'pending_admin_approval' || order.adminApprovalStatus === 'APPROVED') {
+      throw new Error(`Order #${order.orderNumber} is already processed (${order.status}).`);
+    }
+
+    const appConfigSnap = await tx.get(doc(db, 'settings', 'appConfig'));
+    const appConfigData = appConfigSnap.exists() ? (appConfigSnap.data() as AppConfig) : null;
+    const routingCfg = {
+      ...DEFAULT_ROUTING_CONFIG,
+      ...(appConfigData?.routingConfig || {}),
+    };
+
+    const shopSnaps = await Promise.all(allShopIds.map((sid) => tx.get(doc(db, 'shops', sid))));
+    const liveShops = shopSnaps
+      .filter((s) => s.exists())
+      .map((s) => ({ id: s.id, ...(s.data() as Omit<Shop, 'id'>) } as Shop));
+
+    const itemIds = Array.from(new Set((order.items || []).map((i) => i.productId).filter(Boolean)));
+    const prodSnaps = await Promise.all(itemIds.map((pid) => tx.get(doc(db, 'products', pid))));
+    const liveProdMap = new Map<string, Product>(masterMap);
+    prodSnaps.forEach((pSnap) => {
+      if (pSnap.exists()) {
+        liveProdMap.set(pSnap.id, { id: pSnap.id, ...(pSnap.data() as Omit<Product, 'id'>) } as Product);
+      }
+    });
+
+    const cartItems: Array<{ product: Product; qty: number }> = [];
+    for (const item of order.items || []) {
+      const prod = liveProdMap.get(item.productId);
+      if (!prod) {
+        throw new Error(`Product "${item.name}" no longer exists in catalog.`);
+      }
+      cartItems.push({ product: prod, qty: toSafePositiveInt(item.qty, 1) });
+    }
+
+    const custLat = toSafeNumber(order.deliveryAddress?.lat, 27.4287);
+    const custLng = toSafeNumber(order.deliveryAddress?.lng, 85.0331);
+    const cluster = selectOptimalShopCluster({
+      openShops: liveShops,
+      cartItems,
+      customerLat: custLat,
+      customerLng: custLng,
+      routingConfig: routingCfg,
+      excludedShopIds: new Set(order.excludedShopIds || []),
+    });
+
+    if (!cluster.ok) {
+      throw new Error(cluster.reason);
+    }
+
+    const now = new Date().toISOString();
+    const timeoutSec = toSafePositiveInt(routingCfg.shopAcceptanceTimeoutSeconds, 120);
+    const acceptanceDeadlineAt = new Date(Date.now() + timeoutSec * 1000).toISOString();
+
+    let platformFeeTotal = 0;
+    const subOrderDocs: Array<{ id: string; data: SubOrder }> = [];
+    const pickupStops: PickupStop[] = [];
+    const verifiedItems: Order['items'] = [];
+
+    cluster.stops.forEach((stop, idx) => {
+      const shop = stop.shop;
+      const subtotal = stop.items.reduce((sum, it) => sum + it.unitPrice * it.qty, 0);
+      const feePercent = toSafeNumber(shop.platformFeePercent, 10);
+      const feeFlat = toSafeNumber(shop.platformFeeFlat, 0);
+      const platformFee = Math.round((subtotal * feePercent) / 100 + feeFlat);
+      const shopPayout = Math.max(0, subtotal - platformFee);
+      platformFeeTotal += platformFee;
+
+      const subId = `SUB-${orderId}-${idx + 1}`;
+      const subNumber = `${order.orderNumber}-S${idx + 1}`;
+
+      // Reserve stock atomically on shop
+      const nextStock = { ...(shop.shopStock || {}) };
+      const agg = new Map<string, { qty: number; name: string }>();
+      for (const it of stop.items) {
+        const prev = agg.get(it.product.id);
+        agg.set(it.product.id, { qty: (prev?.qty || 0) + it.qty, name: it.product.name });
+      }
+      for (const [pid, info] of agg.entries()) {
+        const entry = nextStock[pid] || { inStock: true, stockCount: 20, reservedCount: 0 };
+        const total = toSafePositiveInt(entry.stockCount, 0);
+        const reserved = toSafePositiveInt(entry.reservedCount, 0);
+        const available = Math.max(0, total - reserved);
+        if (entry.inStock === false || available < info.qty) {
+          throw new Error(`Insufficient stock for "${info.name}" at ${shop.name} (available: ${available}).`);
+        }
+        nextStock[pid] = {
+          ...entry,
+          reservedCount: reserved + info.qty,
+          updatedAt: now,
+        };
+
+        const logRef = doc(collection(db, 'stockLogs'));
+        tx.set(logRef, {
+          id: logRef.id,
+          shopId: shop.id,
+          productId: pid,
+          productName: info.name,
+          delta: -info.qty,
+          previousStock: available,
+          newStock: available - info.qty,
+          reason: 'ORDER_ACCEPTED_RESERVE',
+          actorUid: actorEmail,
+          referenceId: subId,
+          createdAt: now,
+        } as StockAdjustmentLog);
+      }
+      tx.update(doc(db, 'shops', shop.id), { shopStock: nextStock, updatedAt: now });
+
+      const subItems: SubOrderItem[] = stop.items.map((it) => {
+        verifiedItems.push({
+          productId: it.product.id,
+          name: it.product.name,
+          unit: it.product.unit,
+          price: it.unitPrice,
+          costPrice: toSafeNumber(it.product.costPrice, it.unitPrice * 0.8),
+          qty: it.qty,
+          imageUrl: it.product.images?.[0] || '',
+          categoryId: it.product.categoryId,
+          categoryName: it.product.categoryName || '',
+          shopId: shop.id,
+          shopName: shop.name,
+        });
+        return {
+          productId: it.product.id,
+          name: it.product.name,
+          imageUrl: it.product.images?.[0] || '',
+          unit: it.product.unit,
+          qty: it.qty,
+          unitPrice: it.unitPrice,
+          subtotal: it.unitPrice * it.qty,
+          categoryId: it.product.categoryId,
+          categoryName: it.product.categoryName || '',
+        };
+      });
+
+      const subDoc: SubOrder = stripUndefinedDeep({
+        id: subId,
+        subOrderNumber: subNumber,
+        parentOrderId: orderId,
+        parentOrderNumber: order.orderNumber,
+        shopId: shop.id,
+        shopName: shop.name,
+        shopPhone: shop.phone || '',
+        shopAddress: shop.address || '',
+        shopLat: toSafeNumber(shop.latitude, 27.421278),
+        shopLng: toSafeNumber(shop.longitude, 85.042722),
+        stopOrder: idx + 1,
+        customerName: order.customerName,
+        customerPhone: order.customerPhone,
+        deliveryAddress: {
+          fullAddress: order.deliveryAddress?.fullAddress || 'Hetauda, Nepal',
+          landmark: order.deliveryAddress?.landmark || '',
+          lat: custLat,
+          lng: custLng,
+        },
+        items: subItems,
+        subtotal,
+        platformFee,
+        shopEarnings: shopPayout,
+        specialInstructions: order.specialInstructions || '',
+        status: 'PENDING_ACCEPTANCE',
+        stockReserved: true,
+        stockCommitted: false,
+        acceptanceDeadlineAt,
+        riderId: null,
+        createdAt: now,
+        updatedAt: now,
+      });
+      subOrderDocs.push({ id: subId, data: subDoc });
+
+      pickupStops.push({
+        stopOrder: idx + 1,
+        shopId: shop.id,
+        shopName: shop.name,
+        address: shop.address || '',
+        lat: toSafeNumber(shop.latitude, 27.421278),
+        lng: toSafeNumber(shop.longitude, 85.042722),
+        phone: shop.phone || '',
+        items: stop.items.map((it) => ({
+          productId: it.product.id,
+          name: it.product.name,
+          qty: it.qty,
+          unitPrice: it.unitPrice,
+        })),
+        subtotal,
+        platformFee,
+        shopPayout,
+        pickedUp: false,
+      });
+    });
+
+    for (const sub of subOrderDocs) {
+      tx.set(doc(db, 'subOrders', sub.id), sub.data);
+    }
+
+    const nextTimeline = [
+      ...(order.timeline || []),
+      {
+        status: 'pending_shop_acceptance',
+        stage: 'WAITING_FOR_SHOP_ACCEPTANCE' as const,
+        title: 'Admin Approved & Dispatched to Shop',
+        description: `Approved by ${actorEmail}; routed to ${cluster.stops
+          .map((s) => s.shop.name)
+          .join(', ')}`,
+        actor: actorEmail,
+        at: now,
+      },
+    ];
+
+    tx.update(
+      orderRef,
+      stripUndefinedDeep({
+        status: 'pending_shop_acceptance',
+        fulfillmentStage: 'WAITING_FOR_SHOP_ACCEPTANCE',
+        adminApprovalStatus: 'APPROVED',
+        adminApprovedBy: actorEmail,
+        adminApprovedAt: now,
+        items: verifiedItems,
+        shopIds: pickupStops.map((s) => s.shopId),
+        subOrderIds: subOrderDocs.map((s) => s.id),
+        pickupStops,
+        platformFeeTotal,
+        deliveryEtaMinutes: cluster.estimatedMinutes,
+        assignmentAttempts: subOrderDocs.map((s) => ({
+          shopId: s.data.shopId,
+          shopName: s.data.shopName,
+          subOrderId: s.id,
+          status: 'PENDING' as const,
+          attemptedAt: now,
+        })),
+        timeline: nextTimeline,
+        updatedAt: now,
+      })
+    );
+
+    writeAuditLogTx(tx, {
+      actorEmail,
+      action: 'ADMIN_APPROVE_ORDER',
+      targetType: 'order',
+      targetId: orderId,
+      details: `Approved #${order.orderNumber} and routed to ${cluster.stops
+        .map((s) => s.shop.name)
+        .join(', ')}`,
+    });
+
+    assignedShopNames = cluster.stops.map((s) => s.shop.name);
+    createdSubCount = subOrderDocs.length;
+  });
+
+  return { shopNames: assignedShopNames, subOrderCount: createdSubCount };
+}
+
+/**
+ * Stage 2 — Admin Rejects Order prior to shop routing.
+ */
+export async function adminRejectOrderTx(
+  orderId: string,
+  reason: string,
+  actorEmail: string
+): Promise<void> {
+  const trimmed = reason.trim() || 'Rejected by Admin';
+  await runTransaction(db, async (tx) => {
+    const orderRef = doc(db, 'orders', orderId);
+    const orderSnap = await tx.get(orderRef);
+    if (!orderSnap.exists()) throw new Error('Order not found.');
+    const order = orderSnap.data() as Order;
+    if (order.status !== 'pending_admin_approval') {
+      throw new Error(`Order #${order.orderNumber} cannot be rejected from status ${order.status}.`);
+    }
+
+    const now = new Date().toISOString();
+    const nextTimeline = [
+      ...(order.timeline || []),
+      {
+        status: 'rejected',
+        stage: 'CANCELLED' as const,
+        title: 'Order Rejected by Admin',
+        description: trimmed,
+        actor: actorEmail,
+        at: now,
+      },
+    ];
+
+    tx.update(
+      orderRef,
+      stripUndefinedDeep({
+        status: 'rejected',
+        fulfillmentStage: 'CANCELLED',
+        adminApprovalStatus: 'REJECTED',
+        adminRejectedBy: actorEmail,
+        adminRejectedAt: now,
+        adminRejectionReason: trimmed,
+        cancelReason: trimmed,
+        timeline: nextTimeline,
+        updatedAt: now,
+      })
+    );
+
+    writeAuditLogTx(tx, {
+      actorEmail,
+      action: 'ADMIN_REJECT_ORDER',
+      targetType: 'order',
+      targetId: orderId,
+      details: `Rejected #${order.orderNumber}: ${trimmed}`,
+    });
+  });
+}
+
+/**
  * Atomic single-rider assignment for a parent order + all packed/accepted sub-orders.
- * Enforces: rider must be active & free, sub-orders cannot skip PENDING_ACCEPTANCE.
+ * Enforces:
+ * - Admin must have approved and shop must have accepted (never assigns before shop_accepted)
+ * - Rider must be active & free (prevents double-booking)
+ * - Creates unified riderAssignments record so Rider App receives it in real time
  */
 export async function assignRiderToClusterOrderTx(
   parentOrderId: string,
@@ -1491,6 +1840,8 @@ export async function assignRiderToClusterOrderTx(
         })
         .map((d) => d.id);
 
+  const onlineCount = ridersSnap.docs.filter((d) => d.data().status === 'online').length;
+
   if (candidateRiderIds.length === 0) {
     throw new Error('No online available riders found right now.');
   }
@@ -1500,11 +1851,20 @@ export async function assignRiderToClusterOrderTx(
 
   await runTransaction(db, async (tx) => {
     const parentRef = doc(db, 'orders', parentOrderId);
-    const parentSnap = await tx.get(parentRef);
+    const [parentSnap, riderCfgSnap] = await Promise.all([
+      tx.get(parentRef),
+      tx.get(doc(db, 'settings', 'riderConfig')),
+    ]);
     if (!parentSnap.exists()) throw new Error('Parent order not found');
     const parent = parentSnap.data() as Order;
+    const riderCfg: RiderOpsConfig = riderCfgSnap.exists()
+      ? { ...DEFAULT_RIDER_OPS_CONFIG, ...(riderCfgSnap.data() as Partial<RiderOpsConfig>) }
+      : DEFAULT_RIDER_OPS_CONFIG;
 
-    if (parent.status === 'delivered' || parent.status === 'cancelled') {
+    if (parent.status === 'pending_admin_approval') {
+      throw new Error('Admin must approve and route this order to a shop before assigning a rider.');
+    }
+    if (parent.status === 'delivered' || parent.status === 'cancelled' || parent.status === 'rejected') {
       throw new Error(`Cannot assign rider to ${parent.status} order.`);
     }
 
@@ -1515,6 +1875,10 @@ export async function assignRiderToClusterOrderTx(
       .filter((s) => s.exists())
       .map((s) => ({ id: s.id, ...(s.data() as Omit<SubOrder, 'id'>) } as SubOrder))
       .filter((s) => s.status !== 'REJECTED' && s.status !== 'CANCELLED' && s.status !== 'FAILED');
+
+    if (activeSubs.length === 0) {
+      throw new Error('No accepted shop sub-orders exist for this order yet.');
+    }
 
     const unaccepted = activeSubs.find((s) => s.status === 'PENDING_ACCEPTANCE');
     if (unaccepted) {
@@ -1527,11 +1891,11 @@ export async function assignRiderToClusterOrderTx(
       candidateRiderIds.map((rid) => tx.get(doc(db, 'riders', rid)))
     );
     const anchorLat = toSafeNumber(
-      parent.pickupStops?.[0]?.lat ?? parent.deliveryAddress?.lat,
+      parent.pickupStops?.[0]?.lat ?? activeSubs[0]?.shopLat ?? parent.deliveryAddress?.lat,
       27.4287
     );
     const anchorLng = toSafeNumber(
-      parent.pickupStops?.[0]?.lng ?? parent.deliveryAddress?.lng,
+      parent.pickupStops?.[0]?.lng ?? activeSubs[0]?.shopLng ?? parent.deliveryAddress?.lng,
       85.0331
     );
 
@@ -1558,24 +1922,96 @@ export async function assignRiderToClusterOrderTx(
       const prevRiderRef = doc(db, 'riders', parent.riderId);
       const prevRiderSnap = await tx.get(prevRiderRef);
       if (prevRiderSnap.exists()) {
+        const prevRider = prevRiderSnap.data() as Rider;
+        if (prevRider.currentAssignmentId) {
+          tx.update(doc(db, 'riderAssignments', prevRider.currentAssignmentId), {
+            status: 'REASSIGNED',
+            updatedAt: now,
+          });
+        }
         tx.update(prevRiderRef, {
           status: 'online',
           currentOrderId: null,
+          currentAssignmentId: null,
           updatedAt: now,
         });
       }
     }
 
+    const dropLat = toSafeNumber(parent.deliveryAddress?.lat, 27.4287);
+    const dropLng = toSafeNumber(parent.deliveryAddress?.lng, 85.0331);
+    const distKm = Math.max(
+      0.5,
+      Number(calculateDistanceKm(anchorLat, anchorLng, dropLat, dropLng).toFixed(2))
+    );
+    const nightShift = isNightShiftTime(new Date(), riderCfg);
+    const payout = calculateAlgorithmicRiderPayout({
+      rider: chosen,
+      distanceKm: distKm,
+      todayOrderCount: 0,
+      activeOrdersCount: 1,
+      onlineRidersCount: Math.max(1, onlineCount),
+      isOvertime: false,
+      isNightShift: nightShift,
+      config: riderCfg,
+    });
+
+    const assignmentRef = doc(collection(db, 'riderAssignments'));
+    const ackTimeoutSec = toSafePositiveInt(riderCfg.assignmentAckTimeoutSeconds, 120);
+    const ackDeadline = new Date(Date.now() + ackTimeoutSec * 1000).toISOString();
+    const assignmentDoc: RiderAssignment = {
+      id: assignmentRef.id,
+      orderId: parentOrderId,
+      orderNumber: parent.orderNumber || parentOrderId,
+      riderId: chosen.id,
+      riderName: chosen.name,
+      riderPhone: chosen.phone,
+      riderType: chosen.riderType || 'PART_TIME',
+      zone: chosen.zone || 'Hetauda Central',
+      shopNames: activeSubs.map((s) => s.shopName),
+      pickupStops: activeSubs.map((s) => ({
+        shopId: s.shopId,
+        shopName: s.shopName,
+        shopPhone: s.shopPhone || '',
+        shopAddress: s.shopAddress || 'Hetauda',
+        lat: toSafeNumber(s.shopLat, 27.4287),
+        lng: toSafeNumber(s.shopLng, 85.0331),
+        subOrderId: s.id,
+        subOrderNumber: s.subOrderNumber,
+        status: s.status,
+      })),
+      customerName: parent.customerName || 'Customer',
+      customerPhone: parent.customerPhone || '',
+      customerAddress: parent.deliveryAddress?.fullAddress || 'Hetauda',
+      dropoffLat: dropLat,
+      dropoffLng: dropLng,
+      distanceKm: distKm,
+      riderEstimatedEarning: payout.riderAmount,
+      paymentMethod: 'cod',
+      codAmountToCollect: toSafeNumber(parent.bill?.grandTotal, 0),
+      status: 'PENDING_ACK',
+      attemptNumber: 1,
+      assignedAt: now,
+      acknowledgementDeadlineAt: ackDeadline,
+      isOvertime: false,
+      isNightShift: nightShift,
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    tx.set(assignmentRef, stripUndefinedDeep(assignmentDoc));
+
     tx.update(doc(db, 'riders', chosen.id), {
       status: 'busy',
       currentOrderId: parentOrderId,
+      currentAssignmentId: assignmentRef.id,
       updatedAt: now,
     });
 
     const nextTimeline = [
       ...(parent.timeline || []),
       {
-        status: 'handover',
+        status: 'rider_assigned',
         stage: 'RIDER_ASSIGNED' as const,
         title: 'Rider Assigned',
         description: `Assigned to ${chosen.name} (${chosen.phone})`,
@@ -1587,7 +2023,7 @@ export async function assignRiderToClusterOrderTx(
     tx.update(
       parentRef,
       stripUndefinedDeep({
-        status: 'handover',
+        status: 'rider_assigned',
         fulfillmentStage: 'RIDER_ASSIGNED',
         riderId: chosen.id,
         riderName: chosen.name,
@@ -1624,7 +2060,7 @@ export async function assignRiderToClusterOrderTx(
       targetType: 'order',
       targetId: parentOrderId,
       details: `Assigned rider ${chosen.name} to #${parent.orderNumber}`,
-      metadata: { riderId: chosen.id },
+      metadata: { riderId: chosen.id, assignmentId: assignmentRef.id },
     });
   });
 

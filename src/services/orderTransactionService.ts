@@ -660,7 +660,7 @@ export async function cancelOrderTx(
               .filter((i) => !i.shopId || i.shopId === shopSnap.id)
               .map((i) => ({ productId: i.productId, qty: i.qty }));
 
-        for (const item of itemsToRestore) {
+        for (const item of itemsToRestore || []) {
           const entry = updatedStock[item.productId];
           if (entry) {
             const nextCount =

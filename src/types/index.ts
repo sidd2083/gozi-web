@@ -5,6 +5,7 @@
 // Exact cross-app Order Lifecycle Statuses (backward-compatible + multi-shop stages)
 export type OrderStatus =
   | 'pending_admin_approval'
+  | 'pending_shop_acceptance'
   | 'processing'
   | 'partially_accepted'
   | 'shops_preparing'
@@ -90,22 +91,27 @@ export interface OrderItem {
 }
 
 export interface PickupStop {
-  stopOrder: number;
+  stopOrder?: number;
   shopId: string;
   shopName: string;
-  address: string;
+  shopPhone?: string;
+  shopAddress?: string;
+  address?: string;
   lat: number;
   lng: number;
   phone?: string;
-  items: Array<{
+  subOrderId?: string;
+  subOrderNumber?: string;
+  status?: string;
+  items?: Array<{
     productId: string;
     name: string;
     qty: number;
     unitPrice: number;
   }>;
-  subtotal: number;
-  platformFee: number;
-  shopPayout: number;
+  subtotal?: number;
+  platformFee?: number;
+  shopPayout?: number;
   pickedUp?: boolean;
 }
 
@@ -162,6 +168,7 @@ export interface Order {
   customerDeliveryOtp?: string;
   deliveryOtpVerified?: boolean;
   deliveryOtpVerifiedAt?: string;
+  adminApprovalStatus?: 'PENDING' | 'APPROVED' | 'REJECTED';
   timeline?: OrderTimelineEvent[];
   assignmentAttempts?: AssignmentAttempt[];
   placedAt?: any;

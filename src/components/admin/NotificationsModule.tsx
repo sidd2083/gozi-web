@@ -1,0 +1,212 @@
+'use client';
+
+import React, { useEffect, useState } from 'react';
+import { Bell, CheckCircle2, Loader2, Send, Volume2 } from 'lucide-react';
+import {
+  collection,
+  doc,
+  getDocs,
+  limit,
+  onSnapshot,
+  orderBy,
+  query,
+  setDoc,
+} from 'firebase/firestore';
+import { auth, db } from '@/lib/firebase';
+
+interface NotificationLog {
+  id: string;
+  title: string;
+  body: string;
+  target: string;
+  priority: 'LOUD_ALARM' | 'NORMAL';
+  sentCount: number;
+  sentBy: string;
+  createdAt: string;
+}
+
+export const NotificationsModule: React.FC = () => {
+  const [title, setTitle] = useState('');
+  const [body, setBody] = useState('');
+  const [target, setTarget] = useState<'RIDERS' | 'SHOPS' | 'ALL'>('RIDERS');
+  const [priority, setPriority] = useState<'LOUD_ALARM' | 'NORMAL'>('LOUD_ALARM');
+  const [sending, setSending] = useState(false);
+  const [statusMsg, setStatusMsg] = useState('');
+  const [logs, setLogs] = useState<NotificationLog[]>([]);
+
+  useEffect(() => {
+    const unsub = onSnapshot(
+      query(collection(db, 'notifications'), orderBy('createdAt', 'desc'), limit(20)),
+      (snap) => setLogs(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<NotificationLog, 'id'>) })))
+    );
+    return () => unsub();
+  }, []);
+
+  const handleSendPush = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!title.trim() || !body.trim()) return;
+    setSending(true);
+    setStatusMsg('');
+
+    try {
+      const tokens: string[] = [];
+      if (target === 'RIDERS' || target === 'ALL') {
+        const rSnap = await getDocs(collection(db, 'riders'));
+        rSnap.forEach((d) => {
+          const data = d.data() as any;
+          const tok = data.expoPushToken || data.fcmToken;
+          if (typeof tok === 'string' && tok.startsWith('ExponentPushToken[')) {
+            tokens.push(tok);
+          }
+        });
+      }
+      if (target === 'SHOPS' || target === 'ALL') {
+        const sSnap = await getDocs(collection(db, 'shops'));
+        sSnap.forEach((d) => {
+          const data = d.data() as any;
+          if (typeof data.expoPushToken === 'string' && data.expoPushToken.startsWith('ExponentPushToken[')) {
+            tokens.push(data.expoPushToken);
+          }
+        });
+      }
+
+      if (tokens.length > 0) {
+        const messages = tokens.map((to) => ({
+          to,
+          sound: 'default',
+          title: title.trim(),
+          body: body.trim(),
+          priority: priority === 'LOUD_ALARM' ? 'high' : 'normal',
+          channelId: target === 'SHOPS' ? 'gozi_shop_orders_loud' : 'gozi_rider_orders_loud',
+        }));
+
+        await fetch('https://exp.host/--/api/v2/push/send', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(messages),
+        }).catch(() => {});
+      }
+
+      const nowIso = new Date().toISOString();
+      const ref = doc(collection(db, 'notifications'));
+      await setDoc(ref, {
+        id: ref.id,
+        title: title.trim(),
+        body: body.trim(),
+        target,
+        priority,
+        sentCount: tokens.length,
+        sentBy: auth.currentUser?.email || 'admin@gozi.app',
+        createdAt: nowIso,
+      });
+
+      setStatusMsg(`Notification queued for ${tokens.length} registered device(s).`);
+      setTitle('');
+      setBody('');
+    } finally {
+      setSending(false);
+    }
+  };
+
+  return (
+    <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+      <form onSubmit={handleSendPush} className="bg-white rounded-2xl border border-gray-200 p-6 space-y-4">
+        <div className="flex items-center gap-2.5">
+          <div className="w-10 h-10 rounded-xl bg-emerald-50 text-emerald-700 flex items-center justify-center">
+            <Bell size={20} />
+          </div>
+          <div>
+            <h3 className="text-sm font-black text-gray-900">Send Push Notification</h3>
+            <p className="text-xs text-gray-500">Broadcast instant sound & alert notifications to Riders & Shops.</p>
+          </div>
+        </div>
+
+        {statusMsg && (
+          <div className="flex items-center gap-2 bg-emerald-50 text-emerald-800 px-3 py-2 rounded-xl text-xs font-bold">
+            <CheckCircle2 size={15} /> {statusMsg}
+          </div>
+        )}
+
+        <div className="grid grid-cols-2 gap-3">
+          <div>
+            <label className="text-[11px] font-bold text-gray-600">Target Audience</label>
+            <select
+              value={target}
+              onChange={(e) => setTarget(e.target.value as any)}
+              className="w-full mt-1 px-3 py-2 text-xs font-bold border rounded-xl bg-gray-50"
+            >
+              <option value="RIDERS">All Riders</option>
+              <option value="SHOPS">All Partner Shops</option>
+              <option value="ALL">Riders + Shops</option>
+            </select>
+          </div>
+          <div>
+            <label className="text-[11px] font-bold text-gray-600">Sound & Priority</label>
+            <select
+              value={priority}
+              onChange={(e) => setPriority(e.target.value as any)}
+              className="w-full mt-1 px-3 py-2 text-xs font-bold border rounded-xl bg-gray-50"
+            >
+              <option value="LOUD_ALARM">Loud Alarm & Vibration</option>
+              <option value="NORMAL">Standard Alert</option>
+            </select>
+          </div>
+        </div>
+
+        <div>
+          <label className="text-[11px] font-bold text-gray-600">Notification Title</label>
+          <input
+            value={title}
+            onChange={(e) => setTitle(e.target.value)}
+            placeholder="e.g. Peak Hour Bonus Active in Hetauda Central!"
+            className="w-full mt-1 px-3 py-2.5 text-xs font-bold border rounded-xl bg-gray-50"
+            required
+          />
+        </div>
+
+        <div>
+          <label className="text-[11px] font-bold text-gray-600">Message</label>
+          <textarea
+            value={body}
+            onChange={(e) => setBody(e.target.value)}
+            rows={3}
+            placeholder="Write a clear message for riders or partner shops..."
+            className="w-full mt-1 px-3 py-2 text-xs font-bold border rounded-xl bg-gray-50"
+            required
+          />
+        </div>
+
+        <button
+          type="submit"
+          disabled={sending}
+          className="w-full flex items-center justify-center gap-2 bg-emerald-600 hover:bg-emerald-700 text-white py-2.5 rounded-xl text-xs font-black"
+        >
+          {sending ? <Loader2 size={14} className="animate-spin" /> : <Send size={14} />}
+          <span>{sending ? 'Sending...' : 'Send Push Notification'}</span>
+        </button>
+      </form>
+
+      <div className="bg-white rounded-2xl border border-gray-200 p-6 space-y-3">
+        <div className="flex items-center gap-2">
+          <Volume2 size={18} className="text-orange-600" />
+          <h3 className="text-sm font-black text-gray-900">Recent Broadcasts</h3>
+        </div>
+        <div className="space-y-2.5 max-h-96 overflow-y-auto">
+          {logs.length === 0 && <p className="text-xs text-gray-500">No broadcasts sent yet.</p>}
+          {logs.map((l) => (
+            <div key={l.id} className="p-3 rounded-xl border border-gray-100 bg-gray-50 space-y-1">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-black text-gray-900">{l.title}</span>
+                <span className="text-[10px] font-black px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800">
+                  {l.target} • {l.sentCount} devices
+                </span>
+              </div>
+              <p className="text-xs text-gray-600">{l.body}</p>
+              <p className="text-[10px] text-gray-400">{new Date(l.createdAt).toLocaleString()}</p>
+            </div>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+};

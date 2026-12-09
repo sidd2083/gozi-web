@@ -543,21 +543,17 @@ export const RiderLiveMapAndConfigPanel: React.FC = () => {
             className="px-2.5 py-1.5 text-xs font-bold border rounded-lg bg-white"
           />
           <input
-            type="number"
-            step="any"
-            placeholder="Lat"
-            value={hsLat}
-            onChange={(e) => setHsLat(e.target.value)}
-            className="px-2.5 py-1.5 text-xs font-bold border rounded-lg bg-white"
-            required
-          />
-          <input
-            type="number"
-            step="any"
-            placeholder="Lng"
-            value={hsLng}
-            onChange={(e) => setHsLng(e.target.value)}
-            className="px-2.5 py-1.5 text-xs font-bold border rounded-lg bg-white"
+            placeholder="Paste Coords (27.4287, 85.0331)"
+            value={`${hsLat}, ${hsLng}`}
+            onChange={(e) => {
+              const parts = e.target.value.split(',').map((s) => s.trim());
+              if (parts.length === 2 && !Number.isNaN(Number(parts[0])) && !Number.isNaN(Number(parts[1]))) {
+                setHsLat(parts[0]);
+                setHsLng(parts[1]);
+              }
+            }}
+            className="col-span-2 px-2.5 py-1.5 text-xs font-bold border rounded-lg bg-white"
+            title="Paste Google Maps coordinates as: Latitude, Longitude"
             required
           />
           <select

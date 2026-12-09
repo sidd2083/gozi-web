@@ -17,7 +17,9 @@ import {
   Store,
   DollarSign,
   Layers,
-  Package
+  Package,
+  Bell,
+  CalendarCheck2
 } from 'lucide-react';
 import { AdminAuthProvider, useAdminAuth } from '@/lib/AdminAuthContext';
 import { AdminLogin } from '@/components/admin/AdminLogin';
@@ -31,6 +33,8 @@ import { RidersModule } from '@/components/admin/RidersModule';
 import { ShopsModule } from '@/components/admin/ShopsModule';
 import { OrderHistoryModule } from '@/components/admin/OrderHistoryModule';
 import { SettingsModule } from '@/components/admin/SettingsModule';
+import { NotificationsModule } from '@/components/admin/NotificationsModule';
+import { DailySettlementPanel } from '@/components/admin/DailySettlementPanel';
 import { LoadingBarProvider, useGlobalLoading } from '@/lib/loadingBar';
 import { setAudioMuted, isAudioMuted, unlockAudio } from '@/lib/soundAlert';
 import { Rider } from '@/types';
@@ -46,6 +50,8 @@ type TabId =
   | 'products'
   | 'finance'
   | 'riders'
+  | 'settlement'
+  | 'notifications'
   | 'history'
   | 'settings';
 
@@ -63,6 +69,8 @@ const TABS: TabItem[] = [
   { id: 'products', label: 'Master Products', icon: <Package size={18} /> },
   { id: 'finance', label: 'Finance & Profit', icon: <DollarSign size={18} /> },
   { id: 'riders', label: 'Riders & Ledger', icon: <Bike size={18} /> },
+  { id: 'settlement', label: 'Daily Settlement', icon: <CalendarCheck2 size={18} /> },
+  { id: 'notifications', label: 'Push Alerts', icon: <Bell size={18} /> },
   { id: 'history', label: 'Order History', icon: <Clock size={18} /> },
   { id: 'settings', label: 'Store Settings', icon: <Settings size={18} /> },
 ];
@@ -330,6 +338,18 @@ const AdminDashboard: React.FC = () => {
           {activeTab === 'riders' && (
             <AdminErrorBoundary moduleName="Riders & Ledger">
               <RidersModule onOnlineCountChange={setOnlineRidersCount} />
+            </AdminErrorBoundary>
+          )}
+
+          {activeTab === 'settlement' && (
+            <AdminErrorBoundary moduleName="Daily Settlement">
+              <DailySettlementPanel />
+            </AdminErrorBoundary>
+          )}
+
+          {activeTab === 'notifications' && (
+            <AdminErrorBoundary moduleName="Push Alerts">
+              <NotificationsModule />
             </AdminErrorBoundary>
           )}
 

@@ -1,0 +1,93 @@
+========================================================================
+GOZI BACKEND ALGORITHM, EXAMPLES & ERROR FALLBACK GUIDE (PLAIN ENGLISH)
+========================================================================
+
+1. COMPLETE ORDER FLOW (WITH EXAMPLE)
+-------------------------------------
+Example: Sita in Hetauda Main Road orders:
+- 1x Ice Cream (Rs. 120)
+- 1x Cold Coffee (Rs. 150)
+- 1x Notebook (Rs. 80)
+
+STEP 1 — CUSTOMER PLACES ORDER (gozi-consumer-app)
+- The app checks Sita's delivery coordinates (e.g. 27.4287, 85.0331) and cart items.
+- It creates ONE Parent Order (e.g. G-1050) with status: "pending_admin_approval".
+- It creates a secret 4-digit Customer Delivery OTP (e.g. 4829) stored in "orderOtps/G-1050".
+- Riders CANNOT see this Customer Delivery OTP. Only Sita and Admin can see it.
+- NO shop or rider is notified yet!
+
+STEP 2 — ADMIN APPROVES & SHOP DISCOVERY RUNS (gozi-web)
+- Admin sees G-1050 in Live Orders and clicks "Approve & Route".
+- Shop Discovery Algorithm checks every partner shop:
+  * Is the shop active, open, and accepting orders right now?
+  * Does the shop have enough AVAILABLE stock? (Available = Physical Stock - Reserved Stock).
+  * Is the shop within delivery range (max 8 km from customer)?
+- Single-Shop vs Multi-Shop Check:
+  * First, it checks if ONE shop has Ice Cream + Coffee + Notebook.
+  * If no single shop has all 3, it finds the best 2 or 3 shops closest together (within 4 km of each other) with the fastest prep time and highest reliability.
+  * Example result:
+    - Sub-Order 1 (G-1050-S1): Shop A (Main Road Cafe) -> Ice Cream + Cold Coffee -> Pickup OTP: 7314
+    - Sub-Order 2 (G-1050-S2): Shop B (Stationery Hub) -> Notebook -> Pickup OTP: 2951
+- Both shops immediately receive a loud notification in gozi-shop-app!
+
+STEP 3 — SHOPS ACCEPT & RESERVE STOCK (gozi-shop-app)
+- Shop A clicks "Accept". Their stock for Ice Cream & Coffee is reserved (Reserved Stock goes up).
+- Because Shop B hasn't accepted yet, NO rider is dispatched yet (One-Rider Rule!).
+- Once Shop B ALSO clicks "Accept", all shops for G-1050 are confirmed.
+
+STEP 4 — ONE-RIDER DISPATCH ALGORITHM (gozi-web / shopService)
+- The backend searches for ONE rider to collect from BOTH Shop A and Shop B and deliver to Sita.
+- Eligibility Filters:
+  * Rider must be Active (not suspended) and Online.
+  * Full-Time rider: must be inside their working shift (or have Admin-approved Overtime).
+  * Part-Time rider: must have a booked active time slot right now.
+  * Cycle rider: Total planned route (Shop A -> Shop B -> Sita) MUST be <= 2.0 km. If it is 2.8 km, Cycle riders are skipped!
+- Scoring & 5-Minute Cooldown:
+  * Closest rider to Shop A gets the lowest score (best).
+  * If a rider just finished a delivery less than 5 minutes ago, they get a +50 cooldown penalty so another rested rider gets the job first (unless nobody else is free!).
+  * Fair distribution: riders with fewer deliveries today get priority over overloaded riders.
+
+STEP 5 — DYNAMIC RIDER PAYOUT OFFER (HIDDEN FROM CUSTOMER DELIVERY FEE)
+- Before the rider accepts, the backend calculates their exact payout using the PLANNED ROUTE (Shop A -> Shop B -> Sita), NOT the rider's starting GPS:
+  * Base Pay: Rs. 15 (Bike FT/Cycle) or Rs. 20 (Bike PT)
+  * Distance Bonus: Extra Rs. 5/km (FT) or Rs. 10/km (PT Bike) beyond 2 km
+  * Multi-Shop Bonus: +Rs. 5 per extra pickup shop (+Rs. 5 here for 2 shops)
+  * Demand & Supply Bonus: +Rs. 3 to +Rs. 12 when today's orders are high or riders are busy
+  * Hot-Zone & Professionalism Bonus: +Rs. 4 to +Rs. 7 for reliable riders
+- Caps & Floors:
+  * Full-Time Bike: Rs. 15,000/month salary + Rs. 20 to Rs. 35/order normal shift (increases to Rs. 20 to Rs. 50/order in approved overtime!).
+  * Part-Time Bike: Rs. 20 to Rs. 50/order.
+  * Part-Time Cycle: Rs. 15 to Rs. 20/order (max 2 km).
+  * Night Shift (9:00 PM - 12:00 AM): Rs. 30 to Rs. 60/order!
+- The rider sees "Payout: Rs. 42" (they NEVER see what delivery fee Sita paid!).
+
+STEP 6 — DUAL OTP PICKUP & DELIVERY
+- Rider goes to Shop A -> shows Pickup OTP "7314" -> Shop A types "7314" in Shop App -> Handover confirmed!
+- Rider goes to Shop B -> shows Pickup OTP "2951" -> Shop B types "2951" in Shop App -> Handover confirmed!
+  (Shop A's code 7314 CANNOT unlock Shop B!)
+- Rider navigates in-app to Sita -> Sita gives Delivery OTP "4829" -> Rider types "4829" and slides "Mark Delivered".
+- Backend verifies 4829 -> Marks G-1050 Delivered -> Credits Rs. 42 to Rider Earnings Ledger -> Adds COD cash (if COD) to "CASH TO DEPOSIT TO GOZI" -> Starts Rider's 5-minute cooldown!
+
+
+2. EVERY ERROR & FALLBACK SCENARIO (WHAT HAPPENS IF SOMETHING FAILS?)
+--------------------------------------------------------------------
+ERROR 1: Shop rejects the order (e.g. Ice Cream melted / out of stock)
+-> FALLBACK: Backend automatically releases any reserved stock and searches for the next best eligible shop carrying Ice Cream. If a replacement shop is found, a new sub-order goes to that shop. If NO shop in Hetauda has it, status becomes "needs_admin_intervention" and Admin gets an alert to call the customer or swap items.
+
+ERROR 2: Shop does not respond within 2 minutes (Shop owner asleep / phone off)
+-> FALLBACK: Admin/system timeout sweep marks that sub-order unresponsive, releases its stock reservation, and routes that sub-order to the next eligible shop automatically.
+
+ERROR 3: No rider is online or all riders are busy
+-> FALLBACK: Order is NEVER split or lost. Parent order is set to "queued_for_rider". As soon as any rider finishes a delivery or goes Online, Admin/dispatch assigns them.
+
+ERROR 4: Rider receives an order but doesn't press READY within 2 minutes
+-> FALLBACK: The 2-minute countdown expires -> Assignment is marked "MISSED" -> Rider is freed -> Configurable missed penalty is logged (Rider can dispute it in Earnings) -> Backend automatically assigns the order to the next closest eligible rider (excluding the rider who missed it).
+
+ERROR 5: Rider loses internet or phone battery dies mid-delivery
+-> FALLBACK: Active assignment stays locked to that rider in Firestore. When the rider reopens the app or reconnects, the app restores their exact active order screen, pickup OTPs, and route automatically.
+
+ERROR 6: Customer enters wrong Delivery OTP or refuses order
+-> FALLBACK: Backend allows up to 5 OTP tries, then locks OTP verification to prevent fraud. Rider can mark "Failed" with a reason (e.g. customer unreachable), or Admin can inspect and override from Live Orders.
+
+ERROR 7: Two customers try to buy the last 1 item in a shop at the exact same second
+-> FALLBACK: Firestore `runTransaction` locks the shop document atomically. Customer 1 reserves the last 1 item; Customer 2 immediately gets an "Insufficient stock" error before payment/order creation.

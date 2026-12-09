@@ -37,11 +37,11 @@ import {
 } from '@/types';
 
 export const DEFAULT_ROUTING_CONFIG: NonNullable<AppConfig['routingConfig']> = {
-  maxShopClusterDistanceKm: 4,
-  maxCustomerDistanceKm: 8,
-  maxDeliveryTimeMinutes: 45,
+  maxShopClusterDistanceKm: 1.2,
+  maxCustomerDistanceKm: 2.5,
+  maxDeliveryTimeMinutes: 15,
   maxShopsPerOrder: 3,
-  maxRiderDetourKm: 3,
+  maxRiderDetourKm: 1.5,
   shopAcceptanceTimeoutSeconds: 120,
 };
 

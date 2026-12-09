@@ -41,9 +41,9 @@ export const SettingsModule: React.FC = () => {
   const [cloudinaryEnabled, setCloudinaryEnabled] = useState(false);
 
   // Order Routing Engine Settings
-  const [maxCustomerDistanceKm, setMaxCustomerDistanceKm] = useState(8);
-  const [maxShopClusterDistanceKm, setMaxShopClusterDistanceKm] = useState(4);
-  const [maxDeliveryTimeMinutes, setMaxDeliveryTimeMinutes] = useState(45);
+  const [maxCustomerDistanceKm, setMaxCustomerDistanceKm] = useState(2.5);
+  const [maxShopClusterDistanceKm, setMaxShopClusterDistanceKm] = useState(1.2);
+  const [maxDeliveryTimeMinutes, setMaxDeliveryTimeMinutes] = useState(15);
   const [maxShopsPerOrder, setMaxShopsPerOrder] = useState(3);
   const [shopAcceptanceTimeoutSeconds, setShopAcceptanceTimeoutSeconds] = useState(120);
 

@@ -229,13 +229,15 @@ export function calculateAlgorithmicRiderPayout(params: {
 
   let minFloorRs = vehicle === 'CYCLE' ? 15 : toSafeNumber(config.payoutPartTimeMinRs, 20);
   let maxCapRs = vehicle === 'CYCLE' ? 20 : toSafeNumber(config.payoutPartTimeMaxRs, 50);
+  const ftTarget = toSafeNumber(rider.dailyDeliveryTarget, 12);
+  const ftBonusUnlocked = params.isOvertime || toSafeNumber(rider.todayDeliveries, 0) >= ftTarget;
 
   if (params.isNightShift) {
     minFloorRs = toSafeNumber(config.payoutNightMinRs, 30);
     maxCapRs = toSafeNumber(config.payoutNightMaxRs, 60);
   } else if ((rider.riderType || 'PART_TIME') === 'FULL_TIME') {
     minFloorRs = toSafeNumber(config.payoutFullTimeMinRs, 20);
-    maxCapRs = params.isOvertime
+    maxCapRs = ftBonusUnlocked
       ? toSafeNumber(config.payoutOvertimeMaxRs, 50)
       : toSafeNumber(config.payoutFullTimeMaxRs, 35);
   }
@@ -296,7 +298,12 @@ export function evaluateRiderEligibility(params: {
     const end = rider.shiftEndTime || params.config.defaultShiftEndTime;
 
     if (isWorkingDay && isTimeWithinRange(nowMins, start, end)) {
-      return { eligible: true, isOvertime: false };
+      const target = toSafeNumber(rider.dailyDeliveryTarget, 12);
+      return { eligible: true, isOvertime: toSafeNumber(rider.todayDeliveries, 0) >= target };
+    }
+
+    if (toSafeNumber(rider.todayDeliveries, 0) >= toSafeNumber(rider.dailyDeliveryTarget, 12)) {
+      return { eligible: true, isOvertime: true };
     }
 
     const approvedOt = params.todayOvertime.find(

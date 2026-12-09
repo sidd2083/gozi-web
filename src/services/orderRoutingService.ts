@@ -1749,3 +1749,215 @@ export async function adminUpdateShopOperationalStatusTx(params: {
     });
   });
 }
+
+
+/**
+ * Admin approves a `pending_admin_approval` order, triggering intelligent shop discovery
+ * to select the optimal single-shop or multi-shop cluster, create subOrders with independent
+ * per-shop pickup OTPs, and reserve stock atomically.
+ */
+export async function approveOrderAndDiscoverShopsTx(
+  orderId: string,
+  actorEmail: string
+): Promise<{ shopCount: number }> {
+  const [shopsSnap, productsSnap] = await Promise.all([
+    getDocs(collection(db, 'shops')),
+    getDocs(collection(db, 'products')),
+  ]);
+
+  const allShops = shopsSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Shop, 'id'>) } as Shop));
+  const masterProducts = new Map<string, Product>();
+  for (const d of productsSnap.docs) {
+    masterProducts.set(d.id, { id: d.id, ...(d.data() as Omit<Product, 'id'>) } as Product);
+  }
+
+  let shopCount = 0;
+
+  await runTransaction(db, async (tx) => {
+    const orderRef = doc(db, 'orders', orderId);
+    const orderSnap = await tx.get(orderRef);
+    if (!orderSnap.exists()) throw new Error('Order not found');
+    const order = { id: orderSnap.id, ...(orderSnap.data() as Omit<Order, 'id'>) } as Order;
+
+    if (order.status !== 'pending_admin_approval') {
+      throw new Error(`Order #${order.orderNumber} is already ${order.status}.`);
+    }
+
+    const custLat = toSafeNumber(order.deliveryAddress?.lat, 27.4287);
+    const custLng = toSafeNumber(order.deliveryAddress?.lng, 85.0331);
+    const cartItems = order.items
+      .map((it) => {
+        const prod = masterProducts.get(it.productId);
+        return prod ? { product: prod, qty: toSafePositiveInt(it.qty, 1) } : null;
+      })
+      .filter((x): x is { product: Product; qty: number } => Boolean(x));
+
+    const cluster = selectOptimalShopCluster({
+      openShops: allShops,
+      cartItems,
+      customerLat: custLat,
+      customerLng: custLng,
+      routingConfig: DEFAULT_ROUTING_CONFIG,
+    });
+
+    if (!cluster.ok || cluster.stops.length === 0) {
+      throw new Error(
+        !cluster.ok
+          ? cluster.reason
+          : 'No eligible active/open shops can fulfill all items in this order right now.'
+      );
+    }
+
+    const now = new Date().toISOString();
+    const deadline = new Date(Date.now() + (DEFAULT_ROUTING_CONFIG.shopAcceptanceTimeoutSeconds || 120) * 1000).toISOString();
+    const subOrderIds: string[] = [];
+    const shopIds: string[] = [];
+    const pickupStops: any[] = [];
+    let platformFeeTotal = 0;
+
+    for (let i = 0; i < cluster.stops.length; i++) {
+      const stop = cluster.stops[i];
+      const subId = `SUB-${order.id}-${i + 1}`;
+      const pickupOtp = String(Math.floor(1000 + Math.random() * 9000));
+      const mappedItems: SubOrderItem[] = stop.items.map((it) => ({
+        productId: it.product.id,
+        name: it.product.name,
+        imageUrl: it.product.images?.[0] || '',
+        unit: it.product.unit || '1 pc',
+        qty: it.qty,
+        unitPrice: it.unitPrice,
+        costPrice: it.product.costPrice,
+        subtotal: it.unitPrice * it.qty,
+        categoryId: it.product.categoryId,
+      }));
+      const stopSubtotal = mappedItems.reduce((sum, it) => sum + it.subtotal, 0);
+      const feePercent = toSafeNumber(stop.shop.platformFeePercent, 10);
+      const feeFlat = toSafeNumber(stop.shop.platformFeeFlat, 0);
+      const platformFee = Math.round((stopSubtotal * feePercent) / 100 + feeFlat);
+      const shopEarnings = Math.max(0, stopSubtotal - platformFee);
+      platformFeeTotal += platformFee;
+
+      const subDoc: SubOrder = {
+        id: subId,
+        subOrderNumber: `${order.orderNumber}-S${i + 1}`,
+        parentOrderId: order.id,
+        parentOrderNumber: order.orderNumber,
+        shopId: stop.shop.id,
+        shopName: stop.shop.name,
+        shopPhone: stop.shop.phone || '',
+        shopAddress: stop.shop.address || '',
+        shopLat: toSafeNumber(stop.shop.latitude, 27.4287),
+        shopLng: toSafeNumber(stop.shop.longitude, 85.0331),
+        stopOrder: i + 1,
+        customerName: order.customerName,
+        customerPhone: order.customerPhone,
+        deliveryAddress: order.deliveryAddress,
+        items: mappedItems,
+        subtotal: stopSubtotal,
+        platformFee,
+        shopEarnings,
+        pickupOtp,
+        pickupOtpVerified: false,
+        status: 'PENDING_ACCEPTANCE',
+        stockReserved: false,
+        stockCommitted: false,
+        acceptanceDeadlineAt: deadline,
+        riderId: null,
+        createdAt: now,
+        updatedAt: now,
+      };
+
+      tx.set(doc(db, 'subOrders', subId), stripUndefinedDeep(subDoc));
+      subOrderIds.push(subId);
+      shopIds.push(stop.shop.id);
+      pickupStops.push({
+        stopOrder: i + 1,
+        shopId: stop.shop.id,
+        shopName: stop.shop.name,
+        address: stop.shop.address || '',
+        lat: toSafeNumber(stop.shop.latitude, 27.4287),
+        lng: toSafeNumber(stop.shop.longitude, 85.0331),
+        phone: stop.shop.phone || '',
+        items: mappedItems.map((it) => ({
+          productId: it.productId,
+          name: it.name,
+          qty: it.qty,
+          unitPrice: it.unitPrice,
+        })),
+        subtotal: stopSubtotal,
+        platformFee,
+        shopPayout: shopEarnings,
+        pickedUp: false,
+      });
+    }
+
+    shopCount = cluster.stops.length;
+    const timeline = Array.isArray(order.timeline) ? [...order.timeline] : [];
+    timeline.push({
+      status: 'processing',
+      stage: 'FINDING_SHOPS',
+      title: 'Admin Approved & Shops Notified',
+      description: `Approved by ${actorEmail}. Routed to ${shopCount} partner shop(s).`,
+      actor: actorEmail,
+      at: now,
+    });
+
+    tx.update(orderRef, stripUndefinedDeep({
+      status: 'processing',
+      fulfillmentStage: 'WAITING_FOR_SHOP_ACCEPTANCE',
+      shopIds,
+      subOrderIds,
+      pickupStops,
+      platformFeeTotal,
+      timeline,
+      updatedAt: now,
+    }));
+
+    writeAuditLogTx(tx, {
+      actorEmail,
+      action: 'ADMIN_APPROVE_ORDER',
+      targetType: 'order',
+      targetId: order.id,
+      details: `Approved #${order.orderNumber} and routed to ${shopCount} shop(s).`,
+    });
+  });
+
+  return { shopCount };
+}
+
+export async function rejectOrderByAdminTx(
+  orderId: string,
+  reason: string,
+  actorEmail: string
+): Promise<void> {
+  const now = new Date().toISOString();
+  await runTransaction(db, async (tx) => {
+    const orderRef = doc(db, 'orders', orderId);
+    const snap = await tx.get(orderRef);
+    if (!snap.exists()) throw new Error('Order not found');
+    const order = snap.data() as Order;
+    const timeline = Array.isArray(order.timeline) ? [...order.timeline] : [];
+    timeline.push({
+      status: 'cancelled',
+      stage: 'CANCELLED',
+      title: 'Order Rejected by Admin',
+      description: reason.trim() || 'Rejected by Gozi Admin',
+      actor: actorEmail,
+      at: now,
+    });
+    tx.update(orderRef, {
+      status: 'cancelled',
+      fulfillmentStage: 'CANCELLED',
+      cancelReason: reason.trim() || 'Rejected by Gozi Admin',
+      timeline,
+      updatedAt: now,
+    });
+    writeAuditLogTx(tx, {
+      actorEmail,
+      action: 'ADMIN_REJECT_ORDER',
+      targetType: 'order',
+      targetId: orderId,
+      details: `Rejected #${order.orderNumber}: ${reason.trim()}`,
+    });
+  });
+}

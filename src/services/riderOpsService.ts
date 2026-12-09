@@ -132,17 +132,54 @@ export function computeProfessionalismScore(
   return Math.max(0, Math.min(100, raw));
 }
 
+export function computePlannedRouteDistanceKm(
+  pickupStops: Array<{ lat: number; lng: number }>,
+  dropLat: number,
+  dropLng: number
+): number {
+  if (!pickupStops || pickupStops.length === 0) return 1.0;
+  let total = 0;
+  for (let i = 0; i < pickupStops.length - 1; i++) {
+    total += calculateDistanceKm(
+      pickupStops[i].lat,
+      pickupStops[i].lng,
+      pickupStops[i + 1].lat,
+      pickupStops[i + 1].lng
+    );
+  }
+  const last = pickupStops[pickupStops.length - 1];
+  total += calculateDistanceKm(last.lat, last.lng, dropLat, dropLng);
+  return Math.max(0.5, Number(total.toFixed(2)));
+}
+
+export function isRiderInSoftCooldown(rider: Pick<Rider, 'lastDeliveryCompletedAt'>, cooldownMinutes = 5, now = new Date()): boolean {
+  if (!rider.lastDeliveryCompletedAt) return false;
+  const elapsedMs = now.getTime() - new Date(rider.lastDeliveryCompletedAt).getTime();
+  return elapsedMs >= 0 && elapsedMs < cooldownMinutes * 60 * 1000;
+}
+
 /**
- * Blinkit / Zepto / Zomato style algorithmic payout:
- * - Full-Time normal shift: Rs. 20 - Rs. 35 (+ Rs. 8,000 base monthly salary)
- * - Full-Time approved overtime: Rs. 20 - Rs. 50
- * - Part-Time normal shift: Rs. 20 - Rs. 50
- * - Night Shift (9 PM - 12 AM): Rs. 30 - Rs. 60
+ * Dynamic Rider Payout Engine:
+ * - Uses planned route distance (first shop -> all shops -> customer), NOT rider GPS to shop 1
+ * - Supports FULL_TIME BIKE (salary + daily target + extra incentives), PART_TIME BIKE, PART_TIME CYCLE (<= 2 km)
+ * - Supports Night Shift (9 PM - 12 AM) higher band (Rs. 30 - 60)
  * Customer deliveryFee is NEVER exposed or used in the rider payout calculation.
  */
 export function calculateAlgorithmicRiderPayout(params: {
-  rider: Pick<Rider, 'riderType' | 'professionalismScore' | 'missedAssignmentsCount' | 'failedDeliveriesCount' | 'totalDeliveries'>;
+  rider: Pick<
+    Rider,
+    | 'riderType'
+    | 'vehicleType'
+    | 'todayDeliveries'
+    | 'dailyDeliveryTarget'
+    | 'professionalismScore'
+    | 'missedAssignmentsCount'
+    | 'failedDeliveriesCount'
+    | 'totalDeliveries'
+  >;
   distanceKm: number;
+  pickupCount?: number;
+  hotZoneBonusRs?: number;
   todayOrderCount: number;
   activeOrdersCount: number;
   onlineRidersCount: number;
@@ -161,24 +198,37 @@ export function calculateAlgorithmicRiderPayout(params: {
   };
 } {
   const { config, rider } = params;
-  const baseRs = toSafeNumber(config.payoutBaseRs, 15);
+  const vehicle = rider.vehicleType || 'BIKE';
   const dist = Math.max(0, toSafeNumber(params.distanceKm, 1));
-  const extraKm = Math.max(0, dist - 1);
-  const distanceRs = Math.min(
-    toSafeNumber(config.payoutMaxDistanceBonusRs, 16),
-    Math.round(extraKm * toSafeNumber(config.payoutPerKmAfter1KmRs, 4))
-  );
+  const pickupCount = Math.max(1, toSafeNumber(params.pickupCount, 1));
 
+  // Base + Distance Pay
+  let baseRs = toSafeNumber(config.payoutBaseRs, 15);
+  let distanceRs = 0;
+  if (vehicle === 'CYCLE') {
+    baseRs = 15;
+    distanceRs = dist > 1 ? Math.min(5, Math.round((dist - 1) * 3)) : 0;
+  } else if ((rider.riderType || 'PART_TIME') === 'FULL_TIME') {
+    baseRs = 15;
+    distanceRs = dist > 2 ? Math.round((dist - 2) * 5) : 0;
+  } else {
+    // Part-time bike: NPR 20-25 up to 2 km + NPR 10/km beyond 2 km
+    baseRs = 20;
+    distanceRs = dist > 2 ? Math.round((dist - 2) * 10) : Math.round(Math.max(0, dist - 1) * 3);
+  }
+
+  const extraPickupBonus = pickupCount > 1 ? (pickupCount - 1) * 5 : 0;
   const volBonus = params.todayOrderCount >= 80 ? 6 : params.todayOrderCount >= 30 ? 3 : 0;
   const supplyRatio = params.activeOrdersCount / Math.max(1, params.onlineRidersCount);
   const supplyBonus = supplyRatio >= 2.0 ? 6 : supplyRatio >= 1.0 ? 3 : 0;
-  const volumeSupplyRs = volBonus + supplyBonus;
+  const hotZoneBonus = Math.max(0, toSafeNumber(params.hotZoneBonusRs, 0));
+  const volumeSupplyRs = volBonus + supplyBonus + extraPickupBonus + hotZoneBonus;
 
   const profScore = computeProfessionalismScore(rider);
   const professionalismRs = profScore >= 90 ? 7 : profScore >= 75 ? 4 : 0;
 
-  let minFloorRs = toSafeNumber(config.payoutPartTimeMinRs, 20);
-  let maxCapRs = toSafeNumber(config.payoutPartTimeMaxRs, 50);
+  let minFloorRs = vehicle === 'CYCLE' ? 15 : toSafeNumber(config.payoutPartTimeMinRs, 20);
+  let maxCapRs = vehicle === 'CYCLE' ? 20 : toSafeNumber(config.payoutPartTimeMaxRs, 50);
 
   if (params.isNightShift) {
     minFloorRs = toSafeNumber(config.payoutNightMinRs, 30);
@@ -215,6 +265,7 @@ export function evaluateRiderEligibility(params: {
   todayBookings: RiderSlotBooking[];
   todayOvertime: RiderOvertimeRequest[];
   config: RiderOpsConfig;
+  plannedRouteKm?: number;
   now?: Date;
 }): { eligible: boolean; isOvertime: boolean; reason?: string } {
   const now = params.now || new Date();
@@ -223,6 +274,17 @@ export function evaluateRiderEligibility(params: {
   if (!rider.isActive) return { eligible: false, isOvertime: false, reason: 'Account suspended' };
   if (rider.status !== 'online') return { eligible: false, isOvertime: false, reason: `Status is ${rider.status}` };
   if (rider.currentOrderId) return { eligible: false, isOvertime: false, reason: 'Already on active delivery' };
+
+  if ((rider.vehicleType || 'BIKE') === 'CYCLE' && typeof params.plannedRouteKm === 'number') {
+    const maxCycleKm = toSafeNumber(rider.maxDeliveryDistanceKm, 2.0);
+    if (params.plannedRouteKm > maxCycleKm) {
+      return {
+        eligible: false,
+        isOvertime: false,
+        reason: `Route (${params.plannedRouteKm.toFixed(1)} km) exceeds cycle limit (${maxCycleKm} km)`,
+      };
+    }
+  }
 
   const nowMins = currentTimeMinutes(now);
   const riderType = rider.riderType || 'PART_TIME';
@@ -449,6 +511,10 @@ export async function assignRiderWithEligibilityTx(params: {
     const anchorLat = toSafeNumber(order.pickupStops?.[0]?.lat ?? order.deliveryAddress?.lat, 27.4287);
     const anchorLng = toSafeNumber(order.pickupStops?.[0]?.lng ?? order.deliveryAddress?.lng, 85.0331);
 
+    const dropLat = toSafeNumber(order.deliveryAddress?.lat, 27.4287);
+    const dropLng = toSafeNumber(order.deliveryAddress?.lng, 85.0331);
+    const plannedRouteKm = computePlannedRouteDistanceKm(order.pickupStops || [], dropLat, dropLng);
+
     const valid = freshSnaps
       .map((s, idx) => ({ snap: s, isOvertime: candidates[idx].check.isOvertime }))
       .filter((x) => x.snap.exists())
@@ -456,11 +522,21 @@ export async function assignRiderWithEligibilityTx(params: {
         rider: { id: x.snap.id, ...(x.snap.data() as Omit<Rider, 'id'>) },
         isOvertime: x.isOvertime,
       }))
-      .filter((x) => x.rider.isActive && x.rider.status === 'online' && !x.rider.currentOrderId)
+      .filter((x) => {
+        if (!x.rider.isActive || x.rider.status !== 'online' || x.rider.currentOrderId) return false;
+        if ((x.rider.vehicleType || 'BIKE') === 'CYCLE') {
+          return plannedRouteKm <= toSafeNumber(x.rider.maxDeliveryDistanceKm, 2.0);
+        }
+        return true;
+      })
       .sort((a, b) => {
         const dA = calculateDistanceKm(anchorLat, anchorLng, a.rider.lat ?? 27.4212, a.rider.lng ?? 85.0427);
         const dB = calculateDistanceKm(anchorLat, anchorLng, b.rider.lat ?? 27.4212, b.rider.lng ?? 85.0427);
-        return dA - dB;
+        const coolA = isRiderInSoftCooldown(a.rider, 5, now) ? 50 : 0;
+        const coolB = isRiderInSoftCooldown(b.rider, 5, now) ? 50 : 0;
+        const fairA = toSafeNumber(a.rider.todayDeliveries, 0) * 0.4;
+        const fairB = toSafeNumber(b.rider.todayDeliveries, 0) * 0.4;
+        return dA + coolA + fairA - (dB + coolB + fairB);
       });
 
     if (valid.length === 0) {
@@ -470,11 +546,7 @@ export async function assignRiderWithEligibilityTx(params: {
 
     const chosen = valid[0];
     const assignmentRef = doc(collection(db, 'riderAssignments'));
-    const dropLat = toSafeNumber(order.deliveryAddress?.lat, 27.4287);
-    const dropLng = toSafeNumber(order.deliveryAddress?.lng, 85.0331);
-    const pickupLat = toSafeNumber(order.pickupStops?.[0]?.lat, dropLat);
-    const pickupLng = toSafeNumber(order.pickupStops?.[0]?.lng, dropLng);
-    const distanceKm = Math.max(0.5, Number(calculateDistanceKm(pickupLat, pickupLng, dropLat, dropLng).toFixed(2)));
+    const distanceKm = plannedRouteKm;
     const orderTotal = toSafeNumber((order as any).total ?? (order as any).pricing?.total ?? (order as any).totals?.total, 0);
     const isCod = String(order.paymentMethod || '').toLowerCase() === 'cod';
     const isNightShift = isNightShiftTime(now, config);
@@ -482,9 +554,20 @@ export async function assignRiderWithEligibilityTx(params: {
       const r = d.data() as Rider;
       return r.isActive && (r.status === 'online' || r.status === 'busy');
     }).length;
+    const pickupOtps: Record<string, { otp: string; verified: boolean }> = {};
+    for (const d of subsSnap.docs) {
+      const sub = d.data() as any;
+      if (sub.shopId) {
+        pickupOtps[sub.shopId] = {
+          otp: sub.pickupOtp || String(Math.floor(1000 + Math.random() * 9000)),
+          verified: Boolean(sub.pickupOtpVerified),
+        };
+      }
+    }
     const payout = calculateAlgorithmicRiderPayout({
       rider: chosen.rider,
       distanceKm,
+      pickupCount: (order.pickupStops || []).length || 1,
       todayOrderCount: 30,
       activeOrdersCount: valid.length > 0 ? 2 : 1,
       onlineRidersCount: Math.max(1, onlineRidersCount),
@@ -501,15 +584,21 @@ export async function assignRiderWithEligibilityTx(params: {
       riderName: chosen.rider.name,
       riderPhone: chosen.rider.phone,
       riderType: chosen.rider.riderType || 'PART_TIME',
+      vehicleType: chosen.rider.vehicleType || 'BIKE',
       zone: chosen.rider.zone || 'Hetauda Central',
       shopNames: (order.pickupStops || []).map((p) => p.shopName),
       pickupStops: order.pickupStops || [],
+      pickupOtps,
       customerName: order.customerName,
       customerPhone: order.customerPhone,
       customerAddress: order.deliveryAddress?.fullAddress || 'Hetauda',
       dropoffLat: dropLat,
       dropoffLng: dropLng,
       distanceKm,
+      plannedRouteDistanceKm: distanceKm,
+      pickupCount: (order.pickupStops || []).length || 1,
+      cooldownApplied: isRiderInSoftCooldown(chosen.rider, 5, now),
+      payoutStatus: 'offered',
       riderEstimatedEarning: payout.riderAmount,
       payoutBreakdown: payout.breakdown,
       paymentMethod: isCod ? 'cod' : 'online',
@@ -817,6 +906,7 @@ export async function transitionRiderAssignmentTx(params: {
         status: 'online',
         currentOrderId: null,
         currentAssignmentId: null,
+        lastDeliveryCompletedAt: nowIso,
         todayDeliveries: (rider.todayDeliveries || 0) + 1,
         totalDeliveries: (rider.totalDeliveries || 0) + 1,
         todayEarnings: (rider.todayEarnings || 0) + payoutAmt,
@@ -1112,4 +1202,119 @@ export async function upsertCustomHotspot(params: {
 
 export async function deleteRiderHotspot(id: string): Promise<void> {
   await deleteDoc(doc(db, 'riderHotspots', id));
+}
+
+
+/**
+ * Verifies a shop's independent pickup OTP when the rider arrives for handover.
+ * Shop A's OTP cannot verify Shop B's subOrder.
+ */
+export async function verifyShopPickupOtpTx(params: {
+  subOrderId: string;
+  enteredOtp: string;
+  actorUid: string;
+}): Promise<void> {
+  const cleanOtp = params.enteredOtp.trim();
+  if (!cleanOtp) throw new Error('Enter the 4-digit Pickup OTP shown by the rider.');
+  const nowIso = new Date().toISOString();
+
+  await runTransaction(db, async (tx) => {
+    const subRef = doc(db, 'subOrders', params.subOrderId);
+    const subSnap = await tx.get(subRef);
+    if (!subSnap.exists()) throw new Error('Sub-order not found.');
+    const sub = subSnap.data() as any;
+
+    if (sub.pickupOtpVerified) return;
+    const expectedOtp = String(sub.pickupOtp || '').trim();
+    if (expectedOtp && expectedOtp !== cleanOtp) {
+      const attempts = toSafeNumber(sub.pickupOtpAttempts, 0) + 1;
+      tx.update(subRef, { pickupOtpAttempts: attempts, updatedAt: nowIso });
+      throw new Error('Incorrect Pickup OTP. Please check with the rider.');
+    }
+
+    tx.update(subRef, {
+      pickupOtpVerified: true,
+      pickupOtpVerifiedAt: nowIso,
+      status: 'PICKED_UP',
+      pickedUpAt: nowIso,
+      handoverAt: nowIso,
+      updatedAt: nowIso,
+    });
+  });
+}
+
+/**
+ * Verifies the Customer Delivery OTP before finalizing delivery and rider payout.
+ */
+export async function verifyCustomerDeliveryOtpTx(params: {
+  assignmentId: string;
+  enteredOtp: string;
+}): Promise<void> {
+  const cleanOtp = params.enteredOtp.trim();
+  if (!cleanOtp) throw new Error('Ask the customer for their 4-digit Delivery OTP.');
+  const nowIso = new Date().toISOString();
+
+  await runTransaction(db, async (tx) => {
+    const aRef = doc(db, 'riderAssignments', params.assignmentId);
+    const aSnap = await tx.get(aRef);
+    if (!aSnap.exists()) throw new Error('Assignment not found.');
+    const assignment = aSnap.data() as RiderAssignment;
+
+    const otpRef = doc(db, 'orderOtps', assignment.orderId);
+    const otpSnap = await tx.get(otpRef);
+    if (otpSnap.exists()) {
+      const otpDoc = otpSnap.data() as any;
+      if (otpDoc.verified) return;
+      if (toSafeNumber(otpDoc.attempts, 0) >= 5) {
+        throw new Error('Too many wrong OTP attempts. Ask Admin to verify.');
+      }
+      if (String(otpDoc.otp || '').trim() !== cleanOtp) {
+        tx.update(otpRef, { attempts: toSafeNumber(otpDoc.attempts, 0) + 1, updatedAt: nowIso });
+        throw new Error('Incorrect Customer Delivery OTP.');
+      }
+      tx.update(otpRef, { verified: true, verifiedAt: nowIso, updatedAt: nowIso });
+    }
+  });
+}
+
+/**
+ * Exports a JSON snapshot of critical Gozi collections for Backup & Disaster Recovery.
+ */
+export async function exportSystemBackupSnapshot(actorEmail: string): Promise<{
+  createdAt: string;
+  counts: Record<string, number>;
+  data: Record<string, any[]>;
+}> {
+  const collectionsToBackup = [
+    'orders',
+    'subOrders',
+    'shops',
+    'riders',
+    'riderAssignments',
+    'riderFinancialLedger',
+    'riderCashLedger',
+    'riderHotspots',
+    'settings',
+  ];
+
+  const snaps = await Promise.all(collectionsToBackup.map((c) => getDocs(collection(db, c))));
+  const data: Record<string, any[]> = {};
+  const counts: Record<string, number> = {};
+
+  collectionsToBackup.forEach((name, idx) => {
+    const docs = snaps[idx].docs.map((d) => ({ id: d.id, ...d.data() }));
+    data[name] = docs;
+    counts[name] = docs.length;
+  });
+
+  const nowIso = new Date().toISOString();
+  const backupId = `BKP_${Date.now()}`;
+  await setDoc(doc(db, 'systemBackups', backupId), {
+    id: backupId,
+    actorEmail,
+    counts,
+    createdAt: nowIso,
+  });
+
+  return { createdAt: nowIso, counts, data };
 }

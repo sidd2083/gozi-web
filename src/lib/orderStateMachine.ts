@@ -66,23 +66,29 @@ export function deriveParentOrderState(subOrders: SubOrder[]): {
   if (active.every((s) => s.status === 'DELIVERED')) {
     return { status: 'delivered', fulfillmentStage: 'DELIVERED' };
   }
+  if (active.every((s) => s.status === 'PICKED_UP' || s.status === 'DELIVERED')) {
+    return { status: 'out_for_delivery', fulfillmentStage: 'ON_THE_WAY' };
+  }
   if (active.some((s) => s.status === 'PICKED_UP' || s.status === 'DELIVERED')) {
-    return { status: 'on_the_way', fulfillmentStage: 'ON_THE_WAY' };
+    return { status: 'partially_picked_up', fulfillmentStage: 'ON_THE_WAY' };
   }
   if (active.some((s) => s.status === 'ASSIGNED_TO_RIDER')) {
     return { status: 'handover', fulfillmentStage: 'RIDER_ASSIGNED' };
   }
   if (active.every((s) => s.status === 'PACKED')) {
-    return { status: 'ready_to_deliver', fulfillmentStage: 'PACKED' };
+    return { status: 'ready_for_pickup', fulfillmentStage: 'PACKED' };
   }
   if (active.some((s) => s.status === 'PREPARING' || s.status === 'PACKED')) {
-    return { status: 'preparing', fulfillmentStage: 'PREPARING' };
+    return { status: 'shops_preparing', fulfillmentStage: 'PREPARING' };
   }
-  if (active.some((s) => s.status === 'ACCEPTED')) {
+  if (active.every((s) => s.status === 'ACCEPTED')) {
     return { status: 'shop_accepted', fulfillmentStage: 'SHOP_ACCEPTED' };
   }
+  if (active.some((s) => s.status === 'ACCEPTED')) {
+    return { status: 'partially_accepted', fulfillmentStage: 'SHOP_ACCEPTED' };
+  }
 
-  return { status: 'pending', fulfillmentStage: 'WAITING_FOR_SHOP_ACCEPTANCE' };
+  return { status: 'processing', fulfillmentStage: 'WAITING_FOR_SHOP_ACCEPTANCE' };
 }
 
 /**

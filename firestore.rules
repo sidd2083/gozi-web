@@ -17,6 +17,8 @@ rules_version = '2';
 // - riderCashLedger/{entryId}: { id, riderId, amount, status, createdAt, updatedAt }
 // - riderPenalties/{penaltyId}: { id, riderId, amount, reason, status, disputeReason, disputedAt, createdAt, updatedAt }
 // - riderHotspots/{hotspotId}: { id, name, lat, lng, radius, isActive, createdAt, updatedAt }
+// - orderOtps/{otpDocId}: { orderId, subOrderId, pickupOtp, deliveryOtp, ... }
+// - systemBackups/{backupId}: { id, createdAt, data, ... }
 // ===============================================================
 
 service cloud.firestore {
@@ -97,6 +99,14 @@ service cloud.firestore {
               data[field].size() <= maxLen);
     }
 
+    function isValidOptionalStringOrNull(data, field, minLen, maxLen) {
+      return !(field in data) ||
+             data[field] == null ||
+             (data[field] is string &&
+              data[field].size() >= minLen &&
+              data[field].size() <= maxLen);
+    }
+
     // ===============================================================
     // Domain Validators
     // ===============================================================
@@ -143,7 +153,7 @@ service cloud.firestore {
 
     function isValidShopSubOrderUpdate() {
       let data = request.resource.data;
-      return data.status in ['ACCEPTED', 'PREPARING', 'PACKED', 'REJECTED'] &&
+      return data.status in ['PENDING_ACCEPTANCE', 'ACCEPTED', 'PREPARING', 'PACKED', 'ASSIGNED_TO_RIDER', 'PICKED_UP', 'REJECTED'] &&
              areImmutableFieldsUnchanged([
                'id',
                'subOrderNumber',
@@ -156,15 +166,20 @@ service cloud.firestore {
                'shopEarnings',
                'createdAt'
              ]) &&
-             isValidOptionalString(data, 'rejectReason', 0, 500) &&
-             isValidOptionalString(data, 'updatedAt', 1, 64) &&
-             isValidOptionalString(data, 'acceptedAt', 1, 64) &&
-             isValidOptionalString(data, 'preparingAt', 1, 64) &&
-             isValidOptionalString(data, 'packedAt', 1, 64) &&
-             isValidOptionalString(data, 'cancelledAt', 1, 64) &&
-             isValidOptionalString(data, 'riderId', 1, 128) &&
-             isValidOptionalString(data, 'riderName', 0, 120) &&
-             isValidOptionalString(data, 'riderPhone', 0, 32) &&
+             isValidOptionalStringOrNull(data, 'rejectReason', 0, 500) &&
+             isValidOptionalStringOrNull(data, 'updatedAt', 1, 64) &&
+             isValidOptionalStringOrNull(data, 'acceptedAt', 1, 64) &&
+             isValidOptionalStringOrNull(data, 'preparingAt', 1, 64) &&
+             isValidOptionalStringOrNull(data, 'packedAt', 1, 64) &&
+             isValidOptionalStringOrNull(data, 'cancelledAt', 1, 64) &&
+             isValidOptionalStringOrNull(data, 'handoverAt', 1, 64) &&
+             isValidOptionalStringOrNull(data, 'pickedUpAt', 1, 64) &&
+             isValidOptionalStringOrNull(data, 'pickupOtpVerifiedAt', 1, 64) &&
+             isValidOptionalStringOrNull(data, 'riderId', 1, 128) &&
+             isValidOptionalStringOrNull(data, 'riderName', 0, 120) &&
+             isValidOptionalStringOrNull(data, 'riderPhone', 0, 32) &&
+             (!('pickupOtpVerified' in data) || data.pickupOtpVerified is bool) &&
+             (!('pickupOtpAttempts' in data) || data.pickupOtpAttempts is number) &&
              (!('stockReserved' in data) || data.stockReserved is bool);
     }
 
@@ -184,6 +199,8 @@ service cloud.firestore {
                  'riderName',
                  'riderPhone',
                  'riderDetails',
+                 'pickupOtp',
+                 'deliveryOtpVerified',
                  'shopIds',
                  'excludedShopIds',
                  'subOrderIds',
@@ -201,10 +218,17 @@ service cloud.firestore {
                'platformFeeTotal',
                'createdAt'
              ]) &&
-             isValidOptionalString(data, 'riderId', 1, 128) &&
-             isValidOptionalString(data, 'riderName', 0, 120) &&
-             isValidOptionalString(data, 'riderPhone', 0, 32) &&
-             isValidOptionalString(data, 'handoverAt', 1, 64) &&
+             isValidOptionalStringOrNull(data, 'riderId', 1, 128) &&
+             isValidOptionalStringOrNull(data, 'riderName', 0, 120) &&
+             isValidOptionalStringOrNull(data, 'riderPhone', 0, 32) &&
+             isValidOptionalStringOrNull(data, 'handoverAt', 1, 64) &&
+             isValidOptionalStringOrNull(data, 'acceptedAt', 1, 64) &&
+             isValidOptionalStringOrNull(data, 'preparingAt', 1, 64) &&
+             isValidOptionalStringOrNull(data, 'packedAt', 1, 64) &&
+             isValidOptionalStringOrNull(data, 'failureReason', 0, 500) &&
+             isValidOptionalStringOrNull(data, 'pickupOtp', 1, 32) &&
+             isValidOptionalStringOrNull(data, 'updatedAt', 1, 64) &&
+             (!('deliveryOtpVerified' in data) || data.deliveryOtpVerified is bool) &&
              (!('riderDetails' in data) || data.riderDetails == null || data.riderDetails is map);
     }
 
@@ -212,13 +236,13 @@ service cloud.firestore {
       let data = request.resource.data;
       return resource.data.isActive == true &&
              resource.data.status == 'online' &&
-             resource.data.currentOrderId == null &&
+             (!('currentOrderId' in resource.data) || resource.data.currentOrderId == null) &&
              data.diff(resource.data).affectedKeys()
                .hasOnly(['status', 'currentOrderId', 'currentAssignmentId', 'updatedAt']) &&
              data.status == 'busy' &&
              validStringLength(data.currentOrderId, 1, 128) &&
-             isValidOptionalString(data, 'currentAssignmentId', 1, 128) &&
-             isValidOptionalString(data, 'updatedAt', 1, 64);
+             isValidOptionalStringOrNull(data, 'currentAssignmentId', 1, 128) &&
+             isValidOptionalStringOrNull(data, 'updatedAt', 1, 64);
     }
 
     function isValidRiderSelfUpdate() {
@@ -236,9 +260,12 @@ service cloud.firestore {
                .hasOnly([
                  'status',
                  'location',
+                 'lat',
+                 'lng',
                  'fcmToken',
                  'lastLocationAt',
                  'lastLoginAt',
+                 'lastDeliveryCompletedAt',
                  'mustChangePassword',
                  'todayDeliveries',
                  'totalDeliveries',
@@ -246,13 +273,22 @@ service cloud.firestore {
                  'totalEarnings',
                  'unpaidBalance',
                  'cashToDeposit',
+                 'professionalismScore',
+                 'missedAssignmentsCount',
+                 'failedDeliveriesCount',
                  'currentOrderId',
                  'currentAssignmentId',
                  'updatedAt'
                ]) &&
              isValidOptionalString(data, 'status', 1, 64) &&
              (!('location' in data) || data.location == null || data.location is map) &&
+             (!('lat' in data) || data.lat == null || data.lat is number) &&
+             (!('lng' in data) || data.lng == null || data.lng is number) &&
              (!('fcmToken' in data) || data.fcmToken == null || validStringLength(data.fcmToken, 0, 512)) &&
+             isValidOptionalStringOrNull(data, 'lastLocationAt', 1, 64) &&
+             isValidOptionalStringOrNull(data, 'lastLoginAt', 1, 64) &&
+             isValidOptionalStringOrNull(data, 'lastDeliveryCompletedAt', 1, 64) &&
+             isValidOptionalStringOrNull(data, 'updatedAt', 1, 64) &&
              (!('mustChangePassword' in data) || data.mustChangePassword is bool) &&
              (!('todayDeliveries' in data) || data.todayDeliveries is number) &&
              (!('totalDeliveries' in data) || data.totalDeliveries is number) &&
@@ -260,6 +296,9 @@ service cloud.firestore {
              (!('totalEarnings' in data) || data.totalEarnings is number) &&
              (!('unpaidBalance' in data) || data.unpaidBalance is number) &&
              (!('cashToDeposit' in data) || data.cashToDeposit is number) &&
+             (!('professionalismScore' in data) || data.professionalismScore is number) &&
+             (!('missedAssignmentsCount' in data) || data.missedAssignmentsCount is number) &&
+             (!('failedDeliveriesCount' in data) || data.failedDeliveriesCount is number) &&
              (!('currentOrderId' in data) || data.currentOrderId == null || validStringLength(data.currentOrderId, 1, 128)) &&
              (!('currentAssignmentId' in data) || data.currentAssignmentId == null || validStringLength(data.currentAssignmentId, 1, 128));
     }
@@ -270,16 +309,30 @@ service cloud.firestore {
              data.diff(resource.data).affectedKeys()
                .hasOnly([
                  'status',
+                 'fulfillmentStage',
                  'paymentStatus',
+                 'deliveryOtpVerified',
+                 'deliveryOtpVerifiedAt',
+                 'timeline',
+                 'handoverAt',
                  'deliveredAt',
                  'deliveredDate',
                  'pickedUpAt',
                  'failureReason',
                  'updatedAt'
                ]) &&
-             isValidOptionalString(data, 'status', 1, 64) &&
-             isValidOptionalString(data, 'paymentStatus', 1, 64) &&
-             isValidOptionalString(data, 'failureReason', 0, 500);
+             isValidOptionalStringOrNull(data, 'status', 1, 64) &&
+             isValidOptionalStringOrNull(data, 'fulfillmentStage', 1, 64) &&
+             isValidOptionalStringOrNull(data, 'paymentStatus', 1, 64) &&
+             (!('deliveryOtpVerified' in data) || data.deliveryOtpVerified is bool) &&
+             isValidOptionalStringOrNull(data, 'deliveryOtpVerifiedAt', 1, 64) &&
+             (!('timeline' in data) || (data.timeline is list && data.timeline.size() <= 100) || data.timeline is map) &&
+             isValidOptionalStringOrNull(data, 'handoverAt', 1, 64) &&
+             isValidOptionalStringOrNull(data, 'deliveredAt', 1, 64) &&
+             isValidOptionalStringOrNull(data, 'deliveredDate', 1, 32) &&
+             isValidOptionalStringOrNull(data, 'pickedUpAt', 1, 64) &&
+             isValidOptionalStringOrNull(data, 'failureReason', 0, 500) &&
+             isValidOptionalStringOrNull(data, 'updatedAt', 1, 64);
     }
 
     function isValidShopLedgerEntry(data) {
@@ -405,6 +458,7 @@ service cloud.firestore {
                      !hasShopAccount();
       allow create: if isAdminUser() ||
                        (!hasShopAccount() &&
+                        !hasRiderAccount() &&
                         hasRequiredFields(request.resource.data, ['id', 'orderNumber', 'userId', 'items', 'bill', 'status', 'createdAt']));
       allow update: if isAdminUser() ||
                        (hasShopAccount() &&
@@ -437,7 +491,9 @@ service cloud.firestore {
                        (hasShopAccount() &&
                         isActiveShopOwner(shopId) &&
                         isValidShopOwnerUpdate()) ||
-                       (request.auth == null && isValidCheckoutStockReservationUpdate());
+                       (!hasShopAccount() &&
+                        !hasRiderAccount() &&
+                        isValidCheckoutStockReservationUpdate());
     }
 
     // 12. Sub-Orders Collection (Strict Shop Isolation)
@@ -589,6 +645,19 @@ service cloud.firestore {
     match /riderHotspots/{hotspotId} {
       allow read: if isAdminUser() || isRiderUser();
       allow write: if isAdminUser();
+    }
+
+    // 26. Order OTPs Collection
+    match /orderOtps/{otpDocId} {
+      allow read: if isAdminUser() || isShopUser() || (!hasRiderAccount() && !hasShopAccount());
+      allow create: if isAdminUser() || (!hasShopAccount() && !hasRiderAccount());
+      allow update: if isAdminUser() || isShopUser() || isRiderUser();
+      allow delete: if isAdminUser();
+    }
+
+    // 27. System Backups Collection
+    match /systemBackups/{backupId} {
+      allow read, write: if isAdminUser();
     }
 
     match /{document=**} {

@@ -1,10 +1,10 @@
 'use client';
 
 import React, { useEffect, useState } from 'react';
-import { Bike, CheckCircle2, Loader2, Save } from 'lucide-react';
+import { Bike, CheckCircle2, Download, Loader2, Save } from 'lucide-react';
 import { doc, onSnapshot } from 'firebase/firestore';
-import { db } from '@/lib/firebase';
-import { DEFAULT_RIDER_OPS_CONFIG, saveRiderOpsConfig } from '@/services/riderOpsService';
+import { auth, db } from '@/lib/firebase';
+import { DEFAULT_RIDER_OPS_CONFIG, exportSystemBackupSnapshot, saveRiderOpsConfig } from '@/services/riderOpsService';
 import { RiderOpsConfig } from '@/types';
 
 const DAY_LABELS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
@@ -14,6 +14,23 @@ export const RiderMasterSettingsCard: React.FC = () => {
   const [zonesText, setZonesText] = useState(DEFAULT_RIDER_OPS_CONFIG.zones.join(', '));
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
+  const [backingUp, setBackingUp] = useState(false);
+
+  const handleExportBackup = async () => {
+    setBackingUp(true);
+    try {
+      const snap = await exportSystemBackupSnapshot(auth.currentUser?.email || 'admin@gozi.app');
+      const blob = new Blob([JSON.stringify(snap, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `gozi-backup-${snap.createdAt.slice(0, 10)}.json`;
+      a.click();
+      URL.revokeObjectURL(url);
+    } finally {
+      setBackingUp(false);
+    }
+  };
 
   useEffect(() => {
     const unsub = onSnapshot(doc(db, 'settings', 'riderConfig'), (snap) => {
@@ -266,7 +283,17 @@ export const RiderMasterSettingsCard: React.FC = () => {
         />
       </div>
 
-      <div className="flex justify-end">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <button
+          type="button"
+          onClick={handleExportBackup}
+          disabled={backingUp}
+          className="flex items-center gap-2 px-4 py-2.5 bg-slate-900 hover:bg-slate-800 text-white text-xs font-black rounded-xl transition disabled:opacity-50"
+        >
+          {backingUp ? <Loader2 size={14} className="animate-spin" /> : <Download size={14} />}
+          <span>{backingUp ? 'Exporting Backup...' : 'Export System JSON Backup'}</span>
+        </button>
+
         <button
           type="submit"
           disabled={saving}

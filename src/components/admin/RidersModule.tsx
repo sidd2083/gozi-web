@@ -39,7 +39,7 @@ import {
 } from '@/services/riderAuthService';
 import { DEFAULT_RIDER_OPS_CONFIG } from '@/services/riderOpsService';
 import { uploadImageDirect } from '@/services/uploadService';
-import { Rider, RiderPayoutRecord, RiderStatus, RiderType } from '@/types';
+import { Rider, RiderPayoutRecord, RiderStatus, RiderType, RiderVehicleType } from '@/types';
 import {
   RiderCashAndPenaltiesPanel,
   RiderLiveMapAndConfigPanel,
@@ -70,6 +70,7 @@ export const RidersModule: React.FC<RidersModuleProps> = ({ onOnlineCountChange 
   const [addressInput, setAddressInput] = useState('Hetauda');
   const [zoneInput, setZoneInput] = useState('Hetauda Central');
   const [vehicleInput, setVehicleInput] = useState('');
+  const [vehicleTypeInput, setVehicleTypeInput] = useState<RiderVehicleType>('BIKE');
   const [usernameInput, setUsernameInput] = useState('');
   const [tempPassInput, setTempPassInput] = useState('');
   const [riderTypeInput, setRiderTypeInput] = useState<RiderType>('PART_TIME');
@@ -114,6 +115,7 @@ export const RidersModule: React.FC<RidersModuleProps> = ({ onOnlineCountChange 
     setAddressInput('Hetauda');
     setZoneInput('Hetauda Central');
     setVehicleInput('');
+    setVehicleTypeInput('BIKE');
     setUsernameInput('');
     setTempPassInput('');
     setRiderTypeInput('PART_TIME');
@@ -137,6 +139,7 @@ export const RidersModule: React.FC<RidersModuleProps> = ({ onOnlineCountChange 
     setAddressInput(r.address || 'Hetauda');
     setZoneInput(r.zone || 'Hetauda Central');
     setVehicleInput(r.vehicleNumber || '');
+    setVehicleTypeInput(r.vehicleType || 'BIKE');
     setUsernameInput(r.username || r.loginId || '');
     setTempPassInput('');
     setRiderTypeInput(r.riderType || 'PART_TIME');
@@ -204,6 +207,8 @@ export const RidersModule: React.FC<RidersModuleProps> = ({ onOnlineCountChange 
           address: addressInput.trim(),
           zone: zoneInput,
           vehicleNumber: vehicleInput.trim(),
+          vehicleType: vehicleTypeInput,
+          maxDeliveryDistanceKm: vehicleTypeInput === 'CYCLE' ? 2 : 12,
           riderType: riderTypeInput,
           monthlySalary: Number(salaryInput),
           shiftStartTime: shiftStartInput,
@@ -239,6 +244,8 @@ export const RidersModule: React.FC<RidersModuleProps> = ({ onOnlineCountChange 
           address: addressInput.trim(),
           zone: zoneInput,
           vehicleNumber: vehicleInput.trim(),
+          vehicleType: vehicleTypeInput,
+          maxDeliveryDistanceKm: vehicleTypeInput === 'CYCLE' ? 2 : 12,
           riderType: riderTypeInput,
           commissionType: 'percentage',
           commissionRate: Number(partTimePctInput),
@@ -760,14 +767,22 @@ export const RidersModule: React.FC<RidersModuleProps> = ({ onOnlineCountChange 
               </div>
             )}
 
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-3 gap-2">
               <select
                 value={riderTypeInput}
                 onChange={(e) => setRiderTypeInput(e.target.value as RiderType)}
                 className="px-3 py-2 text-xs font-bold border rounded-xl bg-white"
               >
-                <option value="PART_TIME">Part-Time (Slots + Fee Share)</option>
-                <option value="FULL_TIME">Full-Time (Shift + Fixed Salary)</option>
+                <option value="PART_TIME">Part-Time</option>
+                <option value="FULL_TIME">Full-Time</option>
+              </select>
+              <select
+                value={vehicleTypeInput}
+                onChange={(e) => setVehicleTypeInput(e.target.value as RiderVehicleType)}
+                className="px-3 py-2 text-xs font-bold border rounded-xl bg-white"
+              >
+                <option value="BIKE">Bike</option>
+                <option value="CYCLE">Cycle (Max 2km)</option>
               </select>
               <select
                 value={zoneInput}

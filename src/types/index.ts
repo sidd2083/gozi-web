@@ -4,6 +4,19 @@
 
 // Exact cross-app Order Lifecycle Statuses (backward-compatible + multi-shop stages)
 export type OrderStatus =
+  | 'pending_admin_approval'
+  | 'processing'
+  | 'partially_accepted'
+  | 'shops_preparing'
+  | 'ready_for_pickup'
+  | 'assigned'
+  | 'rider_accepted'
+  | 'pickup_in_progress'
+  | 'partially_picked_up'
+  | 'out_for_delivery'
+  | 'delivery_verification_pending'
+  | 'partially_cancelled'
+  | 'requires_admin_attention'
   | 'pending'
   | 'placed'
   | 'finding_shops'
@@ -146,6 +159,9 @@ export interface Order {
   failureReason?: string;
   idempotencyKey?: string;
   cancelReason?: string;
+  customerDeliveryOtp?: string;
+  deliveryOtpVerified?: boolean;
+  deliveryOtpVerifiedAt?: string;
   timeline?: OrderTimelineEvent[];
   assignmentAttempts?: AssignmentAttempt[];
   placedAt?: any;
@@ -230,6 +246,7 @@ export interface Product {
 
 export type RiderStatus = 'online' | 'busy' | 'offline' | 'on_break';
 export type RiderType = 'FULL_TIME' | 'PART_TIME';
+export type RiderVehicleType = 'BIKE' | 'CYCLE';
 export type CommissionType = 'fixed' | 'percentage';
 
 export interface RiderPayoutRecord {
@@ -252,7 +269,11 @@ export interface Rider {
   address: string; // Hetauda ward/area
   zone?: string; // Assigned operating zone e.g. "Hetauda Central"
   vehicleNumber: string; // e.g. "Na 45 Pa 6789"
+  vehicleType?: RiderVehicleType; // 'BIKE' | 'CYCLE'
+  maxDeliveryDistanceKm?: number; // e.g. 2 for CYCLE
   riderType?: RiderType; // 'FULL_TIME' | 'PART_TIME'
+  dailyDeliveryTarget?: number; // Default 12 for FULL_TIME
+  lastDeliveryCompletedAt?: string; // ISO timestamp for 5-min soft cooldown
   
   // Legacy fields (kept optional for backward compatibility; never write plaintext passwords)
   loginId?: string;
@@ -503,6 +524,9 @@ export interface SubOrder {
   subtotal: number;
   platformFee: number;
   shopEarnings: number;
+  pickupOtp?: string;
+  pickupOtpVerified?: boolean;
+  pickupOtpVerifiedAt?: string;
   specialInstructions?: string;
   status: SubOrderStatus;
   rejectReason?: string;
@@ -703,9 +727,11 @@ export interface RiderAssignment {
   riderName: string;
   riderPhone: string;
   riderType: RiderType;
+  vehicleType?: RiderVehicleType;
   zone: string;
   shopNames: string[];
   pickupStops: PickupStop[];
+  pickupOtps?: Record<string, { otp: string; verified: boolean; verifiedAt?: string }>;
   customerName: string;
   customerPhone: string;
   customerAddress: string;
@@ -713,6 +739,10 @@ export interface RiderAssignment {
   dropoffLng: number;
   deliveryCharge?: number; // Admin/internal only — never display to rider
   distanceKm?: number;
+  plannedRouteDistanceKm?: number;
+  pickupCount?: number;
+  cooldownApplied?: boolean;
+  payoutStatus?: 'offered' | 'accepted' | 'earned' | 'payable' | 'paid' | 'reversed';
   riderEstimatedEarning: number;
   payoutBreakdown?: {
     baseRs: number;

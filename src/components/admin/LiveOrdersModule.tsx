@@ -43,10 +43,12 @@ import {
 } from '@/services/orderTransactionService';
 import {
   adminReassignSubOrderToShopTx,
+  approveOrderAndDiscoverShopsTx,
   assignRiderToClusterOrderTx,
   markOrderFailedTx,
   markSubOrderDeliveredTx,
   processPendingSubOrderTimeoutsAndClosures,
+  rejectOrderByAdminTx,
   riderPickupSubOrderTx,
 } from '@/services/orderRoutingService';
 import {
@@ -665,6 +667,30 @@ export const LiveOrdersModule: React.FC<LiveOrdersModuleProps> = ({
     }
   };
 
+  const handleApproveOrder = async (order: Order) => {
+    try {
+      setIsProcessing(true);
+      await withLoading(() => approveOrderAndDiscoverShopsTx(order.id, actorEmail));
+    } catch (err: any) {
+      alert(err?.message || 'Failed to approve order and discover shops');
+    } finally {
+      setIsProcessing(false);
+    }
+  };
+
+  const handleRejectOrderByAdmin = async (order: Order) => {
+    const reason = window.prompt('Reason for rejecting order:', 'Items unavailable');
+    if (reason === null) return;
+    try {
+      setIsProcessing(true);
+      await withLoading(() => rejectOrderByAdminTx(order.id, reason, actorEmail));
+    } catch (err: any) {
+      alert(err?.message || 'Failed to reject order');
+    } finally {
+      setIsProcessing(false);
+    }
+  };
+
   const handleCancelOrder = async () => {
     if (!cancelModalOrder || !cancelReasonText.trim()) return;
     try {
@@ -1147,6 +1173,26 @@ export const LiveOrdersModule: React.FC<LiveOrdersModuleProps> = ({
 
                 {/* Clean Card Actions */}
                 <div className="space-y-2 pt-1 border-t border-gray-100">
+                  {order.status === 'pending_admin_approval' && (
+                    <div className="grid grid-cols-2 gap-2">
+                      <button
+                        onClick={() => handleApproveOrder(order)}
+                        disabled={isProcessing}
+                        className="py-2.5 px-3 bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs rounded-xl transition flex items-center justify-center gap-1"
+                      >
+                        <CheckCircle size={14} />
+                        <span>Approve & Route</span>
+                      </button>
+                      <button
+                        onClick={() => handleRejectOrderByAdmin(order)}
+                        disabled={isProcessing}
+                        className="py-2.5 px-3 bg-red-100 hover:bg-red-200 text-red-700 font-bold text-xs rounded-xl transition flex items-center justify-center gap-1"
+                      >
+                        <span>Reject</span>
+                      </button>
+                    </div>
+                  )}
+
                   {order.status === 'needs_admin_intervention' && (
                     <button
                       onClick={() => setSelectedOrderId(order.id)}

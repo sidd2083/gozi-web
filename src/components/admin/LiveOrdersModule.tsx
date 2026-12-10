@@ -42,6 +42,7 @@ import {
   cancelOrderTx,
 } from '@/services/orderTransactionService';
 import {
+  adminConfirmShopByPhoneTx,
   adminReassignSubOrderToShopTx,
   approveOrderAndDiscoverShopsTx,
   assignRiderToClusterOrderTx,
@@ -1416,6 +1417,39 @@ export const LiveOrdersModule: React.FC<LiveOrdersModuleProps> = ({
                     )}
 
                     <div className="flex flex-wrap gap-2 pt-1">
+                      {(sub.status === 'PENDING_ACCEPTANCE' || sub.status === 'AWAITING_ADMIN_CONTACT') && (
+                        <>
+                          {sub.shopPhone && (
+                            <a
+                              href={`tel:${sub.shopPhone}`}
+                              className="px-2.5 py-1 rounded-lg bg-blue-600 text-white text-[11px] font-bold inline-flex items-center gap-1"
+                            >
+                              <Phone size={12} />
+                              Call Shop ({sub.shopPhone})
+                            </a>
+                          )}
+                          <button
+                            disabled={isProcessing}
+                            onClick={async () => {
+                              try {
+                                setIsProcessing(true);
+                                await withLoading(() =>
+                                  adminConfirmShopByPhoneTx({ subOrderId: sub.id, actorEmail })
+                                );
+                              } catch (err: any) {
+                                alert(err?.message || 'Phone confirmation failed');
+                              } finally {
+                                setIsProcessing(false);
+                              }
+                            }}
+                            className="px-2.5 py-1 rounded-lg bg-emerald-600 text-white text-[11px] font-bold inline-flex items-center gap-1"
+                          >
+                            <CheckCircle size={12} />
+                            Confirm by Phone
+                          </button>
+                        </>
+                      )}
+
                       {!['DELIVERED', 'PICKED_UP', 'CANCELLED'].includes(sub.status) && (
                         <button
                           onClick={() => {

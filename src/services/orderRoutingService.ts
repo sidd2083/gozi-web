@@ -4,6 +4,7 @@ import {
   getDocs,
   query,
   runTransaction,
+  updateDoc,
   where,
 } from 'firebase/firestore';
 import { db } from '@/lib/firebase';
@@ -42,7 +43,7 @@ export const DEFAULT_ROUTING_CONFIG: NonNullable<AppConfig['routingConfig']> = {
   maxDeliveryTimeMinutes: 15,
   maxShopsPerOrder: 3,
   maxRiderDetourKm: 1.5,
-  shopAcceptanceTimeoutSeconds: 120,
+  shopAcceptanceTimeoutSeconds: 60,
 };
 
 function todayKey(): string {
@@ -899,21 +900,125 @@ export async function processPendingSubOrderTimeoutsAndClosures(
         console.warn('Failed invalidating closed-shop pending sub-order:', sub.id, e);
       }
     } else if (isExpired) {
+      // Phase 3: 1-minute timeout -> DO NOT auto-send to another shop!
+      // Move to AWAITING_ADMIN_CONTACT so Admin can call the shop directly.
       try {
-        await rejectSubOrderTx(
-          sub.id,
-          'Shop acceptance timeout expired without response',
-          actorUid,
-          'FAILED'
-        );
+        await markSubOrderAwaitingAdminContactTx(sub.id, actorUid);
         processed++;
       } catch (e) {
-        console.warn('Failed expiring timed-out sub-order:', sub.id, e);
+        console.warn('Failed marking sub-order awaiting admin contact:', sub.id, e);
       }
     }
   }
 
   return processed;
+}
+
+/**
+ * Marks a timed-out sub-order as AWAITING_ADMIN_CONTACT so Admin can call the shop
+ * instead of silently losing the order or reassigning without confirmation.
+ */
+export async function markSubOrderAwaitingAdminContactTx(
+  subOrderId: string,
+  actorUid = 'admin-monitor'
+): Promise<void> {
+  const now = new Date().toISOString();
+  let parentOrderId = '';
+  let shopName = '';
+  let subNum = '';
+
+  await runTransaction(db, async (tx) => {
+    const subRef = doc(db, 'subOrders', subOrderId);
+    const subSnap = await tx.get(subRef);
+    if (!subSnap.exists()) return;
+    const sub = subSnap.data() as SubOrder;
+    if (sub.status !== 'PENDING_ACCEPTANCE') return;
+
+    parentOrderId = sub.parentOrderId;
+    shopName = sub.shopName;
+    subNum = sub.subOrderNumber;
+
+    tx.update(subRef, {
+      status: 'AWAITING_ADMIN_CONTACT',
+      updatedAt: now,
+    });
+
+    const parentRef = doc(db, 'orders', sub.parentOrderId);
+    const parentSnap = await tx.get(parentRef);
+    if (parentSnap.exists()) {
+      const parent = parentSnap.data() as Order;
+      const timeline = Array.isArray(parent.timeline) ? [...parent.timeline] : [];
+      timeline.push({
+        status: 'awaiting_admin_contact',
+        stage: 'WAITING_FOR_SHOP_ACCEPTANCE',
+        title: 'Shop Response Timeout (1 min)',
+        description: `${shopName} (#${subNum}) did not respond in 1 minute. Admin call required.`,
+        actor: actorUid,
+        at: now,
+      });
+      tx.update(parentRef, {
+        status: 'awaiting_admin_contact',
+        timeline,
+        updatedAt: now,
+      });
+    }
+  });
+}
+
+/**
+ * Admin calls the unresponsive shop and confirms they can fulfill the order.
+ * Authorizes acceptance with Admin ID & timestamp and triggers dispatch if all shops confirmed.
+ */
+export async function adminConfirmShopByPhoneTx(params: {
+  subOrderId: string;
+  actorEmail: string;
+}): Promise<void> {
+  const now = new Date().toISOString();
+  let parentOrderId = '';
+
+  await runTransaction(db, async (tx) => {
+    const subRef = doc(db, 'subOrders', params.subOrderId);
+    const subSnap = await tx.get(subRef);
+    if (!subSnap.exists()) throw new Error('Sub-order not found');
+    const sub = subSnap.data() as SubOrder;
+    parentOrderId = sub.parentOrderId;
+
+    tx.update(subRef, {
+      status: 'ACCEPTED',
+      acceptedAt: now,
+      manualConfirmedBy: params.actorEmail,
+      manualConfirmedAt: now,
+      updatedAt: now,
+    });
+
+    writeAuditLogTx(tx, {
+      actorEmail: params.actorEmail,
+      action: 'ADMIN_PHONE_CONFIRM_SHOP',
+      targetType: 'subOrder',
+      targetId: params.subOrderId,
+      details: `Admin confirmed ${sub.shopName} (#${sub.subOrderNumber}) by phone.`,
+    });
+  });
+
+  if (parentOrderId) {
+    const subsSnap = await getDocs(
+      query(collection(db, 'subOrders'), where('parentOrderId', '==', parentOrderId))
+    );
+    const active = subsSnap.docs
+      .map((d) => d.data() as SubOrder)
+      .filter((s) => s.status !== 'REJECTED' && s.status !== 'CANCELLED' && s.status !== 'FAILED');
+    const allConfirmed = active.every(
+      (s) => s.status !== 'PENDING_ACCEPTANCE' && s.status !== 'AWAITING_ADMIN_CONTACT'
+    );
+    await updateDoc(doc(db, 'orders', parentOrderId), {
+      status: allConfirmed ? 'all_shops_confirmed' : 'partially_accepted',
+      updatedAt: now,
+    }).catch(() => {});
+
+    if (allConfirmed) {
+      await assignRiderToClusterOrderTx(parentOrderId, undefined, params.actorEmail).catch(() => {});
+    }
+  }
 }
 
 /**
@@ -1880,10 +1985,12 @@ export async function assignRiderToClusterOrderTx(
       throw new Error('No accepted shop sub-orders exist for this order yet.');
     }
 
-    const unaccepted = activeSubs.find((s) => s.status === 'PENDING_ACCEPTANCE');
+    const unaccepted = activeSubs.find(
+      (s) => s.status === 'PENDING_ACCEPTANCE' || s.status === 'AWAITING_ADMIN_CONTACT'
+    );
     if (unaccepted) {
       throw new Error(
-        `Shop "${unaccepted.shopName}" has not accepted #${unaccepted.subOrderNumber} yet.`
+        `Shop "${unaccepted.shopName}" has not confirmed #${unaccepted.subOrderNumber} yet (${unaccepted.status}). All shops must confirm before dispatch.`
       );
     }
 
@@ -1959,6 +2066,19 @@ export async function assignRiderToClusterOrderTx(
     const assignmentRef = doc(collection(db, 'riderAssignments'));
     const ackTimeoutSec = toSafePositiveInt(riderCfg.assignmentAckTimeoutSeconds, 120);
     const ackDeadline = new Date(Date.now() + ackTimeoutSec * 1000).toISOString();
+    const sharedPickupOtp =
+      parent.parentPickupOtp ||
+      activeSubs[0]?.pickupOtp ||
+      String(Math.floor(100000 + Math.random() * 900000));
+    const pickupOtps: Record<string, { otp: string; verified: boolean; verifiedAt?: string }> = {};
+    activeSubs.forEach((s) => {
+      pickupOtps[s.shopId] = {
+        otp: sharedPickupOtp,
+        verified: Boolean(s.pickupOtpVerified),
+        ...(s.pickupOtpVerifiedAt ? { verifiedAt: s.pickupOtpVerifiedAt } : {}),
+      };
+    });
+
     const assignmentDoc: RiderAssignment = {
       id: assignmentRef.id,
       orderId: parentOrderId,
@@ -1967,6 +2087,7 @@ export async function assignRiderToClusterOrderTx(
       riderName: chosen.name,
       riderPhone: chosen.phone,
       riderType: chosen.riderType || 'PART_TIME',
+      vehicleType: chosen.vehicleType || 'BIKE',
       zone: chosen.zone || 'Hetauda Central',
       shopNames: activeSubs.map((s) => s.shopName),
       pickupStops: activeSubs.map((s) => ({
@@ -1980,6 +2101,9 @@ export async function assignRiderToClusterOrderTx(
         subOrderNumber: s.subOrderNumber,
         status: s.status,
       })),
+      parentPickupOtp: sharedPickupOtp,
+      pickupOtps,
+      payoutStatus: 'offered',
       customerName: parent.customerName || 'Customer',
       customerPhone: parent.customerPhone || '',
       customerAddress: parent.deliveryAddress?.fullAddress || 'Hetauda',
@@ -2245,7 +2369,9 @@ export async function approveOrderAndDiscoverShopsTx(
     }
 
     const now = new Date().toISOString();
-    const deadline = new Date(Date.now() + (DEFAULT_ROUTING_CONFIG.shopAcceptanceTimeoutSeconds || 120) * 1000).toISOString();
+    const deadline = new Date(Date.now() + (DEFAULT_ROUTING_CONFIG.shopAcceptanceTimeoutSeconds || 60) * 1000).toISOString();
+    // Phase 7: ONE 6-digit Pickup OTP for the entire parent order
+    const parentPickupOtp = String(Math.floor(100000 + Math.random() * 900000));
     const subOrderIds: string[] = [];
     const shopIds: string[] = [];
     const pickupStops: any[] = [];
@@ -2254,7 +2380,7 @@ export async function approveOrderAndDiscoverShopsTx(
     for (let i = 0; i < cluster.stops.length; i++) {
       const stop = cluster.stops[i];
       const subId = `SUB-${order.id}-${i + 1}`;
-      const pickupOtp = String(Math.floor(1000 + Math.random() * 9000));
+      const pickupOtp = parentPickupOtp;
       const mappedItems: SubOrderItem[] = stop.items.map((it) => ({
         productId: it.product.id,
         name: it.product.name,
@@ -2341,6 +2467,7 @@ export async function approveOrderAndDiscoverShopsTx(
     tx.update(orderRef, stripUndefinedDeep({
       status: 'processing',
       fulfillmentStage: 'WAITING_FOR_SHOP_ACCEPTANCE',
+      parentPickupOtp,
       shopIds,
       subOrderIds,
       pickupStops,

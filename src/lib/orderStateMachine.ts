@@ -20,7 +20,8 @@ export function isOrderActive(status?: string | null): boolean {
 }
 
 export const ALLOWED_SUB_ORDER_TRANSITIONS: Record<SubOrderStatus, SubOrderStatus[]> = {
-  PENDING_ACCEPTANCE: ['ACCEPTED', 'REJECTED', 'CANCELLED', 'FAILED'],
+  PENDING_ACCEPTANCE: ['AWAITING_ADMIN_CONTACT', 'ACCEPTED', 'REJECTED', 'CANCELLED', 'FAILED'],
+  AWAITING_ADMIN_CONTACT: ['ACCEPTED', 'REJECTED', 'CANCELLED', 'FAILED'],
   ACCEPTED: ['PREPARING', 'PACKED', 'REJECTED', 'CANCELLED', 'FAILED'],
   PREPARING: ['PACKED', 'CANCELLED', 'FAILED'],
   PACKED: ['ASSIGNED_TO_RIDER', 'CANCELLED', 'FAILED'],
@@ -81,8 +82,11 @@ export function deriveParentOrderState(subOrders: SubOrder[]): {
   if (active.some((s) => s.status === 'PREPARING' || s.status === 'PACKED')) {
     return { status: 'shops_preparing', fulfillmentStage: 'PREPARING' };
   }
+  if (active.some((s) => s.status === 'AWAITING_ADMIN_CONTACT')) {
+    return { status: 'awaiting_admin_contact', fulfillmentStage: 'WAITING_FOR_SHOP_ACCEPTANCE' };
+  }
   if (active.every((s) => s.status === 'ACCEPTED')) {
-    return { status: 'shop_accepted', fulfillmentStage: 'SHOP_ACCEPTED' };
+    return { status: 'all_shops_confirmed', fulfillmentStage: 'SHOP_ACCEPTED' };
   }
   if (active.some((s) => s.status === 'ACCEPTED')) {
     return { status: 'partially_accepted', fulfillmentStage: 'SHOP_ACCEPTED' };

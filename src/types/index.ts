@@ -6,6 +6,11 @@
 export type OrderStatus =
   | 'pending_admin_approval'
   | 'pending_shop_acceptance'
+  | 'awaiting_admin_contact'
+  | 'requires_alternative_shop'
+  | 'all_shops_confirmed'
+  | 'awaiting_rider'
+  | 'ready_for_delivery'
   | 'processing'
   | 'partially_accepted'
   | 'shops_preparing'
@@ -166,6 +171,7 @@ export interface Order {
   idempotencyKey?: string;
   cancelReason?: string;
   customerDeliveryOtp?: string;
+  parentPickupOtp?: string;
   deliveryOtpVerified?: boolean;
   deliveryOtpVerifiedAt?: string;
   adminApprovalStatus?: 'PENDING' | 'APPROVED' | 'REJECTED';
@@ -475,6 +481,7 @@ export interface Shop {
 
 export type SubOrderStatus =
   | 'PENDING_ACCEPTANCE'
+  | 'AWAITING_ADMIN_CONTACT'
   | 'ACCEPTED'
   | 'PREPARING'
   | 'PACKED'
@@ -738,6 +745,7 @@ export interface RiderAssignment {
   zone: string;
   shopNames: string[];
   pickupStops: PickupStop[];
+  parentPickupOtp?: string;
   pickupOtps?: Record<string, { otp: string; verified: boolean; verifiedAt?: string }>;
   customerName: string;
   customerPhone: string;

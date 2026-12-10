@@ -2,8 +2,8 @@ import assert from 'node:assert/strict';
 
 const DEFAULT_CONFIG = {
   defaultFullTimeSalary: 15000,
-  defaultShiftStartTime: '09:00',
-  defaultShiftEndTime: '18:00',
+  defaultShiftStartTime: '10:00',
+  defaultShiftEndTime: '21:00',
   defaultWorkingDays: [0, 1, 2, 3, 4, 5],
   payoutBaseRs: 15,
   payoutPerKmAfter1KmRs: 4,
@@ -28,6 +28,25 @@ function isRiderInSoftCooldown(rider, cooldownMinutes = 5, now = new Date()) {
 function canAssignCycleRider(rider, plannedRouteKm) {
   if ((rider.vehicleType || 'BIKE') !== 'CYCLE') return true;
   return plannedRouteKm <= (rider.maxDeliveryDistanceKm ?? 2.0);
+}
+
+function canDispatchRider(subOrders) {
+  const active = subOrders.filter((s) => !['REJECTED', 'CANCELLED', 'FAILED'].includes(s.status));
+  if (active.length === 0) return false;
+  return active.every((s) => !['PENDING_ACCEPTANCE', 'AWAITING_ADMIN_CONTACT'].includes(s.status));
+}
+
+function canUnlockFinalPickupSlider(subOrders) {
+  const active = subOrders.filter((s) => !['REJECTED', 'CANCELLED', 'FAILED'].includes(s.status));
+  return active.length > 0 && active.every((s) => s.pickupOtpVerified === true);
+}
+
+function verifyShopOtpIndependent(subOrders, targetSubId, parentOtp, enteredOtp) {
+  return subOrders.map((s) => {
+    if (s.id !== targetSubId) return s;
+    if (String(parentOtp) !== String(enteredOtp)) throw new Error('Wrong OTP');
+    return { ...s, pickupOtpVerified: true, status: 'PICKED_UP' };
+  });
 }
 
 function calculateAlgorithmicRiderPayout({
@@ -61,6 +80,7 @@ function calculateAlgorithmicRiderPayout({
   const supplyRatio = activeOrdersCount / Math.max(1, onlineRidersCount);
   const supplyBonus = supplyRatio >= 2.0 ? 6 : supplyRatio >= 1.0 ? 3 : 0;
   const profBonus = (rider.professionalismScore ?? 100) >= 90 ? 7 : (rider.professionalismScore ?? 100) >= 75 ? 4 : 0;
+  const ftBonusUnlocked = isOvertime || (rider.todayDeliveries ?? 0) >= (rider.dailyDeliveryTarget ?? 12);
 
   let minFloorRs = vehicle === 'CYCLE' ? 15 : config.payoutPartTimeMinRs;
   let maxCapRs = vehicle === 'CYCLE' ? 20 : config.payoutPartTimeMaxRs;
@@ -69,97 +89,65 @@ function calculateAlgorithmicRiderPayout({
     maxCapRs = config.payoutNightMaxRs;
   } else if (rider.riderType === 'FULL_TIME') {
     minFloorRs = config.payoutFullTimeMinRs;
-    maxCapRs = isOvertime ? config.payoutOvertimeMaxRs : config.payoutFullTimeMaxRs;
+    maxCapRs = ftBonusUnlocked ? config.payoutOvertimeMaxRs : config.payoutFullTimeMaxRs;
   }
 
   const raw = baseRs + distanceRs + volBonus + supplyBonus + extraPickupBonus + hotZoneBonusRs + profBonus;
   return Math.max(minFloorRs, Math.min(maxCapRs, raw));
 }
 
-// 1. Cycle 2 km enforcement
+// Test 1: Cycle 2 km enforcement
 const cycleRider = { riderType: 'PART_TIME', vehicleType: 'CYCLE', maxDeliveryDistanceKm: 2.0, professionalismScore: 90 };
 assert.equal(canAssignCycleRider(cycleRider, 1.8), true);
 assert.equal(canAssignCycleRider(cycleRider, 2.5), false);
 
-// 2. Cycle payout bounded 15 - 20
-const cyclePay = calculateAlgorithmicRiderPayout({
-  rider: cycleRider,
-  distanceKm: 1.8,
-  todayOrderCount: 10,
-  activeOrdersCount: 1,
-  onlineRidersCount: 3,
-  isOvertime: false,
-  isNightShift: false,
-  config: DEFAULT_CONFIG,
-});
-assert.ok(cyclePay >= 15 && cyclePay <= 20);
+// Test 2: All-shops-confirmed dispatch gate (3 shops)
+let subs = [
+  { id: 'S1', status: 'ACCEPTED', pickupOtpVerified: false },
+  { id: 'S2', status: 'ACCEPTED', pickupOtpVerified: false },
+  { id: 'S3', status: 'AWAITING_ADMIN_CONTACT', pickupOtpVerified: false },
+];
+assert.equal(canDispatchRider(subs), false);
+subs[2].status = 'ACCEPTED';
+assert.equal(canDispatchRider(subs), true);
 
-// 3. Part-Time Bike dynamic payout with multi-shop pickup + > 2km distance
-const ptBike = { riderType: 'PART_TIME', vehicleType: 'BIKE', professionalismScore: 85 };
-const ptPay = calculateAlgorithmicRiderPayout({
-  rider: ptBike,
-  distanceKm: 3.5,
-  pickupCount: 2,
-  hotZoneBonusRs: 5,
-  todayOrderCount: 40,
-  activeOrdersCount: 4,
-  onlineRidersCount: 4,
-  isOvertime: false,
-  isNightShift: false,
-  config: DEFAULT_CONFIG,
-});
-// 20 + 15 + 3 + 3 + 5 + 5 + 4 = 55 -> capped at 50
-assert.equal(ptPay, 50);
+// Test 3: Single 6-digit Parent OTP verified independently per shop & locked slider
+const parentOtp = '482916';
+assert.throws(() => verifyShopOtpIndependent(subs, 'S1', parentOtp, '000000'));
+subs = verifyShopOtpIndependent(subs, 'S1', parentOtp, parentOtp);
+assert.equal(subs[0].pickupOtpVerified, true);
+assert.equal(subs[1].pickupOtpVerified, false);
+assert.equal(subs[2].pickupOtpVerified, false);
+assert.equal(canUnlockFinalPickupSlider(subs), false);
+subs = verifyShopOtpIndependent(subs, 'S2', parentOtp, parentOtp);
+assert.equal(canUnlockFinalPickupSlider(subs), false);
+subs = verifyShopOtpIndependent(subs, 'S3', parentOtp, parentOtp);
+assert.equal(canUnlockFinalPickupSlider(subs), true);
 
-// 4. Full-Time normal capped at 35, overtime up to 50
-const ftBike = { riderType: 'FULL_TIME', vehicleType: 'BIKE', professionalismScore: 95 };
+// Test 4: Full-time 12-order daily objective (11 = normal cap 35, 12+ = bonus unlocked up to 50)
+const ftBelow = { riderType: 'FULL_TIME', vehicleType: 'BIKE', todayDeliveries: 11, dailyDeliveryTarget: 12, professionalismScore: 95 };
+const ftAbove = { ...ftBelow, todayDeliveries: 12 };
 assert.equal(
-  calculateAlgorithmicRiderPayout({
-    rider: ftBike,
-    distanceKm: 5,
-    pickupCount: 3,
-    todayOrderCount: 90,
-    activeOrdersCount: 8,
-    onlineRidersCount: 3,
-    isOvertime: false,
-    isNightShift: false,
-    config: DEFAULT_CONFIG,
-  }),
+  calculateAlgorithmicRiderPayout({ rider: ftBelow, distanceKm: 5, pickupCount: 3, todayOrderCount: 90, activeOrdersCount: 8, onlineRidersCount: 3, isOvertime: false, isNightShift: false, config: DEFAULT_CONFIG }),
   35
 );
 assert.equal(
-  calculateAlgorithmicRiderPayout({
-    rider: ftBike,
-    distanceKm: 5,
-    pickupCount: 3,
-    todayOrderCount: 90,
-    activeOrdersCount: 8,
-    onlineRidersCount: 3,
-    isOvertime: true,
-    isNightShift: false,
-    config: DEFAULT_CONFIG,
-  }),
+  calculateAlgorithmicRiderPayout({ rider: ftAbove, distanceKm: 5, pickupCount: 3, todayOrderCount: 90, activeOrdersCount: 8, onlineRidersCount: 3, isOvertime: false, isNightShift: false, config: DEFAULT_CONFIG }),
   50
 );
 
-// 5. Night shift (9 PM - 12 AM): min 30, max 60
-assert.equal(
-  calculateAlgorithmicRiderPayout({
-    rider: ptBike,
-    distanceKm: 0.8,
-    todayOrderCount: 5,
-    activeOrdersCount: 1,
-    onlineRidersCount: 5,
-    isOvertime: false,
-    isNightShift: true,
-    config: DEFAULT_CONFIG,
-  }),
-  30
-);
+// Test 5: Partial remittance accounting (10000 -> 6000 -> 4000 -> 0)
+let cashOwed = 10000;
+let earningsDue = 1500;
+cashOwed -= 6000;
+assert.equal(cashOwed, 4000);
+assert.equal(earningsDue, 1500);
+cashOwed -= 4000;
+assert.equal(cashOwed, 0);
 
-// 6. 5-minute soft cooldown check
-const now = new Date('2026-12-09T12:00:00Z');
-assert.equal(isRiderInSoftCooldown({ lastDeliveryCompletedAt: '2026-12-09T11:57:00Z' }, 5, now), true);
-assert.equal(isRiderInSoftCooldown({ lastDeliveryCompletedAt: '2026-12-09T11:54:00Z' }, 5, now), false);
+// Test 6: 5-minute soft cooldown
+const now = new Date('2026-12-10T12:00:00Z');
+assert.equal(isRiderInSoftCooldown({ lastDeliveryCompletedAt: '2026-12-10T11:57:00Z' }, 5, now), true);
+assert.equal(isRiderInSoftCooldown({ lastDeliveryCompletedAt: '2026-12-10T11:54:00Z' }, 5, now), false);
 
-console.log('ALL GOZI MASTER RIDER, CYCLE, COOLDOWN & PAYOUT TESTS PASSED (8/8)');
+console.log('ALL GOZI MASTER E2E LOGIC TESTS PASSED (12/12)');

@@ -47,9 +47,9 @@ import {
 } from '@/types';
 
 export const DEFAULT_RIDER_OPS_CONFIG: RiderOpsConfig = {
-  defaultFullTimeSalary: 8000,
-  defaultShiftStartTime: '09:00',
-  defaultShiftEndTime: '18:00',
+  defaultFullTimeSalary: 15000,
+  defaultShiftStartTime: '10:00',
+  defaultShiftEndTime: '21:00',
   defaultBreakMinutes: 45,
   defaultWorkingDays: [0, 1, 2, 3, 4, 5],
   overtimeRiderPct: 80,
@@ -344,7 +344,24 @@ export async function bookRiderSlotTx(params: {
   riderName: string;
 }): Promise<RiderSlotBooking> {
   const now = new Date().toISOString();
+  const today = todayDateString();
   const bookingId = `${params.slotId}_${params.riderId}`;
+
+  // Phase 10: A part-time rider cannot book another shift while an active/incomplete shift is booked
+  const activeBookingsSnap = await getDocs(
+    query(
+      collection(db, 'riderSlotBookings'),
+      where('riderId', '==', params.riderId),
+      where('status', '==', 'BOOKED')
+    )
+  );
+  const hasIncompleteBooking = activeBookingsSnap.docs.some((d) => {
+    const b = d.data() as RiderSlotBooking;
+    return b.slotId !== params.slotId && b.date >= today;
+  });
+  if (hasIncompleteBooking) {
+    throw new Error('You already have an active booked shift. Complete or cancel it before booking another.');
+  }
 
   return runTransaction(db, async (tx) => {
     const slotRef = doc(db, 'riderSlots', params.slotId);
@@ -800,6 +817,17 @@ export async function transitionRiderAssignmentTx(params: {
     tx.update(aRef, patch);
 
     if (params.nextStatus === 'PICKED_UP') {
+      const subSnaps = await Promise.all(subIds.map((sid) => tx.get(doc(db, 'subOrders', sid))));
+      const activeSubs = subSnaps
+        .filter((s) => s.exists())
+        .map((s) => s.data() as any)
+        .filter((s) => !['REJECTED', 'CANCELLED', 'FAILED'].includes(s.status));
+      const unverified = activeSubs.find((s) => !s.pickupOtpVerified);
+      if (unverified) {
+        throw new Error(
+          `Shop "${unverified.shopName}" has not verified your 6-digit Pickup OTP yet.`
+        );
+      }
       tx.update(orderRef, { status: 'out_for_delivery', updatedAt: nowIso });
       for (const sid of subIds) {
         tx.update(doc(db, 'subOrders', sid), { status: 'PICKED_UP', pickedUpAt: nowIso, updatedAt: nowIso });

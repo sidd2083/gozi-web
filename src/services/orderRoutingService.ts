@@ -1397,6 +1397,7 @@ export async function riderPickupSubOrderTx(
     tx.update(subRef, {
       status: 'PICKED_UP',
       riderId: sub.riderId || riderId,
+      pickupOtpVerified: sub.pickupOtpVerified ?? true,
       stockCommitted: true,
       stockReserved: false,
       pickedUpAt: now,
@@ -1408,9 +1409,9 @@ export async function riderPickupSubOrderTx(
       const nextTimeline = [
         ...(parent.timeline || []),
         {
-          status: 'on_the_way',
-          stage: 'PICKED_UP' as const,
-          title: 'Rider Picked Up Order',
+          status: parent.status,
+          stage: parent.fulfillmentStage || 'RIDER_ASSIGNED',
+          title: 'Shop Pickup Confirmed',
           description: `Picked up #${sub.subOrderNumber} from ${sub.shopName}`,
           actor: actorUid,
           at: now,
@@ -1419,8 +1420,6 @@ export async function riderPickupSubOrderTx(
       tx.update(
         parentRef,
         stripUndefinedDeep({
-          status: 'on_the_way',
-          fulfillmentStage: 'ON_THE_WAY',
           timeline: nextTimeline,
           updatedAt: now,
         })
@@ -1559,20 +1558,33 @@ export async function markSubOrderDeliveredTx(
         const riderSnap = await tx.get(riderRef);
         if (riderSnap.exists()) {
           const rider = riderSnap.data() as Rider;
-          const grandTotal = toSafeNumber(parent.bill?.grandTotal, 0);
-          const commission =
-            rider.commissionType === 'percentage'
-              ? Math.round((grandTotal * toSafeNumber(rider.commissionRate, 10)) / 100)
-              : toSafeNumber(rider.commissionRate, 35);
+          const isFt = (rider.riderType || 'PART_TIME') === 'FULL_TIME';
+          const dailyTarget = toSafePositiveInt(rider.dailyDeliveryTarget, 12);
+          const alreadyCompletedToday = toSafePositiveInt(rider.todayDeliveries, 0);
+          const earnsExtra = !isFt || alreadyCompletedToday >= dailyTarget;
+          const deliveryIncentive = earnsExtra
+            ? calculateAlgorithmicRiderPayout({
+                rider,
+                distanceKm: Math.max(1, toSafeNumber(parent.pickupStops?.length, 1) * 1.5),
+                pickupCount: Math.max(1, toSafeNumber(parent.pickupStops?.length, 1)),
+                todayOrderCount: 30,
+                activeOrdersCount: 1,
+                onlineRidersCount: 1,
+                isOvertime: isFt && alreadyCompletedToday >= dailyTarget,
+                isNightShift: isNightShiftTime(new Date(), DEFAULT_RIDER_OPS_CONFIG),
+                config: DEFAULT_RIDER_OPS_CONFIG,
+              }).riderAmount
+            : 0;
 
           tx.update(riderRef, {
             status: 'online',
             currentOrderId: null,
-            todayDeliveries: toSafePositiveInt(rider.todayDeliveries, 0) + 1,
-            todayEarnings: toSafeNumber(rider.todayEarnings, 0) + commission,
+            currentAssignmentId: null,
+            todayDeliveries: alreadyCompletedToday + 1,
+            todayEarnings: toSafeNumber(rider.todayEarnings, 0) + deliveryIncentive,
             totalDeliveries: toSafePositiveInt(rider.totalDeliveries, 0) + 1,
-            unpaidBalance: toSafeNumber(rider.unpaidBalance, 0) + commission,
-            totalEarnings: toSafeNumber(rider.totalEarnings, 0) + commission,
+            unpaidBalance: toSafeNumber(rider.unpaidBalance, 0) + deliveryIncentive,
+            totalEarnings: toSafeNumber(rider.totalEarnings, 0) + deliveryIncentive,
             updatedAt: now,
           });
         }
@@ -1615,12 +1627,20 @@ export async function adminApproveAndRouteOrderTx(
       throw new Error(`Order #${order.orderNumber} is already processed (${order.status}).`);
     }
 
-    const appConfigSnap = await tx.get(doc(db, 'settings', 'appConfig'));
+    const otpRef = doc(db, 'orderOtps', orderId);
+    const [appConfigSnap, otpSnap] = await Promise.all([
+      tx.get(doc(db, 'settings', 'appConfig')),
+      tx.get(otpRef),
+    ]);
     const appConfigData = appConfigSnap.exists() ? (appConfigSnap.data() as AppConfig) : null;
     const routingCfg = {
       ...DEFAULT_ROUTING_CONFIG,
       ...(appConfigData?.routingConfig || {}),
     };
+    const existingOtpData = otpSnap.exists() ? (otpSnap.data() as any) : {};
+    const parentPickupOtp =
+      String(existingOtpData.pickupOtp || order.parentPickupOtp || '').trim() ||
+      String(Math.floor(100000 + Math.random() * 900000));
 
     const shopSnaps = await Promise.all(allShopIds.map((sid) => tx.get(doc(db, 'shops', sid))));
     const liveShops = shopSnaps
@@ -1661,8 +1681,19 @@ export async function adminApproveAndRouteOrderTx(
     }
 
     const now = new Date().toISOString();
-    const timeoutSec = toSafePositiveInt(routingCfg.shopAcceptanceTimeoutSeconds, 120);
+    const timeoutSec = toSafePositiveInt(routingCfg.shopAcceptanceTimeoutSeconds, 60);
     const acceptanceDeadlineAt = new Date(Date.now() + timeoutSec * 1000).toISOString();
+
+    tx.set(
+      otpRef,
+      {
+        orderId,
+        pickupOtp: parentPickupOtp,
+        ...(existingOtpData.otp ? { otp: existingOtpData.otp } : {}),
+        updatedAt: now,
+      },
+      { merge: true }
+    );
 
     let platformFeeTotal = 0;
     const subOrderDocs: Array<{ id: string; data: SubOrder }> = [];
@@ -1956,12 +1987,15 @@ export async function assignRiderToClusterOrderTx(
 
   await runTransaction(db, async (tx) => {
     const parentRef = doc(db, 'orders', parentOrderId);
-    const [parentSnap, riderCfgSnap] = await Promise.all([
+    const otpRef = doc(db, 'orderOtps', parentOrderId);
+    const [parentSnap, riderCfgSnap, otpSnap] = await Promise.all([
       tx.get(parentRef),
       tx.get(doc(db, 'settings', 'riderConfig')),
+      tx.get(otpRef),
     ]);
     if (!parentSnap.exists()) throw new Error('Parent order not found');
     const parent = parentSnap.data() as Order;
+    const otpData = otpSnap.exists() ? (otpSnap.data() as any) : {};
     const riderCfg: RiderOpsConfig = riderCfgSnap.exists()
       ? { ...DEFAULT_RIDER_OPS_CONFIG, ...(riderCfgSnap.data() as Partial<RiderOpsConfig>) }
       : DEFAULT_RIDER_OPS_CONFIG;
@@ -2067,6 +2101,7 @@ export async function assignRiderToClusterOrderTx(
     const ackTimeoutSec = toSafePositiveInt(riderCfg.assignmentAckTimeoutSeconds, 120);
     const ackDeadline = new Date(Date.now() + ackTimeoutSec * 1000).toISOString();
     const sharedPickupOtp =
+      String(otpData.pickupOtp || '').trim() ||
       parent.parentPickupOtp ||
       activeSubs[0]?.pickupOtp ||
       String(Math.floor(100000 + Math.random() * 900000));
@@ -2113,7 +2148,7 @@ export async function assignRiderToClusterOrderTx(
       riderEstimatedEarning: payout.riderAmount,
       paymentMethod: 'cod',
       codAmountToCollect: toSafeNumber(parent.bill?.grandTotal, 0),
-      status: 'PENDING_ACK',
+      status: 'ASSIGNED',
       attemptNumber: 1,
       assignedAt: now,
       acknowledgementDeadlineAt: ackDeadline,
@@ -2124,6 +2159,16 @@ export async function assignRiderToClusterOrderTx(
     };
 
     tx.set(assignmentRef, stripUndefinedDeep(assignmentDoc));
+    tx.set(
+      otpRef,
+      {
+        orderId: parentOrderId,
+        pickupOtp: sharedPickupOtp,
+        assignedRiderId: chosen.id,
+        updatedAt: now,
+      },
+      { merge: true }
+    );
 
     tx.update(doc(db, 'riders', chosen.id), {
       status: 'busy',

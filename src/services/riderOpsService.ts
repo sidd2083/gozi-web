@@ -232,14 +232,27 @@ export function calculateAlgorithmicRiderPayout(params: {
   const ftTarget = toSafeNumber(rider.dailyDeliveryTarget, 12);
   const ftBonusUnlocked = params.isOvertime || toSafeNumber(rider.todayDeliveries, 0) >= ftTarget;
 
+  if ((rider.riderType || 'PART_TIME') === 'FULL_TIME' && !ftBonusUnlocked) {
+    // First 12 completed parent deliveries count toward the NPR 15,000 monthly base salary objective.
+    return {
+      riderAmount: 0,
+      breakdown: {
+        baseRs: 0,
+        distanceRs: 0,
+        volumeSupplyRs: 0,
+        professionalismRs: 0,
+        minFloorRs: 0,
+        maxCapRs: 0,
+      },
+    };
+  }
+
   if (params.isNightShift) {
     minFloorRs = toSafeNumber(config.payoutNightMinRs, 30);
     maxCapRs = toSafeNumber(config.payoutNightMaxRs, 60);
   } else if ((rider.riderType || 'PART_TIME') === 'FULL_TIME') {
     minFloorRs = toSafeNumber(config.payoutFullTimeMinRs, 20);
-    maxCapRs = ftBonusUnlocked
-      ? toSafeNumber(config.payoutOvertimeMaxRs, 50)
-      : toSafeNumber(config.payoutFullTimeMaxRs, 35);
+    maxCapRs = toSafeNumber(config.payoutOvertimeMaxRs, 50);
   }
 
   const raw = Math.round(baseRs + distanceRs + volumeSupplyRs + professionalismRs);
@@ -523,11 +536,33 @@ export async function assignRiderWithEligibilityTx(params: {
 
   return runTransaction(db, async (tx) => {
     const orderRef = doc(db, 'orders', params.orderId);
-    const orderSnap = await tx.get(orderRef);
+    const otpRef = doc(db, 'orderOtps', params.orderId);
+    const [orderSnap, otpSnap, ...subSnaps] = await Promise.all([
+      tx.get(orderRef),
+      tx.get(otpRef),
+      ...subIds.map((sid) => tx.get(doc(db, 'subOrders', sid))),
+    ]);
     if (!orderSnap.exists()) return { assigned: false };
     const order = { id: orderSnap.id, ...(orderSnap.data() as Omit<Order, 'id'>) };
 
-    if (order.riderId || order.status === 'delivered' || order.status === 'cancelled') {
+    if (
+      order.status === 'pending_admin_approval' ||
+      order.riderId ||
+      order.status === 'delivered' ||
+      order.status === 'cancelled'
+    ) {
+      return { assigned: false };
+    }
+
+    const activeSubs = subSnaps
+      .filter((s) => s.exists())
+      .map((s) => ({ id: s.id, ...(s.data() as any) }))
+      .filter((s) => !['REJECTED', 'CANCELLED', 'FAILED'].includes(s.status));
+
+    if (
+      activeSubs.length === 0 ||
+      activeSubs.some((s) => s.status === 'PENDING_ACCEPTANCE' || s.status === 'AWAITING_ADMIN_CONTACT')
+    ) {
       return { assigned: false };
     }
 
@@ -571,19 +606,22 @@ export async function assignRiderWithEligibilityTx(params: {
     const chosen = valid[0];
     const assignmentRef = doc(collection(db, 'riderAssignments'));
     const distanceKm = plannedRouteKm;
-    const orderTotal = toSafeNumber((order as any).total ?? (order as any).pricing?.total ?? (order as any).totals?.total, 0);
+    const orderTotal = toSafeNumber((order as any).total ?? (order as any).pricing?.total ?? (order as any).totals?.total ?? order.bill?.grandTotal, 0);
     const isCod = String(order.paymentMethod || '').toLowerCase() === 'cod';
     const isNightShift = isNightShiftTime(now, config);
     const onlineRidersCount = ridersSnap.docs.filter((d) => {
       const r = d.data() as Rider;
       return r.isActive && (r.status === 'online' || r.status === 'busy');
     }).length;
+    const existingOtp = otpSnap.exists() ? (otpSnap.data() as any) : {};
+    const sharedPickupOtp =
+      String(existingOtp.pickupOtp || order.parentPickupOtp || activeSubs[0]?.pickupOtp || '').trim() ||
+      String(Math.floor(100000 + Math.random() * 900000));
     const pickupOtps: Record<string, { otp: string; verified: boolean }> = {};
-    for (const d of subsSnap.docs) {
-      const sub = d.data() as any;
+    for (const sub of activeSubs) {
       if (sub.shopId) {
         pickupOtps[sub.shopId] = {
-          otp: sub.pickupOtp || String(Math.floor(1000 + Math.random() * 9000)),
+          otp: sharedPickupOtp,
           verified: Boolean(sub.pickupOtpVerified),
         };
       }
@@ -612,6 +650,7 @@ export async function assignRiderWithEligibilityTx(params: {
       zone: chosen.rider.zone || 'Hetauda Central',
       shopNames: (order.pickupStops || []).map((p) => p.shopName),
       pickupStops: order.pickupStops || [],
+      parentPickupOtp: sharedPickupOtp,
       pickupOtps,
       customerName: order.customerName,
       customerPhone: order.customerPhone,
@@ -627,7 +666,7 @@ export async function assignRiderWithEligibilityTx(params: {
       payoutBreakdown: payout.breakdown,
       paymentMethod: isCod ? 'cod' : 'online',
       codAmountToCollect: isCod ? orderTotal : 0,
-      status: 'PENDING_ACK',
+      status: 'ASSIGNED',
       attemptNumber: params.attemptNumber || 1,
       assignedAt: nowIso,
       acknowledgementDeadlineAt: ackDeadline,
@@ -638,6 +677,16 @@ export async function assignRiderWithEligibilityTx(params: {
     };
 
     tx.set(assignmentRef, assignment);
+    tx.set(
+      otpRef,
+      {
+        orderId: order.id,
+        pickupOtp: sharedPickupOtp,
+        assignedRiderId: chosen.rider.id,
+        updatedAt: nowIso,
+      },
+      { merge: true }
+    );
     tx.update(doc(db, 'riders', chosen.rider.id), {
       status: 'busy',
       currentOrderId: order.id,
@@ -649,8 +698,8 @@ export async function assignRiderWithEligibilityTx(params: {
     nextTimeline.push({
       status: 'rider_assigned',
       stage: 'RIDER_ASSIGNED',
-      title: 'Delivery Rider Assigned',
-      description: `${chosen.rider.name} (${chosen.rider.phone}) assigned — awaiting confirmation.`,
+      title: 'Delivery Rider Auto-Assigned',
+      description: `${chosen.rider.name} (${chosen.rider.phone}) dispatched for pickup.`,
       actor: 'System',
       at: nowIso,
     });
@@ -666,6 +715,7 @@ export async function assignRiderWithEligibilityTx(params: {
 
     for (const sid of subIds) {
       tx.update(doc(db, 'subOrders', sid), {
+        status: 'ASSIGNED_TO_RIDER',
         riderId: chosen.rider.id,
         riderName: chosen.rider.name,
         riderPhone: chosen.rider.phone,
@@ -678,86 +728,157 @@ export async function assignRiderWithEligibilityTx(params: {
 }
 
 /**
- * Sweeps expired PENDING_ACK assignments (> 2 mins), records missed penalty,
- * frees rider, and attempts reassignment to next eligible rider.
+ * Legacy helper retained for backward compatibility; automatic assignment now uses status 'ASSIGNED'
+ * with no countdown rejection loop.
  */
 export async function sweepExpiredRiderAssignments(): Promise<number> {
-  const config = await getRiderOpsConfig();
+  return 0;
+}
+
+/**
+ * Handles the Rider "I AM BUSY" action:
+ * - Never cancels the customer order.
+ * - Blocks release if any shop pickup has already been verified (escalates to Admin).
+ * - Releases current assignment and auto-dispatches another eligible rider.
+ */
+export async function riderMarkBusyAndReassignTx(params: {
+  riderId: string;
+  assignmentId?: string;
+  reason?: string;
+}): Promise<{ reassigned: boolean; nextRiderName?: string }> {
   const nowIso = new Date().toISOString();
-  const pendingSnap = await getDocs(
-    query(collection(db, 'riderAssignments'), where('status', '==', 'PENDING_ACK'))
-  );
+  let orderIdForDispatch = '';
+  let previousExcluded: string[] = [params.riderId];
 
-  let processed = 0;
-  for (const d of pendingSnap.docs) {
-    const a = { id: d.id, ...(d.data() as Omit<RiderAssignment, 'id'>) };
-    if (a.acknowledgementDeadlineAt > nowIso) continue;
+  const riderSnapInitial = await getDoc(doc(db, 'riders', params.riderId));
+  const riderInitial = riderSnapInitial.exists() ? (riderSnapInitial.data() as Rider) : null;
+  const targetOrderId = riderInitial?.currentOrderId || '';
+  const targetAssignmentId = params.assignmentId || riderInitial?.currentAssignmentId || '';
 
-    await runTransaction(db, async (tx) => {
-      const aRef = doc(db, 'riderAssignments', a.id);
-      const aSnap = await tx.get(aRef);
-      if (!aSnap.exists()) return;
-      const cur = aSnap.data() as RiderAssignment;
-      if (cur.status !== 'PENDING_ACK') return;
+  const subsSnap = targetOrderId
+    ? await getDocs(query(collection(db, 'subOrders'), where('parentOrderId', '==', targetOrderId)))
+    : null;
+  const subIds = subsSnap ? subsSnap.docs.map((d) => d.id) : [];
 
-      tx.update(aRef, { status: 'MISSED', updatedAt: nowIso });
+  await runTransaction(db, async (tx) => {
+    const riderRef = doc(db, 'riders', params.riderId);
+    const riderSnap = await tx.get(riderRef);
+    if (!riderSnap.exists()) throw new Error('Rider profile not found.');
 
-      const riderRef = doc(db, 'riders', cur.riderId);
-      const riderSnap = await tx.get(riderRef);
-      if (riderSnap.exists()) {
-        const r = riderSnap.data() as Rider;
-        tx.update(riderRef, {
-          status: 'online',
-          currentOrderId: null,
-          currentAssignmentId: null,
-          missedAssignmentsCount: (r.missedAssignmentsCount || 0) + 1,
-          penaltiesTotal: (r.penaltiesTotal || 0) + config.missedAssignmentPenaltyRs,
+    if (!targetAssignmentId && !targetOrderId) {
+      tx.update(riderRef, { status: 'offline', updatedAt: nowIso });
+      return;
+    }
+
+    const aRef = targetAssignmentId ? doc(db, 'riderAssignments', targetAssignmentId) : null;
+    const orderRef = targetOrderId ? doc(db, 'orders', targetOrderId) : null;
+    const [aSnap, orderSnap, ...subSnaps] = await Promise.all([
+      aRef ? tx.get(aRef) : Promise.resolve(null),
+      orderRef ? tx.get(orderRef) : Promise.resolve(null),
+      ...subIds.map((sid) => tx.get(doc(db, 'subOrders', sid))),
+    ]);
+
+    const assignment = aSnap && aSnap.exists() ? (aSnap.data() as RiderAssignment) : null;
+    const order = orderSnap && orderSnap.exists() ? (orderSnap.data() as Order) : null;
+    const activeSubs = subSnaps
+      .filter((s) => s.exists())
+      .map((s) => ({ id: s.id, ...(s.data() as any) }))
+      .filter((s) => !['REJECTED', 'CANCELLED', 'FAILED'].includes(s.status));
+
+    const collectionStarted =
+      assignment?.status === 'PICKED_UP' ||
+      order?.status === 'out_for_delivery' ||
+      activeSubs.some((s) => Boolean(s.pickupOtpVerified) || s.status === 'PICKED_UP');
+
+    if (collectionStarted) {
+      if (aRef && aSnap?.exists()) {
+        tx.update(aRef, {
+          adminExceptionRequested: true,
+          busyReason: params.reason || 'Rider requested reassignment after pickup started',
           updatedAt: nowIso,
         });
       }
+      if (orderRef && orderSnap?.exists() && order) {
+        const timeline = Array.isArray(order.timeline) ? [...order.timeline] : [];
+        timeline.push({
+          status: order.status,
+          stage: order.fulfillmentStage || 'RIDER_ASSIGNED',
+          title: 'Admin Handover Exception Needed',
+          description: `${riderInitial?.name || 'Rider'} marked BUSY after collection started.`,
+          actor: riderInitial?.name || 'Rider',
+          at: nowIso,
+        });
+        tx.update(orderRef, { timeline, updatedAt: nowIso });
+      }
+      throw new Error(
+        'Collection has already started for this order. Admin has been alerted to coordinate safe handover.'
+      );
+    }
 
-      const orderRef = doc(db, 'orders', cur.orderId);
-      const orderSnap = await tx.get(orderRef);
-      if (orderSnap.exists()) {
-        tx.update(orderRef, {
+    if (aRef && aSnap?.exists() && assignment && !['DELIVERED', 'CANCELLED'].includes(assignment.status)) {
+      tx.update(aRef, {
+        status: 'REASSIGNED_BUSY',
+        busyReason: params.reason || 'Rider marked I AM BUSY before pickup',
+        reassignedAt: nowIso,
+        updatedAt: nowIso,
+      });
+    }
+
+    tx.update(riderRef, {
+      status: 'offline',
+      currentOrderId: null,
+      currentAssignmentId: null,
+      updatedAt: nowIso,
+    });
+
+    if (orderRef && orderSnap?.exists() && order) {
+      orderIdForDispatch = order.id;
+      previousExcluded = Array.from(new Set([...(order.excludedShopIds ? [] : []), ...((order as any).excludedRiderIds || []), params.riderId]));
+      const timeline = Array.isArray(order.timeline) ? [...order.timeline] : [];
+      timeline.push({
+        status: 'waiting_for_rider',
+        stage: 'WAITING_FOR_RIDER',
+        title: 'Reassigning Delivery Rider',
+        description: `${riderInitial?.name || 'Rider'} marked Busy before pickup — finding next eligible rider.`,
+        actor: 'System',
+        at: nowIso,
+      });
+      tx.update(orderRef, {
+        status: 'waiting_for_rider',
+        fulfillmentStage: 'WAITING_FOR_RIDER',
+        riderId: null,
+        riderName: null,
+        riderPhone: null,
+        riderDetails: null,
+        excludedRiderIds: previousExcluded,
+        timeline,
+        updatedAt: nowIso,
+      });
+
+      for (const s of activeSubs) {
+        tx.update(doc(db, 'subOrders', s.id), {
           riderId: null,
           riderName: null,
           riderPhone: null,
-          status: 'queued_for_rider',
+          status: s.status === 'ASSIGNED_TO_RIDER' ? 'PACKED' : s.status,
           updatedAt: nowIso,
         });
       }
+    }
+  });
 
-      if (config.missedAssignmentPenaltyRs > 0) {
-        const penaltyRef = doc(db, 'riderPenalties', `PEN_${cur.id}`);
-        const penalty: RiderPenalty = {
-          id: penaltyRef.id,
-          riderId: cur.riderId,
-          riderName: cur.riderName,
-          assignmentId: cur.id,
-          orderId: cur.orderId,
-          orderNumber: cur.orderNumber,
-          reason: 'MISSED_ASSIGNMENT',
-          description: `Missed assignment acknowledgement within ${config.assignmentAckTimeoutSeconds}s.`,
-          amount: config.missedAssignmentPenaltyRs,
-          status: 'ACTIVE',
-          createdAt: nowIso,
-          updatedAt: nowIso,
-        };
-        tx.set(penaltyRef, penalty);
-      }
-    });
-
-    await assignRiderWithEligibilityTx({
-      orderId: a.orderId,
-      excludeRiderIds: [a.riderId],
-      attemptNumber: (a.attemptNumber || 1) + 1,
-    }).catch(() => {});
-
-    processed += 1;
+  if (orderIdForDispatch) {
+    const nextRes = await assignRiderWithEligibilityTx({
+      orderId: orderIdForDispatch,
+      excludeRiderIds: previousExcluded,
+      attemptNumber: 2,
+    }).catch(() => ({ assigned: false as const }));
+    return {
+      reassigned: Boolean(nextRes.assigned),
+      nextRiderName: 'riderName' in nextRes ? nextRes.riderName : undefined,
+    };
   }
-
-  return processed;
+  return { reassigned: false };
 }
 
 /**
@@ -792,11 +913,68 @@ export async function transitionRiderAssignmentTx(params: {
 
     const riderRef = doc(db, 'riders', assignment.riderId);
     const orderRef = doc(db, 'orders', assignment.orderId);
-    const [riderSnap, orderSnap] = await Promise.all([tx.get(riderRef), tx.get(orderRef)]);
+    const otpRef = doc(db, 'orderOtps', assignment.orderId);
+    const ledgerId =
+      assignment.riderType === 'FULL_TIME'
+        ? assignment.isOvertime
+          ? `OT_${assignment.orderId}_${assignment.riderId}`
+          : `FT_${assignment.orderId}_${assignment.riderId}`
+        : `PT_${assignment.orderId}_${assignment.riderId}`;
+    const ledgerRef = doc(db, 'riderFinancialLedger', ledgerId);
+    const cashId = `COD_${assignment.orderId}`;
+    const cashRef = doc(db, 'riderCashLedger', cashId);
+
+    // Execute ALL reads before any writes (Firestore transaction requirement)
+    const [riderSnap, orderSnap, otpSnap, existingLedger, existingCash, ...subSnaps] =
+      await Promise.all([
+        tx.get(riderRef),
+        tx.get(orderRef),
+        tx.get(otpRef),
+        tx.get(ledgerRef),
+        tx.get(cashRef),
+        ...subIds.map((sid) => tx.get(doc(db, 'subOrders', sid))),
+      ]);
 
     if (!riderSnap.exists() || !orderSnap.exists()) throw new Error('Order or rider missing.');
     const rider = { id: riderSnap.id, ...(riderSnap.data() as Omit<Rider, 'id'>) };
     const order = orderSnap.data() as Order;
+
+    const activeSubPairs = subSnaps
+      .filter((s) => s.exists())
+      .map((s) => ({ id: s.id, data: s.data() as any }))
+      .filter((s) => !['REJECTED', 'CANCELLED', 'FAILED'].includes(s.data.status));
+
+    const uniqueShopIds = Array.from(new Set(activeSubPairs.map((s) => s.data.shopId).filter(Boolean))) as string[];
+    const shopLedgersAndDocs =
+      params.nextStatus === 'DELIVERED'
+        ? await Promise.all([
+            Promise.all(uniqueShopIds.map((shId) => tx.get(doc(db, 'shops', shId)))),
+            Promise.all(activeSubPairs.map((s) => tx.get(doc(db, 'shopLedger', `LED-${s.id}`)))),
+          ])
+        : [[], []];
+
+    if (params.nextStatus === 'PICKED_UP') {
+      const unverified = activeSubPairs.find((s) => !s.data.pickupOtpVerified);
+      if (unverified) {
+        throw new Error(
+          `Shop "${unverified.data.shopName}" has not verified your 6-digit Pickup OTP yet.`
+        );
+      }
+    }
+
+    if (params.nextStatus === 'DELIVERED') {
+      const otpDoc = otpSnap.exists() ? (otpSnap.data() as any) : null;
+      if (otpDoc && !otpDoc.verified) {
+        const entered = String(params.deliveryOtp || '').trim();
+        if (!entered) {
+          throw new Error('Ask the customer for their Delivery OTP before marking delivered.');
+        }
+        if (String(otpDoc.otp || '').trim() !== entered) {
+          throw new Error('Incorrect Customer Delivery OTP. Please check with the customer.');
+        }
+        tx.update(otpRef, { verified: true, verifiedAt: nowIso, updatedAt: nowIso });
+      }
+    }
 
     const patch: Partial<RiderAssignment> = {
       status: params.nextStatus,
@@ -817,20 +995,9 @@ export async function transitionRiderAssignmentTx(params: {
     tx.update(aRef, patch);
 
     if (params.nextStatus === 'PICKED_UP') {
-      const subSnaps = await Promise.all(subIds.map((sid) => tx.get(doc(db, 'subOrders', sid))));
-      const activeSubs = subSnaps
-        .filter((s) => s.exists())
-        .map((s) => s.data() as any)
-        .filter((s) => !['REJECTED', 'CANCELLED', 'FAILED'].includes(s.status));
-      const unverified = activeSubs.find((s) => !s.pickupOtpVerified);
-      if (unverified) {
-        throw new Error(
-          `Shop "${unverified.shopName}" has not verified your 6-digit Pickup OTP yet.`
-        );
-      }
-      tx.update(orderRef, { status: 'out_for_delivery', updatedAt: nowIso });
-      for (const sid of subIds) {
-        tx.update(doc(db, 'subOrders', sid), { status: 'PICKED_UP', pickedUpAt: nowIso, updatedAt: nowIso });
+      tx.update(orderRef, { status: 'out_for_delivery', fulfillmentStage: 'ON_THE_WAY', updatedAt: nowIso });
+      for (const s of activeSubPairs) {
+        tx.update(doc(db, 'subOrders', s.id), { status: 'PICKED_UP', pickedUpAt: nowIso, updatedAt: nowIso });
       }
     }
 
@@ -849,28 +1016,25 @@ export async function transitionRiderAssignmentTx(params: {
     }
 
     if (params.nextStatus === 'DELIVERED') {
-      const ledgerId =
-        rider.riderType === 'FULL_TIME'
-          ? assignment.isOvertime
-            ? `OT_${assignment.orderId}_${rider.id}`
-            : `FT_${assignment.orderId}_${rider.id}`
-          : `PT_${assignment.orderId}_${rider.id}`;
-      const ledgerRef = doc(db, 'riderFinancialLedger', ledgerId);
-      const existingLedger = await tx.get(ledgerRef);
-
-      const payoutAmt =
-        toSafeNumber(assignment.riderEstimatedEarning, 0) > 0
+      const isFt = (rider.riderType || 'PART_TIME') === 'FULL_TIME';
+      const ftTarget = toSafeNumber(rider.dailyDeliveryTarget, 12);
+      const completedBefore = toSafeNumber(rider.todayDeliveries, 0);
+      const payoutEligible = !isFt || assignment.isOvertime || completedBefore >= ftTarget;
+      const payoutAmt = payoutEligible
+        ? toSafeNumber(assignment.riderEstimatedEarning, 0) > 0
           ? toSafeNumber(assignment.riderEstimatedEarning, 0)
           : calculateAlgorithmicRiderPayout({
               rider,
               distanceKm: toSafeNumber(assignment.distanceKm, 1.5),
+              pickupCount: activeSubPairs.length || 1,
               todayOrderCount: 30,
               activeOrdersCount: 1,
               onlineRidersCount: 1,
               isOvertime: Boolean(assignment.isOvertime),
               isNightShift: Boolean(assignment.isNightShift) || isNightShiftTime(new Date(), config),
               config,
-            }).riderAmount;
+            }).riderAmount
+        : 0;
 
       if (!existingLedger.exists() && payoutAmt > 0) {
         const entry: RiderFinancialLedgerEntry = {
@@ -882,9 +1046,7 @@ export async function transitionRiderAssignmentTx(params: {
           orderNumber: assignment.orderNumber,
           assignmentId: assignment.id,
           entryType:
-            rider.riderType === 'FULL_TIME' && assignment.isOvertime
-              ? 'FULL_TIME_OVERTIME_SHARE'
-              : 'PART_TIME_DELIVERY_SHARE',
+            isFt ? 'FULL_TIME_OVERTIME_SHARE' : 'PART_TIME_DELIVERY_SHARE',
           grossDeliveryCharge: 0,
           riderSharePct: 0,
           goziSharePct: 0,
@@ -899,9 +1061,6 @@ export async function transitionRiderAssignmentTx(params: {
 
       let codIncrement = 0;
       if (String(order.paymentMethod || '').toLowerCase() === 'cod' && assignment.codAmountToCollect > 0) {
-        const cashId = `COD_${assignment.orderId}`;
-        const cashRef = doc(db, 'riderCashLedger', cashId);
-        const existingCash = await tx.get(cashRef);
         if (!existingCash.exists()) {
           codIncrement = assignment.codAmountToCollect;
           const cashEntry: RiderCashLedgerEntry = {
@@ -923,26 +1082,81 @@ export async function transitionRiderAssignmentTx(params: {
 
       tx.update(orderRef, {
         status: 'delivered',
+        fulfillmentStage: 'DELIVERED',
         paymentStatus: 'paid',
+        deliveryOtpVerified: true,
+        deliveryOtpVerifiedAt: nowIso,
         deliveredAt: nowIso,
         deliveredDate: today,
         updatedAt: nowIso,
       });
 
-      for (const sid of subIds) {
-        tx.update(doc(db, 'subOrders', sid), {
+      const [shopSnaps, shopLedgerSnaps] = shopLedgersAndDocs;
+      const shopTotalsAcc = new Map<string, { gross: number; fee: number; net: number; orders: number }>();
+
+      activeSubPairs.forEach((s, idx) => {
+        tx.update(doc(db, 'subOrders', s.id), {
           status: 'DELIVERED',
           deliveredAt: nowIso,
+          deliveredDate: today,
           updatedAt: nowIso,
         });
-      }
+        const ledSnap = shopLedgerSnaps[idx];
+        if (ledSnap && !ledSnap.exists()) {
+          const grossSales = toSafeNumber(s.data.subtotal, 0);
+          const commission = toSafeNumber(s.data.platformFee, 0);
+          const netEarnings = toSafeNumber(s.data.shopEarnings, Math.max(0, grossSales - commission));
+          tx.set(doc(db, 'shopLedger', `LED-${s.id}`), {
+            id: `LED-${s.id}`,
+            shopId: s.data.shopId,
+            subOrderId: s.id,
+            subOrderNumber: s.data.subOrderNumber,
+            parentOrderId: assignment.orderId,
+            parentOrderNumber: assignment.orderNumber,
+            type: 'ORDER_DELIVERED',
+            grossSales,
+            commissionDeducted: commission,
+            refundAdjustment: 0,
+            netEarnings,
+            itemsSummary: (s.data.items || []).map((i: any) => ({
+              productId: i.productId,
+              name: i.name,
+              qty: i.qty,
+              revenue: toSafeNumber(i.subtotal, toSafeNumber(i.unitPrice, 0) * toSafeNumber(i.qty, 1)),
+            })),
+            deliveredDate: today,
+            createdAt: nowIso,
+          });
+          const curAcc = shopTotalsAcc.get(s.data.shopId) || { gross: 0, fee: 0, net: 0, orders: 0 };
+          shopTotalsAcc.set(s.data.shopId, {
+            gross: curAcc.gross + grossSales,
+            fee: curAcc.fee + commission,
+            net: curAcc.net + netEarnings,
+            orders: curAcc.orders + 1,
+          });
+        }
+      });
+
+      shopSnaps.forEach((shSnap) => {
+        if (!shSnap.exists()) return;
+        const acc = shopTotalsAcc.get(shSnap.id);
+        if (!acc) return;
+        const sh = shSnap.data() as any;
+        tx.update(doc(db, 'shops', shSnap.id), {
+          grossSales: toSafeNumber(sh.grossSales, 0) + acc.gross,
+          completedOrders: toSafeNumber(sh.completedOrders, 0) + acc.orders,
+          platformFeesOwed: toSafeNumber(sh.platformFeesOwed, 0) + acc.fee,
+          pendingPayout: toSafeNumber(sh.pendingPayout, 0) + acc.net,
+          updatedAt: nowIso,
+        });
+      });
 
       tx.update(riderRef, {
         status: 'online',
         currentOrderId: null,
         currentAssignmentId: null,
         lastDeliveryCompletedAt: nowIso,
-        todayDeliveries: (rider.todayDeliveries || 0) + 1,
+        todayDeliveries: completedBefore + 1,
         totalDeliveries: (rider.totalDeliveries || 0) + 1,
         todayEarnings: (rider.todayEarnings || 0) + payoutAmt,
         totalEarnings: (rider.totalEarnings || 0) + payoutAmt,

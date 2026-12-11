@@ -167,8 +167,62 @@ export const ShopDetailView: React.FC<ShopDetailViewProps> = ({
     };
   }, [initialShop.id]);
 
-  // Aggregate Product-wise Sales & Pricing from delivered sub-orders / ledger
+  // Aggregate Product-wise Sales & Pricing from delivered sub-orders / ledger with Date Filters
+  const todayStr = new Date().toISOString().slice(0, 10);
+  const [salesPreset, setSalesPreset] = useState<'today' | 'yesterday' | '7d' | '30d' | 'month' | 'exact' | 'range' | 'all'>('all');
+  const [salesExactDate, setSalesExactDate] = useState(todayStr);
+  const [salesStartDate, setSalesStartDate] = useState(todayStr);
+  const [salesEndDate, setSalesEndDate] = useState(todayStr);
+
+  const dateBounds = useMemo(() => {
+    const now = new Date();
+    const yest = new Date(now.getTime() - 86400000).toISOString().slice(0, 10);
+    if (salesPreset === 'today') return { start: todayStr, end: todayStr };
+    if (salesPreset === 'yesterday') return { start: yest, end: yest };
+    if (salesPreset === '7d') return { start: new Date(now.getTime() - 7 * 86400000).toISOString().slice(0, 10), end: todayStr };
+    if (salesPreset === '30d') return { start: new Date(now.getTime() - 30 * 86400000).toISOString().slice(0, 10), end: todayStr };
+    if (salesPreset === 'month') return { start: `${todayStr.slice(0, 7)}-01`, end: todayStr };
+    if (salesPreset === 'exact') return { start: salesExactDate, end: salesExactDate };
+    if (salesPreset === 'range') return { start: salesStartDate || '2000-01-01', end: salesEndDate || '2099-12-31' };
+    return { start: '2000-01-01', end: '2099-12-31' };
+  }, [salesPreset, salesExactDate, salesStartDate, salesEndDate, todayStr]);
+
+  const filteredDeliveredSubs = useMemo(() => {
+    return shopSubOrders.filter((s) => {
+      if (s.status !== 'DELIVERED') return false;
+      const dStr = (s.deliveredDate || s.deliveredAt || s.updatedAt || s.createdAt || '').slice(0, 10);
+      return dStr >= dateBounds.start && dStr <= dateBounds.end;
+    });
+  }, [shopSubOrders, dateBounds]);
+
+  const filteredRefunds = useMemo(() => {
+    return shopLedger
+      .filter((l) => {
+        if (l.type !== 'REFUND_ADJUSTMENT') return false;
+        const dStr = (l.deliveredDate || l.createdAt || '').slice(0, 10);
+        return dStr >= dateBounds.start && dStr <= dateBounds.end;
+      })
+      .reduce((sum, l) => sum + Math.abs(toSafeNumber(l.refundAdjustment, 0)), 0);
+  }, [shopLedger, dateBounds]);
+
+  const filteredFinanceSummary = useMemo(() => {
+    const gross = filteredDeliveredSubs.reduce((sum, s) => sum + toSafeNumber(s.subtotal, 0), 0);
+    const fee = filteredDeliveredSubs.reduce((sum, s) => sum + toSafeNumber(s.platformFee, 0), 0);
+    const net = filteredDeliveredSubs.reduce(
+      (sum, s) => sum + toSafeNumber(s.shopEarnings, Math.max(0, toSafeNumber(s.subtotal, 0) - toSafeNumber(s.platformFee, 0))),
+      0
+    );
+    return {
+      gross,
+      fee,
+      refunds: filteredRefunds,
+      net: Math.max(0, net - filteredRefunds),
+      orderCount: filteredDeliveredSubs.length,
+    };
+  }, [filteredDeliveredSubs, filteredRefunds]);
+
   const productSalesRows = useMemo(() => {
+    // Key by productId + historical unitPrice so later price edits never rewrite history
     const map = new Map<
       string,
       {
@@ -181,47 +235,26 @@ export const ShopDetailView: React.FC<ShopDetailViewProps> = ({
       }
     >();
 
-    const deliveredSubs = shopSubOrders.filter((s) => s.status === 'DELIVERED');
-    for (const sub of deliveredSubs) {
+    for (const sub of filteredDeliveredSubs) {
       for (const item of sub.items || []) {
-        const prev = map.get(item.productId) || {
+        const priceAtSale = toSafeNumber(item.unitPrice, 0);
+        const key = `${item.productId}__${priceAtSale}`;
+        const prev = map.get(key) || {
           productId: item.productId,
           name: item.name,
           unit: item.unit || '',
-          unitPrice: toSafeNumber(item.unitPrice, 0),
+          unitPrice: priceAtSale,
           qtySold: 0,
           grossSales: 0,
         };
         prev.qtySold += toSafePositiveInt(item.qty, 0);
-        prev.grossSales += toSafeNumber(item.subtotal, item.unitPrice * item.qty);
-        map.set(item.productId, prev);
-      }
-    }
-
-    // Fallback: if ledger entries exist without matching subOrders
-    if (deliveredSubs.length === 0 && shopLedger.length > 0) {
-      for (const entry of shopLedger.filter((e) => e.type === 'ORDER_DELIVERED')) {
-        for (const item of entry.itemsSummary || []) {
-          const prev = map.get(item.productId) || {
-            productId: item.productId,
-            name: item.name,
-            unit: '',
-            unitPrice:
-              toSafePositiveInt(item.qty, 0) > 0
-                ? toSafeNumber(item.revenue, 0) / toSafePositiveInt(item.qty, 1)
-                : 0,
-            qtySold: 0,
-            grossSales: 0,
-          };
-          prev.qtySold += toSafePositiveInt(item.qty, 0);
-          prev.grossSales += toSafeNumber(item.revenue, 0);
-          map.set(item.productId, prev);
-        }
+        prev.grossSales += toSafeNumber(item.subtotal, priceAtSale * item.qty);
+        map.set(key, prev);
       }
     }
 
     return Array.from(map.values()).sort((a, b) => b.grossSales - a.grossSales);
-  }, [shopSubOrders, shopLedger]);
+  }, [filteredDeliveredSubs]);
 
   const assignedCategories = useMemo(
     () => (Array.isArray(shop.assignedCategories) ? shop.assignedCategories : []),
@@ -693,23 +726,101 @@ export const ShopDetailView: React.FC<ShopDetailViewProps> = ({
       {/* SECTION 0: PRODUCT SALES & PRICING BREAKDOWN */}
       {activeSection === 'sales' && (
         <div className="bg-white p-5 rounded-2xl border border-gray-200 space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
               <h3 className="text-sm font-bold text-slate-900">
-                What {shop.name} Has Sold &amp; Pricing Breakdown
+                What {shop.name} Has Sold &amp; Shop Finance
               </h3>
               <p className="text-xs text-slate-500">
-                Only delivered orders are counted. Commission rate: {toSafeNumber(shop.platformFeePercent, 10)}%
+                Uses historical order item prices &amp; quantities. Cancelled orders are excluded. Commission: {toSafeNumber(shop.platformFeePercent, 10)}%
               </p>
             </div>
-            <div className="text-xs font-bold text-emerald-700 bg-emerald-50 px-3 py-1.5 rounded-xl border border-emerald-200">
-              Total Delivered Sub-Orders: {shopSubOrders.filter((s) => s.status === 'DELIVERED').length}
+            <div className="flex flex-wrap items-center gap-1.5">
+              {(
+                [
+                  { id: 'today', label: 'Today' },
+                  { id: 'yesterday', label: 'Yesterday' },
+                  { id: '7d', label: '7D' },
+                  { id: '30d', label: '30D' },
+                  { id: 'month', label: 'Month' },
+                  { id: 'exact', label: 'Exact Date' },
+                  { id: 'range', label: 'Custom Range' },
+                  { id: 'all', label: 'All Time' },
+                ] as const
+              ).map((p) => (
+                <button
+                  key={p.id}
+                  onClick={() => setSalesPreset(p.id)}
+                  className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold ${
+                    salesPreset === p.id ? 'bg-slate-900 text-white' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                  }`}
+                >
+                  {p.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {(salesPreset === 'exact' || salesPreset === 'range') && (
+            <div className="flex flex-wrap items-center gap-3 bg-slate-50 p-3 rounded-xl border border-slate-200 text-xs">
+              {salesPreset === 'exact' ? (
+                <>
+                  <span className="font-bold text-slate-700">Select Date:</span>
+                  <input
+                    type="date"
+                    value={salesExactDate}
+                    onChange={(e) => setSalesExactDate(e.target.value)}
+                    className="px-2.5 py-1.5 border rounded-lg bg-white font-bold"
+                  />
+                </>
+              ) : (
+                <>
+                  <span className="font-bold text-slate-700">From:</span>
+                  <input
+                    type="date"
+                    value={salesStartDate}
+                    onChange={(e) => setSalesStartDate(e.target.value)}
+                    className="px-2.5 py-1.5 border rounded-lg bg-white font-bold"
+                  />
+                  <span className="font-bold text-slate-700">To:</span>
+                  <input
+                    type="date"
+                    value={salesEndDate}
+                    onChange={(e) => setSalesEndDate(e.target.value)}
+                    className="px-2.5 py-1.5 border rounded-lg bg-white font-bold"
+                  />
+                </>
+              )}
+            </div>
+          )}
+
+          {/* Period Financial KPIs */}
+          <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5 text-xs">
+            <div className="p-3 rounded-xl bg-slate-50 border">
+              <p className="text-[10px] font-bold text-slate-500 uppercase">Completed Orders</p>
+              <p className="text-base font-black text-slate-900 mt-0.5">{filteredFinanceSummary.orderCount}</p>
+            </div>
+            <div className="p-3 rounded-xl bg-slate-50 border">
+              <p className="text-[10px] font-bold text-slate-500 uppercase">Period Sales</p>
+              <p className="text-base font-black text-slate-900 mt-0.5">{formatRs(filteredFinanceSummary.gross)}</p>
+            </div>
+            <div className="p-3 rounded-xl bg-slate-50 border">
+              <p className="text-[10px] font-bold text-slate-500 uppercase">Gozi Commission</p>
+              <p className="text-base font-black text-slate-700 mt-0.5">{formatRs(filteredFinanceSummary.fee)}</p>
+            </div>
+            <div className="p-3 rounded-xl bg-red-50 border border-red-100">
+              <p className="text-[10px] font-bold text-red-700 uppercase">Refunds/Adj.</p>
+              <p className="text-base font-black text-red-700 mt-0.5">{formatRs(filteredFinanceSummary.refunds)}</p>
+            </div>
+            <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200">
+              <p className="text-[10px] font-bold text-emerald-800 uppercase">Net Payable (Period)</p>
+              <p className="text-base font-black text-emerald-900 mt-0.5">{formatRs(filteredFinanceSummary.net)}</p>
             </div>
           </div>
 
           {productSalesRows.length === 0 ? (
             <p className="text-xs text-slate-500 py-8 text-center">
-              No delivered product sales recorded for this shop yet.
+              No delivered product sales recorded for {shop.name} in this selected date range.
             </p>
           ) : (
             <div className="overflow-x-auto">
@@ -717,11 +828,11 @@ export const ShopDetailView: React.FC<ShopDetailViewProps> = ({
                 <thead>
                   <tr className="border-b border-gray-200 text-slate-500 uppercase text-[11px]">
                     <th className="py-2.5 pr-3">Product</th>
-                    <th className="py-2.5 px-3">Unit Price</th>
+                    <th className="py-2.5 px-3">Price at Sale</th>
                     <th className="py-2.5 px-3">Qty Sold</th>
                     <th className="py-2.5 px-3">Gross Sales</th>
-                    <th className="py-2.5 px-3">Gozi Fee ({toSafeNumber(shop.platformFeePercent, 10)}%)</th>
-                    <th className="py-2.5 pl-3 text-right">Shop Net Earnings</th>
+                    <th className="py-2.5 px-3">Gozi Commission ({toSafeNumber(shop.platformFeePercent, 10)}%)</th>
+                    <th className="py-2.5 pl-3 text-right">Shop Net Payable</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-gray-100">
@@ -730,7 +841,7 @@ export const ShopDetailView: React.FC<ShopDetailViewProps> = ({
                     const estFee = Math.round((row.grossSales * feePct) / 100);
                     const netShop = Math.max(0, row.grossSales - estFee);
                     return (
-                      <tr key={row.productId} className="hover:bg-slate-50">
+                      <tr key={`${row.productId}__${row.unitPrice}`} className="hover:bg-slate-50">
                         <td className="py-3 pr-3 font-bold text-slate-900">
                           {row.name}
                           {row.unit ? (

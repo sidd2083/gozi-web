@@ -135,7 +135,7 @@ export async function tryDispatchQueuedOrderToRider(riderId: string): Promise<st
       riderEstimatedEarning: payout.riderAmount,
       paymentMethod: 'cod',
       codAmountToCollect: toSafeNumber(orderData.bill?.grandTotal, 0),
-      status: 'PENDING_ACK',
+      status: 'ASSIGNED',
       attemptNumber: 1,
       assignedAt: nowIso,
       acknowledgementDeadlineAt: ackDeadline,

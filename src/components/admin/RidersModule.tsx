@@ -25,9 +25,11 @@ import {
   doc,
   increment,
   onSnapshot,
+  query,
   serverTimestamp,
   setDoc,
   updateDoc,
+  where,
 } from 'firebase/firestore';
 import { auth, db } from '@/lib/firebase';
 import { getNextRiderNumber } from '@/services/counterService';
@@ -37,9 +39,22 @@ import {
   setRiderAccountStatus,
   triggerRiderPasswordReset,
 } from '@/services/riderAuthService';
-import { DEFAULT_RIDER_OPS_CONFIG } from '@/services/riderOpsService';
+import {
+  DEFAULT_RIDER_OPS_CONFIG,
+  todayDateString,
+  verifyCashDepositTx,
+} from '@/services/riderOpsService';
 import { uploadImageDirect } from '@/services/uploadService';
-import { Rider, RiderPayoutRecord, RiderStatus, RiderType, RiderVehicleType } from '@/types';
+import {
+  Rider,
+  RiderAssignment,
+  RiderCashLedgerEntry,
+  RiderFinancialLedgerEntry,
+  RiderPayoutRecord,
+  RiderStatus,
+  RiderType,
+  RiderVehicleType,
+} from '@/types';
 import {
   RiderCashAndPenaltiesPanel,
   RiderLiveMapAndConfigPanel,
@@ -74,9 +89,9 @@ export const RidersModule: React.FC<RidersModuleProps> = ({ onOnlineCountChange 
   const [usernameInput, setUsernameInput] = useState('');
   const [tempPassInput, setTempPassInput] = useState('');
   const [riderTypeInput, setRiderTypeInput] = useState<RiderType>('PART_TIME');
-  const [salaryInput, setSalaryInput] = useState(22000);
-  const [shiftStartInput, setShiftStartInput] = useState('09:00');
-  const [shiftEndInput, setShiftEndInput] = useState('18:00');
+  const [salaryInput, setSalaryInput] = useState(DEFAULT_RIDER_OPS_CONFIG.defaultFullTimeSalary);
+  const [shiftStartInput, setShiftStartInput] = useState(DEFAULT_RIDER_OPS_CONFIG.defaultShiftStartTime);
+  const [shiftEndInput, setShiftEndInput] = useState(DEFAULT_RIDER_OPS_CONFIG.defaultShiftEndTime);
   const [breakMinutesInput, setBreakMinutesInput] = useState(45);
   const [breakEnabledInput, setBreakEnabledInput] = useState(true);
   const [workingDaysInput, setWorkingDaysInput] = useState<number[]>([0, 1, 2, 3, 4, 5]);
@@ -91,10 +106,46 @@ export const RidersModule: React.FC<RidersModuleProps> = ({ onOnlineCountChange 
   const [payoutMethodInput, setPayoutMethodInput] = useState<'Cash' | 'eSewa' | 'Khalti' | 'Bank Transfer'>('Cash');
   const [payoutNoteInput, setPayoutNoteInput] = useState('');
 
-  // God View Adjust Balance
+  // God View Adjust Balance & Individual Rider Profile Finance
   const [adjustPayDelta, setAdjustPayDelta] = useState('');
   const [adjustCashDelta, setAdjustCashDelta] = useState('');
   const [adjustReason, setAdjustReason] = useState('');
+  const [profileTab, setProfileTab] = useState<'overview' | 'finance' | 'deliveries' | 'remittance'>('overview');
+  const [profileDate, setProfileDate] = useState(todayDateString());
+  const [profileAssignments, setProfileAssignments] = useState<RiderAssignment[]>([]);
+  const [profileFinLedger, setProfileFinLedger] = useState<RiderFinancialLedgerEntry[]>([]);
+  const [profileCashLedger, setProfileCashLedger] = useState<RiderCashLedgerEntry[]>([]);
+  const [confirmingCashId, setConfirmingCashId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!godViewRider?.id) {
+      setProfileAssignments([]);
+      setProfileFinLedger([]);
+      setProfileCashLedger([]);
+      return;
+    }
+    const rid = godViewRider.id;
+    const u1 = onSnapshot(query(collection(db, 'riderAssignments'), where('riderId', '==', rid)), (s) => {
+      const list = s.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<RiderAssignment, 'id'>) }));
+      list.sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+      setProfileAssignments(list);
+    });
+    const u2 = onSnapshot(query(collection(db, 'riderFinancialLedger'), where('riderId', '==', rid)), (s) => {
+      const list = s.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<RiderFinancialLedgerEntry, 'id'>) }));
+      list.sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+      setProfileFinLedger(list);
+    });
+    const u3 = onSnapshot(query(collection(db, 'riderCashLedger'), where('riderId', '==', rid)), (s) => {
+      const list = s.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<RiderCashLedgerEntry, 'id'>) }));
+      list.sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+      setProfileCashLedger(list);
+    });
+    return () => {
+      u1();
+      u2();
+      u3();
+    };
+  }, [godViewRider?.id]);
 
   useEffect(() => {
     const unsub = onSnapshot(collection(db, 'riders'), (snap) => {
@@ -119,9 +170,9 @@ export const RidersModule: React.FC<RidersModuleProps> = ({ onOnlineCountChange 
     setUsernameInput('');
     setTempPassInput('');
     setRiderTypeInput('PART_TIME');
-    setSalaryInput(22000);
-    setShiftStartInput('09:00');
-    setShiftEndInput('18:00');
+    setSalaryInput(DEFAULT_RIDER_OPS_CONFIG.defaultFullTimeSalary);
+    setShiftStartInput(DEFAULT_RIDER_OPS_CONFIG.defaultShiftStartTime);
+    setShiftEndInput(DEFAULT_RIDER_OPS_CONFIG.defaultShiftEndTime);
     setBreakMinutesInput(45);
     setBreakEnabledInput(true);
     setWorkingDaysInput([0, 1, 2, 3, 4, 5]);
@@ -143,9 +194,9 @@ export const RidersModule: React.FC<RidersModuleProps> = ({ onOnlineCountChange 
     setUsernameInput(r.username || r.loginId || '');
     setTempPassInput('');
     setRiderTypeInput(r.riderType || 'PART_TIME');
-    setSalaryInput(r.monthlySalary ?? 22000);
-    setShiftStartInput(r.shiftStartTime || '09:00');
-    setShiftEndInput(r.shiftEndTime || '18:00');
+    setSalaryInput(r.monthlySalary ?? DEFAULT_RIDER_OPS_CONFIG.defaultFullTimeSalary);
+    setShiftStartInput(r.shiftStartTime || DEFAULT_RIDER_OPS_CONFIG.defaultShiftStartTime);
+    setShiftEndInput(r.shiftEndTime || DEFAULT_RIDER_OPS_CONFIG.defaultShiftEndTime);
     setBreakMinutesInput(r.breakMinutes ?? 45);
     setBreakEnabledInput(r.breakEnabled !== false);
     setWorkingDaysInput(r.workingDays || [0, 1, 2, 3, 4, 5]);
@@ -211,6 +262,7 @@ export const RidersModule: React.FC<RidersModuleProps> = ({ onOnlineCountChange 
           maxDeliveryDistanceKm: vehicleTypeInput === 'CYCLE' ? 2 : 12,
           riderType: riderTypeInput,
           monthlySalary: Number(salaryInput),
+          dailyDeliveryTarget: 12,
           shiftStartTime: shiftStartInput,
           shiftEndTime: shiftEndInput,
           breakMinutes: Number(breakMinutesInput),
@@ -250,6 +302,7 @@ export const RidersModule: React.FC<RidersModuleProps> = ({ onOnlineCountChange 
           commissionType: 'percentage',
           commissionRate: Number(partTimePctInput),
           monthlySalary: Number(salaryInput),
+          dailyDeliveryTarget: 12,
           shiftStartTime: shiftStartInput,
           shiftEndTime: shiftEndInput,
           breakMinutes: Number(breakMinutesInput),
@@ -567,14 +620,45 @@ export const RidersModule: React.FC<RidersModuleProps> = ({ onOnlineCountChange 
         </div>
       )}
 
-      {/* God View Rider Control Drawer */}
-      {godViewRider && (
+      {/* God View Rider Profile & Finance Drawer */}
+      {godViewRider && (() => {
+        const monthPrefix = profileDate.slice(0, 7);
+        const dayDeliveries = profileAssignments.filter(
+          (a) => a.status === 'DELIVERED' && (a.deliveredAt || a.updatedAt || '').slice(0, 10) === profileDate
+        );
+        const monthDeliveries = profileAssignments.filter(
+          (a) => a.status === 'DELIVERED' && (a.deliveredAt || a.updatedAt || '').slice(0, 7) === monthPrefix
+        );
+        const dayFin = profileFinLedger.filter((f) => (f.date || f.createdAt?.slice(0, 10)) === profileDate);
+        const dayIncentives = dayFin.reduce((s, f) => s + Number(f.riderAmount || 0), 0);
+        const dayCodCollected = profileCashLedger
+          .filter((c) => c.type === 'COD_COLLECTED' && (c.date || c.createdAt?.slice(0, 10)) === profileDate)
+          .reduce((s, c) => s + Number(c.amount || 0), 0);
+        const dayRemitted = profileCashLedger
+          .filter(
+            (c) =>
+              c.type === 'DEPOSIT_DECLARED' &&
+              (c.status === 'VERIFIED' || c.status === 'CONFIRMED') &&
+              (c.date || c.createdAt?.slice(0, 10)) === profileDate
+          )
+          .reduce((s, c) => s + Number(c.amount || 0), 0);
+        const pendingRemittances = profileCashLedger.filter(
+          (c) => c.type === 'DEPOSIT_DECLARED' && c.status === 'PENDING_VERIFICATION'
+        );
+        const totalCodAll = profileCashLedger
+          .filter((c) => c.type === 'COD_COLLECTED')
+          .reduce((s, c) => s + Number(c.amount || 0), 0);
+        const totalRemittedAll = profileCashLedger
+          .filter((c) => c.type === 'DEPOSIT_DECLARED' && (c.status === 'VERIFIED' || c.status === 'CONFIRMED'))
+          .reduce((s, c) => s + Number(c.amount || 0), 0);
+
+        return (
         <div className="fixed inset-0 z-50 bg-black/50 flex justify-end">
-          <div className="bg-white w-full max-w-md h-full overflow-y-auto p-6 space-y-5 shadow-2xl">
+          <div className="bg-white w-full max-w-xl h-full overflow-y-auto p-6 space-y-5 shadow-2xl">
             <div className="flex items-center justify-between border-b pb-3">
               <div className="flex items-center gap-2">
                 <Shield className="text-emerald-600" size={18} />
-                <h3 className="text-base font-black text-gray-900">God View: {godViewRider.name}</h3>
+                <h3 className="text-base font-black text-gray-900">Rider Profile: {godViewRider.name}</h3>
               </div>
               <button onClick={() => setGodViewRider(null)} className="p-1.5 rounded-lg hover:bg-gray-100">
                 <X size={18} />
@@ -589,93 +673,262 @@ export const RidersModule: React.FC<RidersModuleProps> = ({ onOnlineCountChange 
                   {godViewRider.name.slice(0, 2).toUpperCase()}
                 </div>
               )}
-              <div className="text-xs space-y-0.5">
-                <p className="font-black text-gray-900 text-sm">{godViewRider.riderNumber} • {godViewRider.riderType}</p>
-                <p className="text-gray-600">Login: {godViewRider.username || 'N/A'}</p>
-                <p className="text-gray-600">Auth UID: {godViewRider.authUid || 'Not linked'}</p>
+              <div className="text-xs space-y-0.5 flex-1">
+                <p className="font-black text-gray-900 text-sm">
+                  {godViewRider.riderNumber} • {godViewRider.riderType} ({godViewRider.vehicleType || 'BIKE'})
+                </p>
+                <p className="text-gray-600">Login: {godViewRider.username || 'N/A'} • Phone: {godViewRider.phone}</p>
+                <p className="text-gray-600">
+                  Today: {godViewRider.todayDeliveries || 0}/{godViewRider.dailyDeliveryTarget ?? 12} • Selected Month: {monthDeliveries.length} deliveries
+                </p>
                 <p className="text-gray-500">Last Login: {godViewRider.lastLoginAt ? new Date(godViewRider.lastLoginAt).toLocaleString() : 'Never'}</p>
               </div>
             </div>
 
-            {/* Force Status & Unstick */}
-            <div className="space-y-2">
-              <p className="text-xs font-black text-gray-700 uppercase">Force Fleet Status</p>
-              <div className="grid grid-cols-3 gap-2">
-                {(['online', 'offline', 'on_break'] as const).map((st) => (
-                  <button
-                    key={st}
-                    onClick={() => handleForceStatus(godViewRider, st)}
-                    className={`py-2 rounded-xl text-xs font-black border ${
-                      godViewRider.status === st
-                        ? 'bg-emerald-600 text-white border-emerald-600'
-                        : 'bg-white text-gray-700 hover:bg-gray-50'
-                    }`}
-                  >
-                    {st.replace('_', ' ').toUpperCase()}
-                  </button>
+            {/* Profile Sub-Tabs */}
+            <div className="flex flex-wrap gap-1.5 bg-slate-100 p-1 rounded-xl">
+              {(
+                [
+                  { id: 'overview', label: 'Controls & Adjustments' },
+                  { id: 'finance', label: 'Exact-Date Finance' },
+                  { id: 'deliveries', label: `Deliveries (${profileAssignments.length})` },
+                  { id: 'remittance', label: `Remittances (${pendingRemittances.length})` },
+                ] as const
+              ).map((pt) => (
+                <button
+                  key={pt.id}
+                  onClick={() => setProfileTab(pt.id)}
+                  className={`flex-1 py-2 px-2 rounded-lg text-[11px] font-black transition ${
+                    profileTab === pt.id ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600'
+                  }`}
+                >
+                  {pt.label}
+                </button>
+              ))}
+            </div>
+
+            {profileTab === 'finance' && (
+              <div className="space-y-4">
+                <div className="flex items-center justify-between bg-slate-50 p-3 rounded-xl border">
+                  <label className="text-xs font-black text-slate-700">Select Exact Date</label>
+                  <input
+                    type="date"
+                    value={profileDate}
+                    onChange={(e) => setProfileDate(e.target.value)}
+                    className="px-3 py-1.5 text-xs font-bold border rounded-lg bg-white"
+                  />
+                </div>
+
+                {/* Rider Earnings Section (Strictly separate from Remittances) */}
+                <div className="p-4 rounded-2xl border border-emerald-200 bg-emerald-50/40 space-y-2">
+                  <p className="text-[11px] font-black text-emerald-900 uppercase">Rider Earnings & Compensation (Separate from COD Cash)</p>
+                  <div className="grid grid-cols-2 gap-2.5 text-xs">
+                    {godViewRider.riderType === 'FULL_TIME' && (
+                      <div className="bg-white p-2.5 rounded-xl border">
+                        <p className="text-[10px] font-bold text-slate-500">Monthly Base Salary</p>
+                        <p className="text-sm font-black text-slate-900">Rs. {(godViewRider.monthlySalary ?? 15000).toLocaleString('en-NP')}</p>
+                      </div>
+                    )}
+                    <div className="bg-white p-2.5 rounded-xl border">
+                      <p className="text-[10px] font-bold text-slate-500">Deliveries ({profileDate})</p>
+                      <p className="text-sm font-black text-slate-900">{dayDeliveries.length}</p>
+                    </div>
+                    <div className="bg-white p-2.5 rounded-xl border">
+                      <p className="text-[10px] font-bold text-slate-500">Dynamic Incentives ({profileDate})</p>
+                      <p className="text-sm font-black text-emerald-700">Rs. {dayIncentives.toLocaleString('en-NP')}</p>
+                    </div>
+                    <div className="bg-white p-2.5 rounded-xl border">
+                      <p className="text-[10px] font-bold text-slate-500">Remaining Earnings Payable</p>
+                      <p className="text-sm font-black text-emerald-700">Rs. {(godViewRider.unpaidBalance || 0).toLocaleString('en-NP')}</p>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Customer Cash Remittance Section */}
+                <div className="p-4 rounded-2xl border border-amber-200 bg-amber-50/40 space-y-2">
+                  <p className="text-[11px] font-black text-amber-900 uppercase">Customer COD Cash & Remittances (Gozi Money)</p>
+                  <div className="grid grid-cols-3 gap-2 text-xs">
+                    <div className="bg-white p-2.5 rounded-xl border">
+                      <p className="text-[10px] font-bold text-slate-500">Collected ({profileDate})</p>
+                      <p className="text-sm font-black text-slate-900">Rs. {dayCodCollected.toLocaleString('en-NP')}</p>
+                    </div>
+                    <div className="bg-white p-2.5 rounded-xl border">
+                      <p className="text-[10px] font-bold text-slate-500">Remitted ({profileDate})</p>
+                      <p className="text-sm font-black text-emerald-700">Rs. {dayRemitted.toLocaleString('en-NP')}</p>
+                    </div>
+                    <div className="bg-white p-2.5 rounded-xl border">
+                      <p className="text-[10px] font-bold text-amber-700">Outstanding Total</p>
+                      <p className="text-sm font-black text-amber-700">Rs. {(godViewRider.cashToDeposit || 0).toLocaleString('en-NP')}</p>
+                    </div>
+                  </div>
+                  <p className="text-[11px] text-slate-600">
+                    All-time Collected: Rs. {totalCodAll.toLocaleString('en-NP')} • Remitted: Rs. {totalRemittedAll.toLocaleString('en-NP')}
+                  </p>
+                </div>
+              </div>
+            )}
+
+            {profileTab === 'deliveries' && (
+              <div className="space-y-2">
+                {profileAssignments.length === 0 ? (
+                  <p className="text-xs text-slate-500 text-center py-6">No deliveries recorded yet.</p>
+                ) : (
+                  profileAssignments.slice(0, 25).map((a) => (
+                    <div key={a.id} className="p-3 rounded-xl border bg-slate-50 flex items-center justify-between text-xs">
+                      <div>
+                        <p className="font-black text-slate-900">#{a.orderNumber} • {a.customerName}</p>
+                        <p className="text-[11px] text-slate-500">
+                          {a.shopNames.join(', ')} • {a.status} • {(a.deliveredAt || a.createdAt || '').slice(0, 10)}
+                        </p>
+                      </div>
+                      <div className="text-right">
+                        <p className="font-black text-emerald-700">+Rs. {a.riderEstimatedEarning || 0}</p>
+                        {a.codAmountToCollect > 0 && (
+                          <p className="text-[10px] font-bold text-amber-700">COD: Rs. {a.codAmountToCollect}</p>
+                        )}
+                      </div>
+                    </div>
+                  ))
+                )}
+              </div>
+            )}
+
+            {profileTab === 'remittance' && (
+              <div className="space-y-3">
+                {pendingRemittances.length > 0 && (
+                  <div className="space-y-2">
+                    <p className="text-[11px] font-black text-amber-800 uppercase">Pending Remittance Requests (Confirm Cash Received)</p>
+                    {pendingRemittances.map((c) => (
+                      <div key={c.id} className="p-3 rounded-xl border border-amber-300 bg-amber-50 flex items-center justify-between gap-2">
+                        <div className="text-xs">
+                          <p className="font-black text-slate-900">Rs. {Number(c.amount).toLocaleString('en-NP')} ({c.method || 'CASH'})</p>
+                          <p className="text-[11px] text-slate-600">{c.date} • Ref: {c.reference || 'Physical Cash'}</p>
+                        </div>
+                        <button
+                          disabled={confirmingCashId === c.id}
+                          onClick={async () => {
+                            setConfirmingCashId(c.id);
+                            try {
+                              await verifyCashDepositTx({
+                                entryId: c.id,
+                                approved: true,
+                                actorEmail: auth.currentUser?.email || 'admin',
+                              });
+                              setStatusBanner(`Confirmed Rs. ${c.amount} remittance from ${godViewRider.name}.`);
+                            } catch (err: any) {
+                              setStatusBanner(err?.message || 'Remittance confirmation failed.');
+                            } finally {
+                              setConfirmingCashId(null);
+                            }
+                          }}
+                          className="px-3 py-2 rounded-xl bg-emerald-600 text-white text-[11px] font-black hover:bg-emerald-700 disabled:opacity-60"
+                        >
+                          {confirmingCashId === c.id ? 'Confirming...' : 'CONFIRM RECEIVED'}
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                <p className="text-[11px] font-black text-slate-600 uppercase">Recent Remittance & COD History</p>
+                {profileCashLedger.slice(0, 20).map((c) => (
+                  <div key={c.id} className="p-2.5 rounded-xl border bg-slate-50 flex items-center justify-between text-xs">
+                    <div>
+                      <p className="font-bold text-slate-900">{c.type === 'COD_COLLECTED' ? `COD Collected #${c.orderNumber || ''}` : `Remittance (${c.method || 'CASH'})`}</p>
+                      <p className="text-[10px] text-slate-500">{c.date} • {c.status}</p>
+                    </div>
+                    <p className={`font-black ${c.type === 'DEPOSIT_DECLARED' ? 'text-emerald-700' : 'text-amber-700'}`}>
+                      {c.type === 'DEPOSIT_DECLARED' ? '-' : '+'}Rs. {Number(c.amount).toLocaleString('en-NP')}
+                    </p>
+                  </div>
                 ))}
               </div>
-              {godViewRider.currentOrderId && (
-                <button
-                  onClick={() => handleClearStuckOrder(godViewRider)}
-                  className="w-full flex items-center justify-center gap-1.5 py-2 rounded-xl bg-amber-100 text-amber-900 text-xs font-black hover:bg-amber-200"
-                >
-                  <RefreshCw size={13} /> Clear Stuck Order ({godViewRider.currentOrderId})
-                </button>
-              )}
-            </div>
+            )}
 
-            {/* Balance & Cash Override */}
-            <div className="space-y-2.5 bg-gray-50 p-4 rounded-2xl border">
-              <p className="text-xs font-black text-gray-700 uppercase">Wallet & COD Cash Override</p>
-              <div className="grid grid-cols-2 gap-2">
-                <input
-                  type="number"
-                  placeholder="Pay +/- Rs."
-                  value={adjustPayDelta}
-                  onChange={(e) => setAdjustPayDelta(e.target.value)}
-                  className="px-3 py-2 text-xs font-bold border rounded-xl bg-white"
-                />
-                <input
-                  type="number"
-                  placeholder="Cash Owed +/- Rs."
-                  value={adjustCashDelta}
-                  onChange={(e) => setAdjustCashDelta(e.target.value)}
-                  className="px-3 py-2 text-xs font-bold border rounded-xl bg-white"
-                />
-              </div>
-              <input
-                placeholder="Audit reason (required for log)"
-                value={adjustReason}
-                onChange={(e) => setAdjustReason(e.target.value)}
-                className="w-full px-3 py-2 text-xs font-bold border rounded-xl bg-white"
-              />
-              <button
-                onClick={() => handleApplyBalanceOverride(godViewRider)}
-                className="w-full py-2 rounded-xl bg-slate-900 text-white text-xs font-black"
-              >
-                Apply Adjustment
-              </button>
-            </div>
+            {profileTab === 'overview' && (
+              <>
+                {/* Force Status & Unstick */}
+                <div className="space-y-2">
+                  <p className="text-xs font-black text-gray-700 uppercase">Force Fleet Status</p>
+                  <div className="grid grid-cols-3 gap-2">
+                    {(['online', 'offline', 'on_break'] as const).map((st) => (
+                      <button
+                        key={st}
+                        onClick={() => handleForceStatus(godViewRider, st)}
+                        className={`py-2 rounded-xl text-xs font-black border ${
+                          godViewRider.status === st
+                            ? 'bg-emerald-600 text-white border-emerald-600'
+                            : 'bg-white text-gray-700 hover:bg-gray-50'
+                        }`}
+                      >
+                        {st.replace('_', ' ').toUpperCase()}
+                      </button>
+                    ))}
+                  </div>
+                  {godViewRider.currentOrderId && (
+                    <button
+                      onClick={() => handleClearStuckOrder(godViewRider)}
+                      className="w-full flex items-center justify-center gap-1.5 py-2 rounded-xl bg-amber-100 text-amber-900 text-xs font-black hover:bg-amber-200"
+                    >
+                      <RefreshCw size={13} /> Clear Stuck Order ({godViewRider.currentOrderId})
+                    </button>
+                  )}
+                </div>
 
-            {/* Security & Account Actions */}
-            <div className="space-y-2 pt-2 border-t">
-              <button
-                onClick={() => handleResetPassword(godViewRider)}
-                className="w-full flex items-center justify-center gap-1.5 py-2.5 rounded-xl bg-blue-50 text-blue-700 text-xs font-black hover:bg-blue-100"
-              >
-                <KeyRound size={14} /> Send Password Reset & Force Change
-              </button>
-              <button
-                onClick={() => handleDeleteRider(godViewRider)}
-                className="w-full flex items-center justify-center gap-1.5 py-2.5 rounded-xl bg-red-50 text-red-700 text-xs font-black hover:bg-red-100"
-              >
-                <Trash2 size={14} /> Delete Rider Record
-              </button>
-            </div>
+                {/* Balance & Cash Override */}
+                <div className="space-y-2.5 bg-gray-50 p-4 rounded-2xl border">
+                  <p className="text-xs font-black text-gray-700 uppercase">Wallet & COD Cash Override</p>
+                  <div className="grid grid-cols-2 gap-2">
+                    <input
+                      type="number"
+                      placeholder="Pay +/- Rs."
+                      value={adjustPayDelta}
+                      onChange={(e) => setAdjustPayDelta(e.target.value)}
+                      className="px-3 py-2 text-xs font-bold border rounded-xl bg-white"
+                    />
+                    <input
+                      type="number"
+                      placeholder="Cash Owed +/- Rs."
+                      value={adjustCashDelta}
+                      onChange={(e) => setAdjustCashDelta(e.target.value)}
+                      className="px-3 py-2 text-xs font-bold border rounded-xl bg-white"
+                    />
+                  </div>
+                  <input
+                    placeholder="Audit reason (required for log)"
+                    value={adjustReason}
+                    onChange={(e) => setAdjustReason(e.target.value)}
+                    className="w-full px-3 py-2 text-xs font-bold border rounded-xl bg-white"
+                  />
+                  <button
+                    onClick={() => handleApplyBalanceOverride(godViewRider)}
+                    className="w-full py-2 rounded-xl bg-slate-900 text-white text-xs font-black"
+                  >
+                    Apply Adjustment
+                  </button>
+                </div>
+
+                {/* Security & Account Actions */}
+                <div className="space-y-2 pt-2 border-t">
+                  <button
+                    onClick={() => handleResetPassword(godViewRider)}
+                    className="w-full flex items-center justify-center gap-1.5 py-2.5 rounded-xl bg-blue-50 text-blue-700 text-xs font-black hover:bg-blue-100"
+                  >
+                    <KeyRound size={14} /> Send Password Reset & Force Change
+                  </button>
+                  <button
+                    onClick={() => handleDeleteRider(godViewRider)}
+                    className="w-full flex items-center justify-center gap-1.5 py-2.5 rounded-xl bg-red-50 text-red-700 text-xs font-black hover:bg-red-100"
+                  >
+                    <Trash2 size={14} /> Delete Rider Record
+                  </button>
+                </div>
+              </>
+            )}
           </div>
         </div>
-      )}
+        );
+      })()}
 
       {/* Add / Edit Rider Modal */}
       {showRiderModal && (

@@ -59,20 +59,21 @@ interface TabItem {
   id: TabId;
   label: string;
   icon: React.ReactNode;
+  group: 'primary' | 'secondary';
 }
 
 const TABS: TabItem[] = [
-  { id: 'orders', label: 'Live Orders', icon: <ShoppingBag size={18} /> },
-  { id: 'overview', label: 'Executive Dashboard', icon: <LayoutDashboard size={18} /> },
-  { id: 'shops', label: 'Partner Shops', icon: <Store size={18} /> },
-  { id: 'sections', label: 'Sections & Categories', icon: <Layers size={18} /> },
-  { id: 'products', label: 'Master Products', icon: <Package size={18} /> },
-  { id: 'finance', label: 'Finance & Profit', icon: <DollarSign size={18} /> },
-  { id: 'riders', label: 'Riders & Ledger', icon: <Bike size={18} /> },
-  { id: 'settlement', label: 'Daily Settlement', icon: <CalendarCheck2 size={18} /> },
-  { id: 'notifications', label: 'Push Alerts', icon: <Bell size={18} /> },
-  { id: 'history', label: 'Order History', icon: <Clock size={18} /> },
-  { id: 'settings', label: 'Store Settings', icon: <Settings size={18} /> },
+  { id: 'orders', label: 'Live Orders', icon: <ShoppingBag size={18} />, group: 'primary' },
+  { id: 'finance', label: 'Finance', icon: <DollarSign size={18} />, group: 'primary' },
+  { id: 'shops', label: 'Partner Shops', icon: <Store size={18} />, group: 'primary' },
+  { id: 'riders', label: 'Riders', icon: <Bike size={18} />, group: 'primary' },
+  { id: 'overview', label: 'Overview KPIs', icon: <LayoutDashboard size={18} />, group: 'secondary' },
+  { id: 'sections', label: 'Catalog & Categories', icon: <Layers size={18} />, group: 'secondary' },
+  { id: 'products', label: 'Master Products', icon: <Package size={18} />, group: 'secondary' },
+  { id: 'notifications', label: 'Push Alerts', icon: <Bell size={18} />, group: 'secondary' },
+  { id: 'history', label: 'Order History', icon: <Clock size={18} />, group: 'secondary' },
+  { id: 'settlement', label: 'Daily Settlement', icon: <CalendarCheck2 size={18} />, group: 'secondary' },
+  { id: 'settings', label: 'Settings', icon: <Settings size={18} />, group: 'secondary' },
 ];
 
 const AdminDashboard: React.FC = () => {
@@ -185,34 +186,61 @@ const AdminDashboard: React.FC = () => {
         </div>
 
         {/* Navigation Tabs */}
-        <nav className="flex-1 py-4 px-3 space-y-1 overflow-y-auto">
-          {TABS.map((tab) => (
-            <button
-              key={tab.id}
-              onClick={() => handleTabChange(tab.id)}
-              className={`w-full flex items-center gap-3 px-3.5 py-3 rounded-2xl text-xs font-bold transition-all ${
-                activeTab === tab.id
-                  ? 'bg-emerald-600 text-white shadow-md shadow-emerald-600/20'
-                  : 'text-gray-600 hover:bg-gray-50 hover:text-gray-900'
-              }`}
-            >
-              <span className={activeTab === tab.id ? 'text-white' : 'text-gray-400'}>
-                {tab.icon}
-              </span>
-              <span className="truncate">{tab.label}</span>
-              {tab.id === 'orders' && activeOrdersCount > 0 && (
-                <span
-                  className={`ml-auto px-2 py-0.5 text-[10px] font-black rounded-full ${
-                    activeTab === 'orders'
-                      ? 'bg-white text-emerald-700'
-                      : 'bg-amber-500 text-white animate-pulse'
-                  }`}
-                >
-                  {activeOrdersCount}
+        <nav className="flex-1 py-4 px-3 space-y-4 overflow-y-auto">
+          <div className="space-y-1">
+            <p className="px-3 pb-1 text-[10px] font-black uppercase tracking-wider text-gray-400">
+              Main Operations
+            </p>
+            {TABS.filter((t) => t.group === 'primary').map((tab) => (
+              <button
+                key={tab.id}
+                onClick={() => handleTabChange(tab.id)}
+                className={`w-full flex items-center gap-3 px-3.5 py-3 rounded-2xl text-xs font-bold transition-all ${
+                  activeTab === tab.id
+                    ? 'bg-emerald-600 text-white shadow-md shadow-emerald-600/20'
+                    : 'text-gray-700 hover:bg-gray-50 hover:text-gray-900'
+                }`}
+              >
+                <span className={activeTab === tab.id ? 'text-white' : 'text-gray-400'}>
+                  {tab.icon}
                 </span>
-              )}
-            </button>
-          ))}
+                <span className="truncate">{tab.label}</span>
+                {tab.id === 'orders' && activeOrdersCount > 0 && (
+                  <span
+                    className={`ml-auto px-2 py-0.5 text-[10px] font-black rounded-full ${
+                      activeTab === 'orders'
+                        ? 'bg-white text-emerald-700'
+                        : 'bg-amber-500 text-white animate-pulse'
+                    }`}
+                  >
+                    {activeOrdersCount}
+                  </span>
+                )}
+              </button>
+            ))}
+          </div>
+
+          <div className="pt-2 border-t border-gray-100 space-y-1">
+            <p className="px-3 pb-1 text-[10px] font-black uppercase tracking-wider text-gray-400">
+              Catalog & Settings
+            </p>
+            {TABS.filter((t) => t.group === 'secondary').map((tab) => (
+              <button
+                key={tab.id}
+                onClick={() => handleTabChange(tab.id)}
+                className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-[11px] font-bold transition-all ${
+                  activeTab === tab.id
+                    ? 'bg-slate-900 text-white'
+                    : 'text-gray-600 hover:bg-gray-50 hover:text-gray-900'
+                }`}
+              >
+                <span className={activeTab === tab.id ? 'text-white' : 'text-gray-400'}>
+                  {tab.icon}
+                </span>
+                <span className="truncate">{tab.label}</span>
+              </button>
+            ))}
+          </div>
         </nav>
 
         {/* Sidebar Footer */}

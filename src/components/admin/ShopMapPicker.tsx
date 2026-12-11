@@ -44,6 +44,37 @@ export const ShopMapPicker: React.FC<ShopMapPickerProps> = ({
 
   const [jsMapFailed, setJsMapFailed] = useState(false);
   const [jsMapReady, setJsMapReady] = useState(false);
+  const [placeQuery, setPlaceQuery] = useState('');
+  const [searchResults, setSearchResults] = useState<Array<{ display_name: string; lat: string; lon: string }>>([]);
+  const [searchingPlace, setSearchingPlace] = useState(false);
+
+  const handleSearchPlace = async () => {
+    const q = placeQuery.trim();
+    if (!q) return;
+    setSearchingPlace(true);
+    try {
+      const res = await fetch(
+        `https://nominatim.openstreetmap.org/search?format=json&limit=5&countrycodes=np&q=${encodeURIComponent(
+          q.toLowerCase().includes('hetauda') || q.toLowerCase().includes('nepal') ? q : `${q}, Hetauda, Nepal`
+        )}`
+      );
+      const data = await res.json();
+      if (Array.isArray(data)) {
+        setSearchResults(data);
+        if (data.length > 0) {
+          const lat = Number(Number(data[0].lat).toFixed(6));
+          const lng = Number(Number(data[0].lon).toFixed(6));
+          if (Number.isFinite(lat) && Number.isFinite(lng)) {
+            onChange(lat, lng, data[0].display_name.split(',').slice(0, 3).join(',').trim());
+          }
+        }
+      }
+    } catch {
+      // Fall back to Google Places autocomplete if loaded
+    } finally {
+      setSearchingPlace(false);
+    }
+  };
 
   // Load Google Maps JS API once
   useEffect(() => {
@@ -193,17 +224,55 @@ export const ShopMapPicker: React.FC<ShopMapPickerProps> = ({
         </div>
       </div>
 
-      {!jsMapFailed && (
-        <div className="relative">
-          <Search size={14} className="absolute left-3 top-2.5 text-slate-400" />
-          <input
-            ref={searchInputRef}
-            type="text"
-            placeholder="Search place or landmark on Google Maps (Hetauda, Nepal)..."
-            className="w-full pl-9 pr-3 py-2 border border-gray-200 rounded-xl text-xs bg-white"
-          />
+      <div className="space-y-2">
+        <div className="flex gap-2">
+          <div className="relative flex-1">
+            <Search size={14} className="absolute left-3 top-2.5 text-slate-400" />
+            <input
+              ref={searchInputRef}
+              type="text"
+              value={placeQuery}
+              onChange={(e) => setPlaceQuery(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  handleSearchPlace();
+                }
+              }}
+              placeholder="Search shop or landmark in Hetauda (e.g. School Road, Main Road)..."
+              className="w-full pl-9 pr-3 py-2 border border-gray-200 rounded-xl text-xs bg-white"
+            />
+          </div>
+          <button
+            type="button"
+            onClick={handleSearchPlace}
+            disabled={searchingPlace}
+            className="px-3.5 py-2 rounded-xl bg-slate-900 text-white text-xs font-bold shrink-0 hover:bg-slate-800 disabled:opacity-50"
+          >
+            {searchingPlace ? 'Searching...' : 'Find Pin'}
+          </button>
         </div>
-      )}
+
+        {searchResults.length > 0 && (
+          <div className="bg-white border border-slate-200 rounded-xl divide-y max-h-36 overflow-y-auto">
+            {searchResults.map((res, idx) => (
+              <button
+                key={idx}
+                type="button"
+                onClick={() => {
+                  const lat = Number(Number(res.lat).toFixed(6));
+                  const lng = Number(Number(res.lon).toFixed(6));
+                  onChange(lat, lng, res.display_name.split(',').slice(0, 3).join(',').trim());
+                  setSearchResults([]);
+                }}
+                className="w-full text-left px-3 py-2 text-xs hover:bg-emerald-50 text-slate-700 font-medium"
+              >
+                {res.display_name}
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
 
       <div className="flex flex-wrap gap-1.5">
         {HETAUDA_PRESETS.map((preset) => (

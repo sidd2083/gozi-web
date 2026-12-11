@@ -36,6 +36,15 @@ function canDispatchRider(subOrders) {
   return active.every((s) => !['PENDING_ACCEPTANCE', 'AWAITING_ADMIN_CONTACT'].includes(s.status));
 }
 
+function handleShopTimeout(subOrder, nowMs) {
+  if (subOrder.status !== 'PENDING_ACCEPTANCE') return subOrder;
+  if (new Date(subOrder.acceptanceDeadlineAt).getTime() <= nowMs) {
+    // 1-minute timeout moves to AWAITING_ADMIN_CONTACT rather than auto-sending to another shop
+    return { ...subOrder, status: 'AWAITING_ADMIN_CONTACT' };
+  }
+  return subOrder;
+}
+
 function canUnlockFinalPickupSlider(subOrders) {
   const active = subOrders.filter((s) => !['REJECTED', 'CANCELLED', 'FAILED'].includes(s.status));
   return active.length > 0 && active.every((s) => s.pickupOtpVerified === true);
@@ -44,9 +53,19 @@ function canUnlockFinalPickupSlider(subOrders) {
 function verifyShopOtpIndependent(subOrders, targetSubId, parentOtp, enteredOtp) {
   return subOrders.map((s) => {
     if (s.id !== targetSubId) return s;
+    if (!parentOtp) throw new Error('Pickup OTP missing');
     if (String(parentOtp) !== String(enteredOtp)) throw new Error('Wrong OTP');
     return { ...s, pickupOtpVerified: true, status: 'PICKED_UP' };
   });
+}
+
+function riderMarkBusyDecision(order, subOrders) {
+  const collectionStarted = subOrders.some((s) => s.pickupOtpVerified || s.status === 'PICKED_UP');
+  if (collectionStarted) {
+    return { allowed: false, orderStatus: order.status, adminException: true };
+  }
+  // Never cancels customer order; returns order to waiting_for_rider for next eligible rider
+  return { allowed: true, orderStatus: 'waiting_for_rider', adminException: false };
 }
 
 function calculateAlgorithmicRiderPayout({
@@ -62,6 +81,14 @@ function calculateAlgorithmicRiderPayout({
   config,
 }) {
   const vehicle = rider.vehicleType || 'BIKE';
+  const ftTarget = rider.dailyDeliveryTarget ?? 12;
+  const ftBonusUnlocked = isOvertime || (rider.todayDeliveries ?? 0) >= ftTarget;
+
+  if ((rider.riderType || 'PART_TIME') === 'FULL_TIME' && !ftBonusUnlocked) {
+    // Covered by NPR 15,000 monthly base salary toward 12-order daily objective
+    return 0;
+  }
+
   let baseRs = config.payoutBaseRs;
   let distanceRs = 0;
   if (vehicle === 'CYCLE') {
@@ -80,7 +107,6 @@ function calculateAlgorithmicRiderPayout({
   const supplyRatio = activeOrdersCount / Math.max(1, onlineRidersCount);
   const supplyBonus = supplyRatio >= 2.0 ? 6 : supplyRatio >= 1.0 ? 3 : 0;
   const profBonus = (rider.professionalismScore ?? 100) >= 90 ? 7 : (rider.professionalismScore ?? 100) >= 75 ? 4 : 0;
-  const ftBonusUnlocked = isOvertime || (rider.todayDeliveries ?? 0) >= (rider.dailyDeliveryTarget ?? 12);
 
   let minFloorRs = vehicle === 'CYCLE' ? 15 : config.payoutPartTimeMinRs;
   let maxCapRs = vehicle === 'CYCLE' ? 20 : config.payoutPartTimeMaxRs;
@@ -89,11 +115,38 @@ function calculateAlgorithmicRiderPayout({
     maxCapRs = config.payoutNightMaxRs;
   } else if (rider.riderType === 'FULL_TIME') {
     minFloorRs = config.payoutFullTimeMinRs;
-    maxCapRs = ftBonusUnlocked ? config.payoutOvertimeMaxRs : config.payoutFullTimeMaxRs;
+    maxCapRs = config.payoutOvertimeMaxRs;
   }
 
   const raw = baseRs + distanceRs + volBonus + supplyBonus + extraPickupBonus + hotZoneBonusRs + profBonus;
   return Math.max(minFloorRs, Math.min(maxCapRs, raw));
+}
+
+function aggregateShopHistoricalSales(deliveredSubOrders, targetDate) {
+  const daySubs = deliveredSubOrders.filter(
+    (s) => s.status === 'DELIVERED' && (s.deliveredDate || '').slice(0, 10) === targetDate
+  );
+  const map = new Map();
+  for (const s of daySubs) {
+    for (const item of s.items) {
+      const key = `${item.productId}__${item.unitPrice}`;
+      const prev = map.get(key) || { name: item.name, unitPrice: item.unitPrice, qty: 0, total: 0 };
+      prev.qty += item.qty;
+      prev.total += item.unitPrice * item.qty;
+      map.set(key, prev);
+    }
+  }
+  return Array.from(map.values());
+}
+
+function resolveCategoryBackStep({ activeTab, selectedCategoryId, categoryFromHome, tabHistory }) {
+  if (activeTab === 'categories' && selectedCategoryId) {
+    if (categoryFromHome) {
+      return { nextTab: 'home', nextSelectedCategoryId: '', nextHistory: tabHistory.filter((t, i) => !(i === tabHistory.length - 1 && t === 'home')) };
+    }
+    return { nextTab: 'categories', nextSelectedCategoryId: '', nextHistory: tabHistory };
+  }
+  return { nextTab: 'home', nextSelectedCategoryId: '', nextHistory: [] };
 }
 
 // Test 1: Cycle 2 km enforcement
@@ -101,12 +154,14 @@ const cycleRider = { riderType: 'PART_TIME', vehicleType: 'CYCLE', maxDeliveryDi
 assert.equal(canAssignCycleRider(cycleRider, 1.8), true);
 assert.equal(canAssignCycleRider(cycleRider, 2.5), false);
 
-// Test 2: All-shops-confirmed dispatch gate (3 shops)
+// Test 2: 1-minute shop timeout -> AWAITING_ADMIN_CONTACT & all-shops-confirmed gate (3 shops)
 let subs = [
   { id: 'S1', status: 'ACCEPTED', pickupOtpVerified: false },
   { id: 'S2', status: 'ACCEPTED', pickupOtpVerified: false },
-  { id: 'S3', status: 'AWAITING_ADMIN_CONTACT', pickupOtpVerified: false },
+  { id: 'S3', status: 'PENDING_ACCEPTANCE', acceptanceDeadlineAt: '2026-12-10T10:01:00Z', pickupOtpVerified: false },
 ];
+subs[2] = handleShopTimeout(subs[2], new Date('2026-12-10T10:01:05Z').getTime());
+assert.equal(subs[2].status, 'AWAITING_ADMIN_CONTACT');
 assert.equal(canDispatchRider(subs), false);
 subs[2].status = 'ACCEPTED';
 assert.equal(canDispatchRider(subs), true);
@@ -119,24 +174,56 @@ assert.equal(subs[0].pickupOtpVerified, true);
 assert.equal(subs[1].pickupOtpVerified, false);
 assert.equal(subs[2].pickupOtpVerified, false);
 assert.equal(canUnlockFinalPickupSlider(subs), false);
+
+// Test 4: I AM BUSY pre-pickup vs post-pickup safety (never cancels customer order)
+const busyPre = riderMarkBusyDecision(
+  { status: 'rider_assigned' },
+  [{ id: 'S1', status: 'ASSIGNED_TO_RIDER', pickupOtpVerified: false }]
+);
+assert.equal(busyPre.allowed, true);
+assert.equal(busyPre.orderStatus, 'waiting_for_rider');
+const busyPost = riderMarkBusyDecision(
+  { status: 'rider_assigned' },
+  subs // S1 is pickupOtpVerified: true!
+);
+assert.equal(busyPost.allowed, false);
+assert.equal(busyPost.adminException, true);
+
+// Unlock final slider after Shop 2 & Shop 3 verify independently
 subs = verifyShopOtpIndependent(subs, 'S2', parentOtp, parentOtp);
 assert.equal(canUnlockFinalPickupSlider(subs), false);
 subs = verifyShopOtpIndependent(subs, 'S3', parentOtp, parentOtp);
 assert.equal(canUnlockFinalPickupSlider(subs), true);
 
-// Test 4: Full-time 12-order daily objective (11 = normal cap 35, 12+ = bonus unlocked up to 50)
+// Test 5: Full-time NPR 15,000 base salary & 12-delivery daily objective
+assert.equal(DEFAULT_CONFIG.defaultFullTimeSalary, 15000);
 const ftBelow = { riderType: 'FULL_TIME', vehicleType: 'BIKE', todayDeliveries: 11, dailyDeliveryTarget: 12, professionalismScore: 95 };
 const ftAbove = { ...ftBelow, todayDeliveries: 12 };
 assert.equal(
   calculateAlgorithmicRiderPayout({ rider: ftBelow, distanceKm: 5, pickupCount: 3, todayOrderCount: 90, activeOrdersCount: 8, onlineRidersCount: 3, isOvertime: false, isNightShift: false, config: DEFAULT_CONFIG }),
-  35
+  0
 );
 assert.equal(
   calculateAlgorithmicRiderPayout({ rider: ftAbove, distanceKm: 5, pickupCount: 3, todayOrderCount: 90, activeOrdersCount: 8, onlineRidersCount: 3, isOvertime: false, isNightShift: false, config: DEFAULT_CONFIG }),
   50
 );
 
-// Test 5: Partial remittance accounting (10000 -> 6000 -> 4000 -> 0)
+// Test 6: Part-time bike & night shift dynamic payouts
+const ptBike = { riderType: 'PART_TIME', vehicleType: 'BIKE', professionalismScore: 95 };
+assert.equal(
+  calculateAlgorithmicRiderPayout({ rider: ptBike, distanceKm: 1.5, todayOrderCount: 40, activeOrdersCount: 4, onlineRidersCount: 4, isOvertime: false, isNightShift: false, config: DEFAULT_CONFIG }),
+  35
+);
+assert.equal(
+  calculateAlgorithmicRiderPayout({ rider: ptBike, distanceKm: 4.0, pickupCount: 1, todayOrderCount: 90, activeOrdersCount: 8, onlineRidersCount: 3, isOvertime: false, isNightShift: true, config: DEFAULT_CONFIG }),
+  59
+);
+assert.equal(
+  calculateAlgorithmicRiderPayout({ rider: ptBike, distanceKm: 4.0, pickupCount: 2, todayOrderCount: 90, activeOrdersCount: 8, onlineRidersCount: 3, isOvertime: false, isNightShift: true, config: DEFAULT_CONFIG }),
+  60
+);
+
+// Test 7: Partial remittance accounting (10000 -> 6000 -> 4000 -> 0) separated from earnings
 let cashOwed = 10000;
 let earningsDue = 1500;
 cashOwed -= 6000;
@@ -145,9 +232,33 @@ assert.equal(earningsDue, 1500);
 cashOwed -= 4000;
 assert.equal(cashOwed, 0);
 
-// Test 6: 5-minute soft cooldown
+// Test 8: Historical price preservation per date
+const dec10Rows = aggregateShopHistoricalSales(
+  [
+    { status: 'DELIVERED', deliveredDate: '2026-12-10', items: [{ productId: 'p1', name: 'Milk', unitPrice: 90, qty: 2 }] },
+    { status: 'CANCELLED', deliveredDate: '2026-12-10', items: [{ productId: 'p1', name: 'Milk', unitPrice: 90, qty: 5 }] },
+    { status: 'DELIVERED', deliveredDate: '2026-12-11', items: [{ productId: 'p1', name: 'Milk', unitPrice: 100, qty: 1 }] },
+  ],
+  '2026-12-10'
+);
+assert.equal(dec10Rows.length, 1);
+assert.equal(dec10Rows[0].qty, 2);
+assert.equal(dec10Rows[0].unitPrice, 90);
+assert.equal(dec10Rows[0].total, 180);
+
+// Test 9: Category back navigation returns to Home when opened from Home
+const backFromHomeCat = resolveCategoryBackStep({
+  activeTab: 'categories',
+  selectedCategoryId: 'cat_dairy',
+  categoryFromHome: true,
+  tabHistory: ['home'],
+});
+assert.equal(backFromHomeCat.nextTab, 'home');
+assert.equal(backFromHomeCat.nextSelectedCategoryId, '');
+
+// Test 10: 5-minute soft cooldown
 const now = new Date('2026-12-10T12:00:00Z');
 assert.equal(isRiderInSoftCooldown({ lastDeliveryCompletedAt: '2026-12-10T11:57:00Z' }, 5, now), true);
 assert.equal(isRiderInSoftCooldown({ lastDeliveryCompletedAt: '2026-12-10T11:54:00Z' }, 5, now), false);
 
-console.log('ALL GOZI MASTER E2E LOGIC TESTS PASSED (12/12)');
+console.log('ALL GOZI MASTER E2E LOGIC TESTS PASSED (16/16)');

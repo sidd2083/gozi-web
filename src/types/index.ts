@@ -723,7 +723,8 @@ export interface RiderSlotBooking {
 }
 
 export type RiderAssignmentStatus =
-  | 'PENDING_ACK'
+  | 'ASSIGNED'
+  | 'PENDING_ACK' // Legacy alias for ASSIGNED
   | 'READY'
   | 'ARRIVED_AT_SHOP'
   | 'PICKED_UP'
@@ -731,6 +732,7 @@ export type RiderAssignmentStatus =
   | 'FAILED'
   | 'MISSED'
   | 'REASSIGNED'
+  | 'REASSIGNED_BUSY'
   | 'CANCELLED';
 
 export interface RiderAssignment {
@@ -772,8 +774,11 @@ export interface RiderAssignment {
   status: RiderAssignmentStatus;
   attemptNumber: number;
   assignedAt: string;
-  acknowledgementDeadlineAt: string;
+  acknowledgementDeadlineAt?: string;
   acknowledgedAt?: string;
+  busyReason?: string;
+  reassignedAt?: string;
+  adminExceptionRequested?: boolean;
   arrivedAtShopAt?: string;
   pickedUpAt?: string;
   deliveredAt?: string;

@@ -33,8 +33,8 @@ import {
   SubOrder,
 } from '@/types';
 
-type FinanceTab = 'shops' | 'rider_earnings' | 'remittances' | 'reports';
-type DateRangeFilter = 'today' | '7d' | '30d' | 'all';
+type FinanceTab = 'reports' | 'shops' | 'rider_earnings' | 'remittances';
+type DateRangeFilter = 'today' | 'yesterday' | '7d' | '30d' | 'month' | 'exact' | 'range' | 'all';
 
 function todayIsoDate(): string {
   const d = new Date();
@@ -44,8 +44,11 @@ function todayIsoDate(): string {
 }
 
 export const FinanceModule: React.FC = () => {
-  const [tab, setTab] = useState<FinanceTab>('shops');
-  const [range, setRange] = useState<DateRangeFilter>('7d');
+  const [tab, setTab] = useState<FinanceTab>('reports');
+  const [range, setRange] = useState<DateRangeFilter>('today');
+  const [exactDate, setExactDate] = useState(todayIsoDate());
+  const [customStart, setCustomStart] = useState(todayIsoDate());
+  const [customEnd, setCustomEnd] = useState(todayIsoDate());
   const [shops, setShops] = useState<Shop[]>([]);
   const [riders, setRiders] = useState<Rider[]>([]);
   const [shopLedger, setShopLedger] = useState<ShopLedgerEntry[]>([]);
@@ -99,19 +102,19 @@ export const FinanceModule: React.FC = () => {
     };
   }, []);
 
-  const cutoffIso = useMemo(() => {
+  const dateWindow = useMemo(() => {
+    const today = todayIsoDate();
     const now = new Date();
-    if (range === 'today') return todayIsoDate();
-    if (range === '7d') {
-      const d = new Date(now.getTime() - 7 * 86400000);
-      return d.toISOString().slice(0, 10);
-    }
-    if (range === '30d') {
-      const d = new Date(now.getTime() - 30 * 86400000);
-      return d.toISOString().slice(0, 10);
-    }
-    return '2000-01-01';
-  }, [range]);
+    const yesterday = new Date(now.getTime() - 86400000).toISOString().slice(0, 10);
+    if (range === 'today') return { start: today, end: today };
+    if (range === 'yesterday') return { start: yesterday, end: yesterday };
+    if (range === '7d') return { start: new Date(now.getTime() - 7 * 86400000).toISOString().slice(0, 10), end: today };
+    if (range === '30d') return { start: new Date(now.getTime() - 30 * 86400000).toISOString().slice(0, 10), end: today };
+    if (range === 'month') return { start: `${today.slice(0, 7)}-01`, end: today };
+    if (range === 'exact') return { start: exactDate, end: exactDate };
+    if (range === 'range') return { start: customStart || '2000-01-01', end: customEnd || '2099-12-31' };
+    return { start: '2000-01-01', end: '2099-12-31' };
+  }, [range, exactDate, customStart, customEnd]);
 
   const handleConfirmShopSettlement = async () => {
     if (!settleShop) return;
@@ -195,22 +198,53 @@ export const FinanceModule: React.FC = () => {
   };
 
   const reportMetrics = useMemo(() => {
-    const filteredSubs = deliveredSubs.filter((s) => (s.deliveredAt || s.createdAt || '').slice(0, 10) >= cutoffIso);
+    const inWindow = (dStr?: string) => {
+      const k = (dStr || '').slice(0, 10);
+      return k >= dateWindow.start && k <= dateWindow.end;
+    };
+    const filteredSubs = deliveredSubs.filter((s) => inWindow(s.deliveredDate || s.deliveredAt || s.updatedAt || s.createdAt));
+    const uniqueParentOrderCount = new Set(filteredSubs.map((s) => s.parentOrderId).filter(Boolean)).size;
     const totalProductSales = filteredSubs.reduce((sum, s) => sum + toSafeNumber(s.subtotal, 0), 0);
     const goziCommission = filteredSubs.reduce((sum, s) => sum + toSafeNumber(s.platformFee, 0), 0);
+    const totalRefunds = shopLedger
+      .filter((l) => l.type === 'REFUND_ADJUSTMENT' && inWindow(l.deliveredDate || l.createdAt))
+      .reduce((sum, l) => sum + Math.abs(toSafeNumber(l.refundAdjustment, 0)), 0);
     const totalShopPayables = shops.reduce((sum, s) => sum + Math.max(0, toSafeNumber(s.pendingPayout, 0)), 0);
     const totalShopPaid = shops.reduce((sum, s) => sum + Math.max(0, toSafeNumber(s.totalPaidOut, 0)), 0);
     const totalRiderPayables = riders.reduce((sum, r) => sum + Math.max(0, toSafeNumber(r.unpaidBalance, 0)), 0);
     const totalRemittanceOwed = riders.reduce((sum, r) => sum + Math.max(0, toSafeNumber(r.cashToDeposit, 0)), 0);
     const totalRemittedConfirmed = riderCashLedger
-      .filter((c) => c.type === 'DEPOSIT_DECLARED' && c.status === 'VERIFIED' && c.date >= cutoffIso)
+      .filter((c) => c.type === 'DEPOSIT_DECLARED' && (c.status === 'VERIFIED' || c.status === 'CONFIRMED') && inWindow(c.date || c.createdAt))
       .reduce((sum, c) => sum + toSafeNumber(c.amount, 0), 0);
     const totalRiderIncentives = riderFinLedger
-      .filter((e) => e.date >= cutoffIso && e.riderAmount > 0)
+      .filter((e) => inWindow(e.date || e.createdAt) && e.riderAmount > 0)
       .reduce((sum, e) => sum + toSafeNumber(e.riderAmount, 0), 0);
 
+    const productBreakdownMap = new Map<
+      string,
+      { productId: string; name: string; unitPrice: number; qty: number; revenue: number }
+    >();
+    for (const sub of filteredSubs) {
+      for (const item of sub.items || []) {
+        const priceAtSale = toSafeNumber(item.unitPrice, 0);
+        const key = `${item.productId}__${priceAtSale}`;
+        const prev = productBreakdownMap.get(key) || {
+          productId: item.productId,
+          name: item.name,
+          unitPrice: priceAtSale,
+          qty: 0,
+          revenue: 0,
+        };
+        prev.qty += toSafeNumber(item.qty, 0);
+        prev.revenue += toSafeNumber(item.subtotal, priceAtSale * toSafeNumber(item.qty, 0));
+        productBreakdownMap.set(key, prev);
+      }
+    }
+
     return {
+      completedOrders: uniqueParentOrderCount || filteredSubs.length,
       totalProductSales,
+      totalRefunds,
       goziCommission,
       totalShopPayables,
       totalShopPaid,
@@ -218,8 +252,9 @@ export const FinanceModule: React.FC = () => {
       totalRemittanceOwed,
       totalRemittedConfirmed,
       totalRiderIncentives,
+      productBreakdown: Array.from(productBreakdownMap.values()).sort((a, b) => b.revenue - a.revenue),
     };
-  }, [deliveredSubs, shops, riders, riderCashLedger, riderFinLedger, cutoffIso]);
+  }, [deliveredSubs, shopLedger, shops, riders, riderCashLedger, riderFinLedger, dateWindow]);
 
   const exportCsvReport = () => {
     const rows = [
@@ -246,44 +281,90 @@ export const FinanceModule: React.FC = () => {
   return (
     <div className="space-y-6">
       {/* 4 Clean Sub-Tabs */}
-      <div className="bg-white p-4 rounded-2xl border border-gray-200 flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap gap-2">
-          {(
-            [
-              { id: 'shops', label: '1. Shop Settlements', Icon: Store },
-              { id: 'rider_earnings', label: '2. Rider Earnings', Icon: Bike },
-              { id: 'remittances', label: '3. Rider Remittances', Icon: Banknote },
-              { id: 'reports', label: '4. Financial Reports', Icon: BarChart3 },
-            ] as const
-          ).map(({ id, label, Icon }) => (
-            <button
-              key={id}
-              onClick={() => setTab(id)}
-              className={`flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-black transition ${
-                tab === id
-                  ? 'bg-emerald-600 text-white shadow-sm'
-                  : 'bg-gray-100 text-gray-700 hover:bg-gray-200'
-              }`}
-            >
-              <Icon size={14} />
-              <span>{label}</span>
-            </button>
-          ))}
+      <div className="bg-white p-4 rounded-2xl border border-gray-200 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap gap-2">
+            {(
+              [
+                { id: 'reports', label: '1. Financial Overview & Products', Icon: BarChart3 },
+                { id: 'shops', label: '2. Shop Payables', Icon: Store },
+                { id: 'rider_earnings', label: '3. Rider Earnings', Icon: Bike },
+                { id: 'remittances', label: '4. Rider Remittances', Icon: Banknote },
+              ] as const
+            ).map(({ id, label, Icon }) => (
+              <button
+                key={id}
+                onClick={() => setTab(id)}
+                className={`flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-black transition ${
+                  tab === id
+                    ? 'bg-emerald-600 text-white shadow-sm'
+                    : 'bg-gray-100 text-gray-700 hover:bg-gray-200'
+                }`}
+              >
+                <Icon size={14} />
+                <span>{label}</span>
+              </button>
+            ))}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5">
+            {(
+              [
+                { id: 'today', label: 'Today' },
+                { id: 'yesterday', label: 'Yesterday' },
+                { id: '7d', label: '7D' },
+                { id: '30d', label: '30D' },
+                { id: 'month', label: 'Month' },
+                { id: 'exact', label: 'Exact Date' },
+                { id: 'range', label: 'Custom Range' },
+                { id: 'all', label: 'All' },
+              ] as const
+            ).map((r) => (
+              <button
+                key={r.id}
+                onClick={() => setRange(r.id)}
+                className={`px-2.5 py-1.5 rounded-lg text-[11px] font-black ${
+                  range === r.id ? 'bg-slate-900 text-white' : 'bg-gray-100 text-gray-600'
+                }`}
+              >
+                {r.label}
+              </button>
+            ))}
+          </div>
         </div>
 
-        <div className="flex items-center gap-1.5">
-          {(['today', '7d', '30d', 'all'] as const).map((r) => (
-            <button
-              key={r}
-              onClick={() => setRange(r)}
-              className={`px-2.5 py-1.5 rounded-lg text-[11px] font-black uppercase ${
-                range === r ? 'bg-slate-900 text-white' : 'bg-gray-100 text-gray-600'
-              }`}
-            >
-              {r}
-            </button>
-          ))}
-        </div>
+        {(range === 'exact' || range === 'range') && (
+          <div className="flex flex-wrap items-center gap-3 bg-slate-50 px-3 py-2 rounded-xl border border-slate-200 text-xs">
+            {range === 'exact' ? (
+              <>
+                <span className="font-bold text-slate-700">Exact Date:</span>
+                <input
+                  type="date"
+                  value={exactDate}
+                  onChange={(e) => setExactDate(e.target.value)}
+                  className="px-2.5 py-1 border rounded-lg bg-white font-bold"
+                />
+              </>
+            ) : (
+              <>
+                <span className="font-bold text-slate-700">From:</span>
+                <input
+                  type="date"
+                  value={customStart}
+                  onChange={(e) => setCustomStart(e.target.value)}
+                  className="px-2.5 py-1 border rounded-lg bg-white font-bold"
+                />
+                <span className="font-bold text-slate-700">To:</span>
+                <input
+                  type="date"
+                  value={customEnd}
+                  onChange={(e) => setCustomEnd(e.target.value)}
+                  className="px-2.5 py-1 border rounded-lg bg-white font-bold"
+                />
+              </>
+            )}
+          </div>
+        )}
       </div>
 
       {banner && (
@@ -461,10 +542,13 @@ export const FinanceModule: React.FC = () => {
         </div>
       )}
 
-      {/* 4. FINANCIAL REPORTS */}
+      {/* 4. FINANCIAL REPORTS & EXACT PRODUCT SALES */}
       {tab === 'reports' && (
-        <div className="space-y-4">
-          <div className="flex justify-end">
+        <div className="space-y-5">
+          <div className="flex items-center justify-between">
+            <p className="text-xs font-bold text-slate-600">
+              Showing {dateWindow.start} to {dateWindow.end} • Completed Parent Orders: <strong>{reportMetrics.completedOrders}</strong> (Cancelled orders excluded)
+            </p>
             <button
               onClick={exportCsvReport}
               className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-slate-900 text-white text-xs font-black hover:bg-slate-800"
@@ -474,20 +558,56 @@ export const FinanceModule: React.FC = () => {
           </div>
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
             {[
-              { label: 'Total Product Sales', val: reportMetrics.totalProductSales, color: 'text-gray-900' },
-              { label: 'Gozi Commission Revenue', val: reportMetrics.goziCommission, color: 'text-emerald-700' },
+              { label: 'Customer Product Sales (Period)', val: reportMetrics.totalProductSales, color: 'text-gray-900' },
+              { label: 'Gozi Commission Revenue (Period)', val: reportMetrics.goziCommission, color: 'text-emerald-700' },
+              { label: 'Refunds & Adjustments (Period)', val: reportMetrics.totalRefunds, color: 'text-red-600' },
               { label: 'Outstanding Shop Payables', val: reportMetrics.totalShopPayables, color: 'text-amber-700' },
               { label: 'Shop Settlements Paid', val: reportMetrics.totalShopPaid, color: 'text-emerald-700' },
-              { label: 'Rider Incentives Earned', val: reportMetrics.totalRiderIncentives, color: 'text-indigo-700' },
-              { label: 'Outstanding Rider Payables', val: reportMetrics.totalRiderPayables, color: 'text-indigo-700' },
-              { label: 'Remittances Confirmed', val: reportMetrics.totalRemittedConfirmed, color: 'text-emerald-700' },
-              { label: 'Outstanding Remittances', val: reportMetrics.totalRemittanceOwed, color: 'text-red-700' },
+              { label: 'Rider Incentives Earned (Period)', val: reportMetrics.totalRiderIncentives, color: 'text-indigo-700' },
+              { label: 'Outstanding Rider Earnings', val: reportMetrics.totalRiderPayables, color: 'text-indigo-700' },
+              { label: 'Rider Remittances Received (Period)', val: reportMetrics.totalRemittedConfirmed, color: 'text-emerald-700' },
             ].map((card) => (
               <div key={card.label} className="bg-white rounded-2xl border border-gray-200 p-4">
                 <p className="text-[11px] font-bold text-gray-500">{card.label}</p>
                 <p className={`text-xl font-black mt-1 ${card.color}`}>{formatRs(card.val)}</p>
               </div>
             ))}
+          </div>
+
+          {/* Product-Wise Revenue Breakdown for Selected Date / Range */}
+          <div className="bg-white rounded-2xl border border-gray-200 overflow-x-auto">
+            <div className="p-4 border-b border-gray-100 flex items-center justify-between">
+              <h4 className="text-xs font-black uppercase text-slate-800">
+                Products Sold in Selected Period ({reportMetrics.productBreakdown.length})
+              </h4>
+              <span className="text-[11px] text-slate-500">Preserves historical price at time of sale</span>
+            </div>
+            {reportMetrics.productBreakdown.length === 0 ? (
+              <p className="p-6 text-center text-xs text-slate-500">
+                No completed product sales in this selected date range.
+              </p>
+            ) : (
+              <table className="w-full text-left text-xs">
+                <thead className="bg-gray-50 border-b text-[11px] uppercase text-gray-500">
+                  <tr>
+                    <th className="p-3.5">Product</th>
+                    <th className="p-3.5">Selling Price at Sale</th>
+                    <th className="p-3.5">Units Sold</th>
+                    <th className="p-3.5 text-right">Total Revenue</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y">
+                  {reportMetrics.productBreakdown.map((p) => (
+                    <tr key={`${p.productId}__${p.unitPrice}`} className="hover:bg-gray-50">
+                      <td className="p-3.5 font-black text-slate-900">{p.name}</td>
+                      <td className="p-3.5 text-slate-700">{formatRs(p.unitPrice)}</td>
+                      <td className="p-3.5 font-bold text-slate-900">{p.qty}</td>
+                      <td className="p-3.5 text-right font-black text-emerald-700">{formatRs(p.revenue)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
           </div>
         </div>
       )}

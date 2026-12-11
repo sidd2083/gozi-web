@@ -750,6 +750,16 @@ export const ShopsModule: React.FC<ShopsModuleProps> = ({
           {/* STEP 2: REAL GOOGLE MAPS LOCATION */}
           {formStep === 2 && (
             <div className="space-y-4">
+              <ShopMapPicker
+                latitude={latInput}
+                longitude={lngInput}
+                onChange={(lat, lng, resolvedAddress) => {
+                  setLatInput(lat);
+                  setLngInput(lng);
+                  if (resolvedAddress) setAddressInput(resolvedAddress);
+                }}
+              />
+
               <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1">
@@ -776,41 +786,39 @@ export const ShopsModule: React.FC<ShopsModuleProps> = ({
                     className="w-full px-3 py-2 border border-gray-200 rounded-xl text-sm"
                   />
                 </div>
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Latitude
-                  </label>
-                  <input
-                    type="number"
-                    step="any"
-                    value={latInput}
-                    onChange={(e) => setLatInput(toSafeNumber(e.target.value, 27.4287))}
-                    className="w-full px-3 py-2 border border-gray-200 rounded-xl text-sm font-mono"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Longitude
-                  </label>
-                  <input
-                    type="number"
-                    step="any"
-                    value={lngInput}
-                    onChange={(e) => setLngInput(toSafeNumber(e.target.value, 85.0331))}
-                    className="w-full px-3 py-2 border border-gray-200 rounded-xl text-sm font-mono"
-                  />
-                </div>
               </div>
 
-              <ShopMapPicker
-                latitude={latInput}
-                longitude={lngInput}
-                onChange={(lat, lng, resolvedAddress) => {
-                  setLatInput(lat);
-                  setLngInput(lng);
-                  if (resolvedAddress) setAddressInput(resolvedAddress);
-                }}
-              />
+              <details className="rounded-xl border border-gray-200 bg-slate-50 px-3 py-2">
+                <summary className="text-[11px] font-bold text-slate-600 cursor-pointer">
+                  Optional Manual Coordinates Fallback (Lat: {latInput}, Lng: {lngInput})
+                </summary>
+                <div className="grid grid-cols-2 gap-3 pt-2.5">
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                      Latitude
+                    </label>
+                    <input
+                      type="number"
+                      step="any"
+                      value={latInput}
+                      onChange={(e) => setLatInput(toSafeNumber(e.target.value, 27.4287))}
+                      className="w-full px-3 py-1.5 border border-gray-200 rounded-lg text-xs font-mono bg-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                      Longitude
+                    </label>
+                    <input
+                      type="number"
+                      step="any"
+                      value={lngInput}
+                      onChange={(e) => setLngInput(toSafeNumber(e.target.value, 85.0331))}
+                      className="w-full px-3 py-1.5 border border-gray-200 rounded-lg text-xs font-mono bg-white"
+                    />
+                  </div>
+                </div>
+              </details>
             </div>
           )}
 

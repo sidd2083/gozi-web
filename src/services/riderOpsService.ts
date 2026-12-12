@@ -13,6 +13,7 @@ import {
   where,
 } from 'firebase/firestore';
 import { db } from '@/lib/firebase';
+import { sendExpoPush } from '@/services/pushService';
 
 function toSafeNumber(val: unknown, fallback = 0): number {
   const n = Number(val);
@@ -534,7 +535,7 @@ export async function assignRiderWithEligibilityTx(params: {
   const nowIso = now.toISOString();
   const ackDeadline = new Date(now.getTime() + config.assignmentAckTimeoutSeconds * 1000).toISOString();
 
-  return runTransaction(db, async (tx) => {
+  const assignResult = await runTransaction(db, async (tx) => {
     const orderRef = doc(db, 'orders', params.orderId);
     const otpRef = doc(db, 'orderOtps', params.orderId);
     const [orderSnap, otpSnap, ...subSnaps] = await Promise.all([
@@ -723,8 +724,33 @@ export async function assignRiderWithEligibilityTx(params: {
       });
     }
 
-    return { assigned: true, assignmentId: assignment.id, riderName: chosen.rider.name };
-  });
+      return {
+        assigned: true,
+        assignmentId: assignment.id,
+        riderName: chosen.rider.name,
+        riderToken: (chosen.rider as any).expoPushToken || chosen.rider.fcmToken || '',
+        orderNumber: order.orderNumber || order.id,
+        firstShop: activeSubs[0]?.shopName || 'Gozi Partner Shop',
+      };
+    }
+  );
+
+  if (assignResult.assigned && 'riderToken' in assignResult && assignResult.riderToken) {
+    void sendExpoPush({
+      tokens: [assignResult.riderToken],
+      title: `New Delivery Assigned: #${assignResult.orderNumber}`,
+      body: `Pickup at ${assignResult.firstShop}. Open Gozi Rider and tap READY.`,
+      channelId: 'gozi_rider_orders_loud',
+      priority: 'high',
+      data: { orderId: params.orderId, assignmentId: assignResult.assignmentId, type: 'RIDER_ASSIGNED' },
+    });
+  }
+
+  return {
+    assigned: assignResult.assigned,
+    assignmentId: 'assignmentId' in assignResult ? assignResult.assignmentId : undefined,
+    riderName: 'riderName' in assignResult ? assignResult.riderName : undefined,
+  };
 }
 
 /**

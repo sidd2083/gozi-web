@@ -13,6 +13,7 @@ import {
   setDoc,
 } from 'firebase/firestore';
 import { auth, db } from '@/lib/firebase';
+import { sendExpoPush } from '@/services/pushService';
 
 interface NotificationLog {
   id: string;
@@ -28,7 +29,7 @@ interface NotificationLog {
 export const NotificationsModule: React.FC = () => {
   const [title, setTitle] = useState('');
   const [body, setBody] = useState('');
-  const [target, setTarget] = useState<'RIDERS' | 'SHOPS' | 'ALL'>('RIDERS');
+  const [target, setTarget] = useState<'CUSTOMERS' | 'RIDERS' | 'SHOPS' | 'ALL'>('CUSTOMERS');
   const [priority, setPriority] = useState<'LOUD_ALARM' | 'NORMAL'>('LOUD_ALARM');
   const [sending, setSending] = useState(false);
   const [statusMsg, setStatusMsg] = useState('');
@@ -50,12 +51,22 @@ export const NotificationsModule: React.FC = () => {
 
     try {
       const tokens: string[] = [];
+      if (target === 'CUSTOMERS' || target === 'ALL') {
+        const uSnap = await getDocs(collection(db, 'users'));
+        uSnap.forEach((d) => {
+          const data = d.data() as any;
+          const tok = data.expoPushToken || data.fcmToken;
+          if (typeof tok === 'string' && (tok.startsWith('ExponentPushToken[') || tok.startsWith('ExpoPushToken['))) {
+            tokens.push(tok);
+          }
+        });
+      }
       if (target === 'RIDERS' || target === 'ALL') {
         const rSnap = await getDocs(collection(db, 'riders'));
         rSnap.forEach((d) => {
           const data = d.data() as any;
           const tok = data.expoPushToken || data.fcmToken;
-          if (typeof tok === 'string' && tok.startsWith('ExponentPushToken[')) {
+          if (typeof tok === 'string' && (tok.startsWith('ExponentPushToken[') || tok.startsWith('ExpoPushToken['))) {
             tokens.push(tok);
           }
         });
@@ -64,28 +75,19 @@ export const NotificationsModule: React.FC = () => {
         const sSnap = await getDocs(collection(db, 'shops'));
         sSnap.forEach((d) => {
           const data = d.data() as any;
-          if (typeof data.expoPushToken === 'string' && data.expoPushToken.startsWith('ExponentPushToken[')) {
+          if (typeof data.expoPushToken === 'string' && (data.expoPushToken.startsWith('ExponentPushToken[') || data.expoPushToken.startsWith('ExpoPushToken['))) {
             tokens.push(data.expoPushToken);
           }
         });
       }
 
-      if (tokens.length > 0) {
-        const messages = tokens.map((to) => ({
-          to,
-          sound: 'default',
-          title: title.trim(),
-          body: body.trim(),
-          priority: priority === 'LOUD_ALARM' ? 'high' : 'normal',
-          channelId: target === 'SHOPS' ? 'gozi_shop_orders_loud' : 'gozi_rider_orders_loud',
-        }));
-
-        await fetch('https://exp.host/--/api/v2/push/send', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(messages),
-        }).catch(() => {});
-      }
+      const sent = await sendExpoPush({
+        tokens,
+        title: title.trim(),
+        body: body.trim(),
+        priority: priority === 'LOUD_ALARM' ? 'high' : 'normal',
+        channelId: target === 'SHOPS' ? 'gozi_shop_orders_loud' : target === 'RIDERS' ? 'gozi_rider_orders_loud' : undefined,
+      });
 
       const nowIso = new Date().toISOString();
       const ref = doc(collection(db, 'notifications'));
@@ -95,12 +97,12 @@ export const NotificationsModule: React.FC = () => {
         body: body.trim(),
         target,
         priority,
-        sentCount: tokens.length,
+        sentCount: sent || tokens.length,
         sentBy: auth.currentUser?.email || 'admin@gozi.app',
         createdAt: nowIso,
       });
 
-      setStatusMsg(`Notification queued for ${tokens.length} registered device(s).`);
+      setStatusMsg(`Push notification dispatched to ${sent || tokens.length} registered device(s).`);
       setTitle('');
       setBody('');
     } finally {
@@ -117,7 +119,7 @@ export const NotificationsModule: React.FC = () => {
           </div>
           <div>
             <h3 className="text-sm font-black text-gray-900">Send Push Notification</h3>
-            <p className="text-xs text-gray-500">Broadcast instant sound & alert notifications to Riders & Shops.</p>
+            <p className="text-xs text-gray-500">Broadcast instant push alerts to Customers, Riders &amp; Partner Shops.</p>
           </div>
         </div>
 
@@ -135,9 +137,10 @@ export const NotificationsModule: React.FC = () => {
               onChange={(e) => setTarget(e.target.value as any)}
               className="w-full mt-1 px-3 py-2 text-xs font-bold border rounded-xl bg-gray-50"
             >
-              <option value="RIDERS">All Riders</option>
+              <option value="CUSTOMERS">All Customers (Consumer App)</option>
+              <option value="RIDERS">All Riders (Rider App)</option>
               <option value="SHOPS">All Partner Shops</option>
-              <option value="ALL">Riders + Shops</option>
+              <option value="ALL">Everyone (Customers + Riders + Shops)</option>
             </select>
           </div>
           <div>

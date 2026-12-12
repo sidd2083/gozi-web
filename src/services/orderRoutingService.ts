@@ -8,6 +8,7 @@ import {
   where,
 } from 'firebase/firestore';
 import { db } from '@/lib/firebase';
+import { sendExpoPush } from '@/services/pushService';
 import { calculateDistanceKm, toSafeNumber, toSafePositiveInt } from '@/lib/numberUtils';
 import {
   assertValidSubOrderTransition,
@@ -1984,6 +1985,9 @@ export async function assignRiderToClusterOrderTx(
 
   const subIds = subsSnap.docs.map((d) => d.id);
   let assignedRiderName = '';
+  let assignedRiderToken = '';
+  let assignedOrderNum = parentOrderId;
+  let assignedFirstShop = 'Gozi Partner Shop';
 
   await runTransaction(db, async (tx) => {
     const parentRef = doc(db, 'orders', parentOrderId);
@@ -2057,6 +2061,9 @@ export async function assignRiderToClusterOrderTx(
 
     const now = new Date().toISOString();
     assignedRiderName = chosen.name;
+    assignedRiderToken = (chosen as any).expoPushToken || chosen.fcmToken || '';
+    assignedOrderNum = parent.orderNumber || parentOrderId;
+    assignedFirstShop = activeSubs[0]?.shopName || 'Gozi Partner Shop';
 
     // Free previously assigned rider if reassigning
     if (parent.riderId && parent.riderId !== chosen.id) {
@@ -2232,6 +2239,17 @@ export async function assignRiderToClusterOrderTx(
       metadata: { riderId: chosen.id, assignmentId: assignmentRef.id },
     });
   });
+
+  if (assignedRiderToken) {
+    void sendExpoPush({
+      tokens: [assignedRiderToken],
+      title: `New Delivery Assigned: #${assignedOrderNum}`,
+      body: `Pickup at ${assignedFirstShop}. Open Gozi Rider and tap READY.`,
+      channelId: 'gozi_rider_orders_loud',
+      priority: 'high',
+      data: { orderId: parentOrderId, type: 'RIDER_ASSIGNED' },
+    });
+  }
 
   return { riderName: assignedRiderName };
 }

@@ -7,7 +7,7 @@ rules_version = '2';
 //
 // Assumed Data Model (Rider & Core Collections):
 // - riderAccounts/{uid}: { uid, riderId, username, isActive, mustChangePassword, lastLoginAt, createdAt, updatedAt }
-// - riders/{riderId}: { id, authUid, username, name, phone, isActive, riderType, monthlySalary, overtimeRiderPct, partTimeRiderPct, status, location, fcmToken, lastLocationAt, lastLoginAt, mustChangePassword, todayDeliveries, totalDeliveries, todayEarnings, totalEarnings, unpaidBalance, cashToDeposit, currentOrderId, currentAssignmentId, createdAt, updatedAt }
+// - riders/{riderId}: { id, authUid, username, name, phone, isActive, riderType, monthlySalary, overtimeRiderPct, partTimeRiderPct, status, location, fcmToken, expoPushToken, lastLocationAt, lastLoginAt, mustChangePassword, todayDeliveries, totalDeliveries, todayEarnings, totalEarnings, unpaidBalance, cashToDeposit, currentOrderId, currentAssignmentId, createdAt, updatedAt }
 // - riderSlots/{slotId}: { id, date, startTime, endTime, maxRiders, bookedCount, status, createdAt, updatedAt }
 // - riderSlotBookings/{bookingId}: { id, slotId, riderId, status, createdAt, updatedAt } (bookingId == slotId + '_' + riderId)
 // - riderOvertimeRequests/{reqId}: { id, riderId, slotId, reason, status, createdAt, updatedAt }
@@ -69,6 +69,12 @@ service cloud.firestore {
       return isRiderUser() && myRiderId() == riderId;
     }
 
+    function isMyRiderCurrentOrder(orderId) {
+      return exists(/databases/$(database)/documents/riders/$(myRiderId())) &&
+             ('currentOrderId' in get(/databases/$(database)/documents/riders/$(myRiderId())).data) &&
+             get(/databases/$(database)/documents/riders/$(myRiderId())).data.currentOrderId == orderId;
+    }
+
     function isAdminUser() {
       return isAuthenticated() &&
              !hasShopAccount() &&
@@ -102,6 +108,15 @@ service cloud.firestore {
     function isValidOptionalStringOrNull(data, field, minLen, maxLen) {
       return !(field in data) ||
              data[field] == null ||
+             (data[field] is string &&
+              data[field].size() >= minLen &&
+              data[field].size() <= maxLen);
+    }
+
+    function isValidOptionalTimestampOrStringOrNull(data, field, minLen, maxLen) {
+      return !(field in data) ||
+             data[field] == null ||
+             data[field] is timestamp ||
              (data[field] is string &&
               data[field].size() >= minLen &&
               data[field].size() <= maxLen);
@@ -290,6 +305,7 @@ service cloud.firestore {
                  'lat',
                  'lng',
                  'fcmToken',
+                 'expoPushToken',
                  'lastLocationAt',
                  'lastLoginAt',
                  'lastDeliveryCompletedAt',
@@ -312,6 +328,7 @@ service cloud.firestore {
              (!('lat' in data) || data.lat == null || data.lat is number) &&
              (!('lng' in data) || data.lng == null || data.lng is number) &&
              (!('fcmToken' in data) || data.fcmToken == null || validStringLength(data.fcmToken, 0, 512)) &&
+             (!('expoPushToken' in data) || data.expoPushToken == null || validStringLength(data.expoPushToken, 0, 512)) &&
              isValidOptionalStringOrNull(data, 'lastLocationAt', 1, 64) &&
              isValidOptionalStringOrNull(data, 'lastLoginAt', 1, 64) &&
              isValidOptionalStringOrNull(data, 'lastDeliveryCompletedAt', 1, 64) &&
@@ -330,13 +347,24 @@ service cloud.firestore {
              (!('currentAssignmentId' in data) || data.currentAssignmentId == null || validStringLength(data.currentAssignmentId, 1, 128));
     }
 
-    function isValidRiderDeliveryUpdate() {
+    function isValidRiderDeliveryUpdate(docId) {
       let data = request.resource.data;
       let isAssignedRider =
         (('riderId' in resource.data) && resource.data.riderId == myRiderId()) ||
         (('parentOrderId' in resource.data) &&
          resource.data.parentOrderId is string &&
-         get(/databases/$(database)/documents/orders/$(resource.data.parentOrderId)).data.riderId == myRiderId());
+         exists(/databases/$(database)/documents/orders/$(resource.data.parentOrderId)) &&
+         ('riderId' in get(/databases/$(database)/documents/orders/$(resource.data.parentOrderId)).data) &&
+         get(/databases/$(database)/documents/orders/$(resource.data.parentOrderId)).data.riderId == myRiderId()) ||
+        isMyRiderCurrentOrder(docId) ||
+        (('parentOrderId' in resource.data) &&
+         resource.data.parentOrderId is string &&
+         isMyRiderCurrentOrder(resource.data.parentOrderId));
+      let clearingRiderFields =
+        ('riderId' in data) && data.riderId == null &&
+        ('riderName' in data) && data.riderName == null &&
+        ('riderPhone' in data) && data.riderPhone == null &&
+        ('status' in data) && data.status in ['waiting_for_rider', 'PACKED'];
       return isAssignedRider &&
              data.diff(resource.data).affectedKeys()
                .hasOnly([
@@ -351,6 +379,9 @@ service cloud.firestore {
                  'deliveredDate',
                  'pickedUpAt',
                  'failureReason',
+                 'riderId',
+                 'riderName',
+                 'riderPhone',
                  'updatedAt'
                ]) &&
              isValidOptionalStringOrNull(data, 'status', 1, 64) &&
@@ -358,14 +389,17 @@ service cloud.firestore {
              isValidOptionalStringOrNull(data, 'fulfillmentStage', 1, 64) &&
              isValidOptionalStringOrNull(data, 'paymentStatus', 1, 64) &&
              (!('deliveryOtpVerified' in data) || data.deliveryOtpVerified is bool) &&
-             isValidOptionalStringOrNull(data, 'deliveryOtpVerifiedAt', 1, 64) &&
+             isValidOptionalTimestampOrStringOrNull(data, 'deliveryOtpVerifiedAt', 1, 64) &&
              (!('timeline' in data) || (data.timeline is list && data.timeline.size() <= 100) || data.timeline is map) &&
-             isValidOptionalStringOrNull(data, 'handoverAt', 1, 64) &&
-             isValidOptionalStringOrNull(data, 'deliveredAt', 1, 64) &&
+             isValidOptionalTimestampOrStringOrNull(data, 'handoverAt', 1, 64) &&
+             isValidOptionalTimestampOrStringOrNull(data, 'deliveredAt', 1, 64) &&
              isValidOptionalStringOrNull(data, 'deliveredDate', 1, 32) &&
-             isValidOptionalStringOrNull(data, 'pickedUpAt', 1, 64) &&
+             isValidOptionalTimestampOrStringOrNull(data, 'pickedUpAt', 1, 64) &&
              isValidOptionalStringOrNull(data, 'failureReason', 0, 500) &&
-             isValidOptionalStringOrNull(data, 'updatedAt', 1, 64);
+             (!('riderId' in data) || (('riderId' in resource.data) && data.riderId == resource.data.riderId) || clearingRiderFields) &&
+             (!('riderName' in data) || (('riderName' in resource.data) && data.riderName == resource.data.riderName) || clearingRiderFields) &&
+             (!('riderPhone' in data) || (('riderPhone' in resource.data) && data.riderPhone == resource.data.riderPhone) || clearingRiderFields) &&
+             isValidOptionalTimestampOrStringOrNull(data, 'updatedAt', 1, 64);
     }
 
     function isValidRiderOtpUpdate() {
@@ -507,7 +541,7 @@ service cloud.firestore {
                         shopAccountData().isActive == true &&
                         shopAccountData().shopId in resource.data.shopIds &&
                         isValidShopParentOrderSyncUpdate()) ||
-                       (isRiderUser() && isValidRiderDeliveryUpdate());
+                       (isRiderUser() && isValidRiderDeliveryUpdate(orderId));
       allow delete: if isAdminUser();
     }
 
@@ -546,13 +580,16 @@ service cloud.firestore {
                        (hasShopAccount() &&
                         isActiveShopOwner(resource.data.shopId) &&
                         isValidShopSubOrderUpdate()) ||
-                       (isRiderUser() && isValidRiderDeliveryUpdate());
+                       (isRiderUser() && isValidRiderDeliveryUpdate(subOrderId));
       allow delete: if isAdminUser();
     }
 
     // 13. Shop Ledger Collection (Immutable financial ledger)
     match /shopLedger/{entryId} {
-      allow read: if isAdminUser() ||
+      allow get: if isAdminUser() ||
+                    isRiderUser() ||
+                    (hasShopAccount() && isActiveShopOwner(resource.data.shopId));
+      allow list: if isAdminUser() ||
                      (hasShopAccount() && isActiveShopOwner(resource.data.shopId));
       allow create: if (isAdminUser() || isRiderUser()) && isValidShopLedgerEntry(request.resource.data);
       allow update: if isAdminUser() &&
@@ -608,7 +645,8 @@ service cloud.firestore {
 
     // 18. Rider Slot Bookings Collection
     match /riderSlotBookings/{bookingId} {
-      allow read: if isAdminUser() || (isRiderUser() && resource.data.riderId == myRiderId());
+      allow get: if isAdminUser() || (isRiderUser() && (resource == null || resource.data.riderId == myRiderId()));
+      allow list: if isAdminUser() || (isRiderUser() && resource.data.riderId == myRiderId());
       allow create: if isAdminUser() ||
                        (isRiderUser() &&
                         request.resource.data.riderId == myRiderId() &&
@@ -623,7 +661,8 @@ service cloud.firestore {
 
     // 19. Rider Overtime Requests Collection
     match /riderOvertimeRequests/{reqId} {
-      allow read: if isAdminUser() || (isRiderUser() && resource.data.riderId == myRiderId());
+      allow get: if isAdminUser() || (isRiderUser() && (resource == null || resource.data.riderId == myRiderId()));
+      allow list: if isAdminUser() || (isRiderUser() && resource.data.riderId == myRiderId());
       allow create: if isAdminUser() ||
                        (isRiderUser() &&
                         request.resource.data.riderId == myRiderId() &&
@@ -633,7 +672,8 @@ service cloud.firestore {
 
     // 20. Rider Assignments Collection
     match /riderAssignments/{assignmentId} {
-      allow read: if isAdminUser() || isShopUser() || (isRiderUser() && resource.data.riderId == myRiderId());
+      allow get: if isAdminUser() || isShopUser() || (isRiderUser() && (resource == null || resource.data.riderId == myRiderId()));
+      allow list: if isAdminUser() || isShopUser() || (isRiderUser() && resource.data.riderId == myRiderId());
       allow create: if isAdminUser() || isShopUser();
       allow update: if isAdminUser() ||
                        isShopUser() ||
@@ -652,14 +692,16 @@ service cloud.firestore {
 
     // 22. Rider Financial Ledger Collection (Immutable)
     match /riderFinancialLedger/{entryId} {
-      allow read: if isAdminUser() || (isRiderUser() && resource.data.riderId == myRiderId());
+      allow get: if isAdminUser() || (isRiderUser() && (resource == null || resource.data.riderId == myRiderId()));
+      allow list: if isAdminUser() || (isRiderUser() && resource.data.riderId == myRiderId());
       allow create: if isAdminUser() || (isRiderUser() && request.resource.data.riderId == myRiderId());
       allow update, delete: if false;
     }
 
     // 23. Rider Cash Ledger Collection
     match /riderCashLedger/{entryId} {
-      allow read: if isAdminUser() || (isRiderUser() && resource.data.riderId == myRiderId());
+      allow get: if isAdminUser() || (isRiderUser() && (resource == null || resource.data.riderId == myRiderId()));
+      allow list: if isAdminUser() || (isRiderUser() && resource.data.riderId == myRiderId());
       allow create: if isAdminUser() || (isRiderUser() && request.resource.data.riderId == myRiderId());
       allow update: if isAdminUser();
       allow delete: if false;
@@ -667,7 +709,8 @@ service cloud.firestore {
 
     // 24. Rider Penalties Collection
     match /riderPenalties/{penaltyId} {
-      allow read: if isAdminUser() || (isRiderUser() && resource.data.riderId == myRiderId());
+      allow get: if isAdminUser() || (isRiderUser() && (resource == null || resource.data.riderId == myRiderId()));
+      allow list: if isAdminUser() || (isRiderUser() && resource.data.riderId == myRiderId());
       allow create: if isAdminUser();
       allow update: if isAdminUser() ||
                        (isRiderUser() &&
@@ -689,7 +732,7 @@ service cloud.firestore {
     // 26. Order OTPs Collection
     match /orderOtps/{otpDocId} {
       allow read: if isAdminUser() || isShopUser() || isRiderUser() || (!hasRiderAccount() && !hasShopAccount());
-      allow create: if isAdminUser() || (!hasShopAccount() && !hasRiderAccount());
+      allow create: if isAdminUser() || isShopUser() || (!hasShopAccount() && !hasRiderAccount());
       allow update: if isAdminUser() ||
                        isShopUser() ||
                        (isRiderUser() && isValidRiderOtpUpdate());

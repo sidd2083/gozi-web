@@ -2546,6 +2546,16 @@ export async function approveOrderAndDiscoverShopsTx(
       at: now,
     });
 
+    tx.set(
+      doc(db, 'orderOtps', orderId),
+      {
+        orderId,
+        pickupOtp: parentPickupOtp,
+        updatedAt: now,
+      },
+      { merge: true }
+    );
+
     tx.update(orderRef, stripUndefinedDeep({
       status: 'processing',
       fulfillmentStage: 'WAITING_FOR_SHOP_ACCEPTANCE',

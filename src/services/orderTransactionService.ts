@@ -239,6 +239,39 @@ export async function assignRiderTx(
       },
     ];
 
+    const assignRef = doc(collection(db, 'riderAssignments'));
+    const otpCode = String(order.parentPickupOtp || Math.floor(100000 + Math.random() * 900000));
+
+    tx.set(assignRef, {
+      id: assignRef.id,
+      orderId,
+      orderNumber: order.orderNumber || orderId,
+      riderId: riderSnap.id,
+      riderName: rider.name,
+      riderPhone: rider.phone,
+      riderType: rider.riderType || 'PART_TIME',
+      vehicleType: rider.vehicleType || 'BIKE',
+      zone: rider.zone || 'Hetauda Central',
+      shopNames: ['Gozi Dark Store'],
+      pickupStops: [],
+      parentPickupOtp: otpCode,
+      pickupOtps: {},
+      customerName: order.customerName || 'Customer',
+      customerPhone: order.customerPhone || '',
+      customerAddress: order.deliveryAddress?.fullAddress || 'Hetauda',
+      dropoffLat: order.deliveryAddress?.lat ?? 27.4287,
+      dropoffLng: order.deliveryAddress?.lng ?? 85.0331,
+      distanceKm: 1.5,
+      riderEstimatedEarning: 25,
+      paymentMethod: String(order.paymentMethod || 'cod').toLowerCase() === 'online' ? 'online' : 'cod',
+      codAmountToCollect: String(order.paymentMethod || 'cod').toLowerCase() === 'cod' ? Number(order.bill?.grandTotal || 0) : 0,
+      status: 'ASSIGNED',
+      attemptNumber: 1,
+      assignedAt: nowIso,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    });
+
     tx.update(orderRef, {
       status: nextStatus,
       fulfillmentStage: 'RIDER_ASSIGNED',
@@ -261,6 +294,7 @@ export async function assignRiderTx(
     tx.update(riderRef, {
       status: 'busy',
       currentOrderId: orderId,
+      currentAssignmentId: assignRef.id,
       updatedAt: nowIso,
     });
 

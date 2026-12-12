@@ -2245,14 +2245,20 @@ export async function markOrderFailedTx(
   failureReason: string,
   actorEmail: string
 ): Promise<void> {
-  const subsSnap = await getDocs(
-    query(collection(db, 'subOrders'), where('parentOrderId', '==', orderId))
-  );
+  const [subsSnap, assignSnap] = await Promise.all([
+    getDocs(query(collection(db, 'subOrders'), where('parentOrderId', '==', orderId))),
+    getDocs(query(collection(db, 'riderAssignments'), where('orderId', '==', orderId))),
+  ]);
   const subIds = subsSnap.docs.map((d) => d.id);
+  const assignIds = assignSnap.docs.map((d) => d.id);
 
   await runTransaction(db, async (tx) => {
     const orderRef = doc(db, 'orders', orderId);
-    const orderSnap = await tx.get(orderRef);
+    const [orderSnap, subSnaps, assignSnaps] = await Promise.all([
+      tx.get(orderRef),
+      Promise.all(subIds.map((id) => tx.get(doc(db, 'subOrders', id)))),
+      Promise.all(assignIds.map((id) => tx.get(doc(db, 'riderAssignments', id)))),
+    ]);
     if (!orderSnap.exists()) throw new Error('Order not found');
     const order = orderSnap.data() as Order;
     if (order.status === 'delivered' || order.status === 'cancelled') {
@@ -2260,7 +2266,6 @@ export async function markOrderFailedTx(
     }
 
     const now = new Date().toISOString();
-    const subSnaps = await Promise.all(subIds.map((id) => tx.get(doc(db, 'subOrders', id))));
     for (const sSnap of subSnaps) {
       if (!sSnap.exists()) continue;
       const sData = sSnap.data() as SubOrder;
@@ -2274,10 +2279,24 @@ export async function markOrderFailedTx(
       }
     }
 
+    for (const aSnap of assignSnaps) {
+      if (!aSnap.exists()) continue;
+      const aData = aSnap.data() as RiderAssignment;
+      if (!['DELIVERED', 'CANCELLED', 'FAILED', 'MISSED', 'REASSIGNED', 'REASSIGNED_BUSY'].includes(aData.status)) {
+        tx.update(aSnap.ref, {
+          status: 'FAILED',
+          failedAt: now,
+          failedReason: failureReason.trim() || 'Marked failed by Admin',
+          updatedAt: now,
+        });
+      }
+    }
+
     if (order.riderId) {
       tx.update(doc(db, 'riders', order.riderId), {
         status: 'online',
         currentOrderId: null,
+        currentAssignmentId: null,
         updatedAt: now,
       });
     }

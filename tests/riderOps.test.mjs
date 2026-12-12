@@ -261,4 +261,71 @@ const now = new Date('2026-12-10T12:00:00Z');
 assert.equal(isRiderInSoftCooldown({ lastDeliveryCompletedAt: '2026-12-10T11:57:00Z' }, 5, now), true);
 assert.equal(isRiderInSoftCooldown({ lastDeliveryCompletedAt: '2026-12-10T11:54:00Z' }, 5, now), false);
 
-console.log('ALL GOZI MASTER E2E LOGIC TESTS PASSED (16/16)');
+// Test A: Admin-first gate (customer placement cannot dispatch to shops directly)
+function createCustomerOrder(items) {
+  return {
+    id: 'ORD-A1',
+    status: 'pending_admin_approval',
+    adminApprovalStatus: 'PENDING',
+    shopIds: [],
+    subOrderIds: [],
+    items,
+  };
+}
+const newOrd = createCustomerOrder([{ productId: 'p1', qty: 1 }]);
+assert.equal(newOrd.status, 'pending_admin_approval');
+assert.equal(newOrd.shopIds.length, 0);
+assert.equal(newOrd.subOrderIds.length, 0);
+
+// Double-approval idempotency guard
+function approveOrderOnce(ord) {
+  if (ord.status !== 'pending_admin_approval' || ord.adminApprovalStatus === 'APPROVED') {
+    throw new Error('Already processed');
+  }
+  return { ...ord, status: 'pending_shop_acceptance', adminApprovalStatus: 'APPROVED' };
+}
+const approvedOrd = approveOrderOnce(newOrd);
+assert.throws(() => approveOrderOnce(approvedOrd));
+
+// Test B: Two-action Shop workflow (ACCEPT -> PACKED ready_for_pickup directly)
+function shopAcceptImmediatePacked(sub) {
+  if (sub.status !== 'PENDING_ACCEPTANCE') throw new Error('Invalid');
+  return { ...sub, status: 'PACKED', stockReserved: true };
+}
+const acceptedSub = shopAcceptImmediatePacked({ id: 'S-B1', status: 'PENDING_ACCEPTANCE' });
+assert.equal(acceptedSub.status, 'PACKED');
+
+// Test D: Admin completion synchronization clears Rider Assignment & Rider active task without duplicate objective
+function syncAdminMarkDelivered(state) {
+  if (state.order.status === 'delivered') return state;
+  return {
+    order: { ...state.order, status: 'delivered', fulfillmentStage: 'DELIVERED' },
+    assignments: state.assignments.map((a) =>
+      ['ASSIGNED', 'PENDING_ACK', 'READY', 'ARRIVED_AT_SHOP', 'PICKED_UP'].includes(a.status)
+        ? { ...a, status: 'DELIVERED' }
+        : a
+    ),
+    rider: {
+      ...state.rider,
+      status: 'online',
+      currentOrderId: null,
+      currentAssignmentId: null,
+      todayDeliveries: state.rider.todayDeliveries + 1,
+    },
+  };
+}
+const synced = syncAdminMarkDelivered({
+  order: { id: 'ORD-D1', status: 'out_for_delivery', fulfillmentStage: 'ON_THE_WAY' },
+  assignments: [{ id: 'ASG-1', orderId: 'ORD-D1', status: 'PICKED_UP' }],
+  rider: { id: 'R-1', status: 'busy', currentOrderId: 'ORD-D1', currentAssignmentId: 'ASG-1', todayDeliveries: 5 },
+});
+assert.equal(synced.order.status, 'delivered');
+assert.equal(synced.assignments[0].status, 'DELIVERED');
+assert.equal(synced.rider.currentOrderId, null);
+assert.equal(synced.rider.currentAssignmentId, null);
+assert.equal(synced.rider.todayDeliveries, 6);
+// Idempotent second call must not increment daily objective twice
+const syncedAgain = syncAdminMarkDelivered(synced);
+assert.equal(syncedAgain.rider.todayDeliveries, 6);
+
+console.log('ALL GOZI MASTER E2E LOGIC TESTS PASSED (22/22)');

@@ -289,10 +289,12 @@ export async function markOrderDeliveredTx(
   actorEmail = 'admin'
 ): Promise<void> {
   let freedRiderId: string | null = null;
-  const subsSnap = await getDocs(
-    query(collection(db, 'subOrders'), where('parentOrderId', '==', orderId))
-  );
+  const [subsSnap, assignSnap] = await Promise.all([
+    getDocs(query(collection(db, 'subOrders'), where('parentOrderId', '==', orderId))),
+    getDocs(query(collection(db, 'riderAssignments'), where('orderId', '==', orderId))),
+  ]);
   const subIds = subsSnap.docs.map((d) => d.id);
+  const assignIds = assignSnap.docs.map((d) => d.id);
 
   await runTransaction(db, async (tx) => {
     const orderRef = doc(db, 'orders', orderId);
@@ -305,12 +307,17 @@ export async function markOrderDeliveredTx(
     const nowIso = new Date().toISOString();
     const dateKey = todayKey();
 
-    let riderSnap = null;
-    if (order.riderId) {
-      riderSnap = await tx.get(doc(db, 'riders', order.riderId));
-    }
+    const riderRef = order.riderId ? doc(db, 'riders', order.riderId) : null;
+    const cashId = `COD_${orderId}`;
+    const cashRef = doc(db, 'riderCashLedger', cashId);
 
-    const subSnaps = await Promise.all(subIds.map((sid) => tx.get(doc(db, 'subOrders', sid))));
+    const [riderSnap, cashSnap, subSnaps, assignSnaps] = await Promise.all([
+      riderRef ? tx.get(riderRef) : Promise.resolve(null),
+      tx.get(cashRef),
+      Promise.all(subIds.map((sid) => tx.get(doc(db, 'subOrders', sid)))),
+      Promise.all(assignIds.map((aid) => tx.get(doc(db, 'riderAssignments', aid)))),
+    ]);
+
     const stops = Array.isArray(order.pickupStops) ? order.pickupStops : [];
     const shopIds = Array.from(
       new Set([
@@ -323,6 +330,15 @@ export async function markOrderDeliveredTx(
     const dailyRef = doc(db, 'analytics', `daily_${dateKey}`);
     const globalRef = doc(db, 'analytics', 'global');
     const [dailySnap, globalSnap] = await Promise.all([tx.get(dailyRef), tx.get(globalRef)]);
+
+    const riderData = riderSnap && riderSnap.exists() ? (riderSnap.data() as Rider) : null;
+    const isFt = (riderData?.riderType || 'PART_TIME') === 'FULL_TIME';
+    const ledgerId = riderData
+      ? isFt
+        ? `FT_${orderId}_${riderData.id}`
+        : `PT_${orderId}_${riderData.id}`
+      : '';
+    const existingRiderLedger = ledgerId ? await tx.get(doc(db, 'riderFinancialLedger', ledgerId)) : null;
 
     const itemTotal = toSafeNumber(order.bill?.itemTotal, 0);
     const deliveryFee = toSafeNumber(order.bill?.deliveryFee, 0);
@@ -439,21 +455,93 @@ export async function markOrderDeliveredTx(
       });
     }
 
+    // Synchronize all active riderAssignments to DELIVERED so Rider App clears Active Delivery immediately
+    let assignmentEstEarning = 0;
+    for (const aSnap of assignSnaps) {
+      if (!aSnap.exists()) continue;
+      const aData = aSnap.data() as RiderAssignment;
+      if (aData.riderEstimatedEarning > 0) assignmentEstEarning = aData.riderEstimatedEarning;
+      if (!['CANCELLED', 'MISSED', 'REASSIGNED', 'REASSIGNED_BUSY', 'DELIVERED'].includes(aData.status)) {
+        tx.update(aSnap.ref, {
+          status: 'DELIVERED',
+          deliveredAt: nowIso,
+          updatedAt: nowIso,
+        });
+      }
+    }
+
     if (riderSnap && riderSnap.exists()) {
       const rider = riderSnap.data() as Rider;
-      const commission =
-        rider.commissionType === 'percentage'
-          ? Math.round((grandTotal * toSafeNumber(rider.commissionRate, 10)) / 100)
-          : toSafeNumber(rider.commissionRate, 35);
+      const completedBefore = toSafePositiveInt(rider.todayDeliveries, 0);
+      const dailyTarget = toSafePositiveInt(rider.dailyDeliveryTarget, 12);
+      const isFtRider = (rider.riderType || 'PART_TIME') === 'FULL_TIME';
+      const earnsIncentive = !isFtRider || completedBefore >= dailyTarget;
+      const payoutAmt = earnsIncentive
+        ? assignmentEstEarning > 0
+          ? assignmentEstEarning
+          : calculateAlgorithmicRiderPayout({
+              rider,
+              distanceKm: 1.5,
+              pickupCount: Math.max(1, stops.length),
+              todayOrderCount: 30,
+              activeOrdersCount: 1,
+              onlineRidersCount: 1,
+              isOvertime: isFtRider && completedBefore >= dailyTarget,
+              isNightShift: isNightShiftTime(new Date(), DEFAULT_RIDER_OPS_CONFIG),
+              config: DEFAULT_RIDER_OPS_CONFIG,
+            }).riderAmount
+        : 0;
+
+      if (ledgerId && existingRiderLedger && !existingRiderLedger.exists() && payoutAmt > 0) {
+        tx.set(doc(db, 'riderFinancialLedger', ledgerId), {
+          id: ledgerId,
+          riderId: rider.id,
+          riderName: rider.name,
+          riderType: rider.riderType || 'PART_TIME',
+          orderId,
+          orderNumber: order.orderNumber,
+          entryType: isFtRider ? 'FULL_TIME_OVERTIME_SHARE' : 'PART_TIME_DELIVERY_SHARE',
+          grossDeliveryCharge: 0,
+          riderSharePct: 0,
+          goziSharePct: 0,
+          riderAmount: payoutAmt,
+          goziAmount: 0,
+          note: `Admin verified delivery #${order.orderNumber}`,
+          date: dateKey,
+          createdAt: nowIso,
+        });
+      }
+
+      const isCod = String(order.paymentMethod || '').toLowerCase() === 'cod';
+      let codIncrement = 0;
+      if (isCod && grandTotal > 0 && !cashSnap.exists()) {
+        codIncrement = grandTotal;
+        tx.set(cashRef, {
+          id: cashId,
+          riderId: rider.id,
+          riderName: rider.name,
+          orderId,
+          orderNumber: order.orderNumber,
+          type: 'COD_COLLECTED',
+          amount: codIncrement,
+          status: 'CONFIRMED',
+          date: dateKey,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        });
+      }
 
       tx.update(riderSnap.ref, {
         status: 'online',
         currentOrderId: null,
-        todayDeliveries: toSafePositiveInt(rider.todayDeliveries, 0) + 1,
-        todayEarnings: toSafeNumber(rider.todayEarnings, 0) + commission,
+        currentAssignmentId: null,
+        lastDeliveryCompletedAt: nowIso,
+        todayDeliveries: completedBefore + 1,
         totalDeliveries: toSafePositiveInt(rider.totalDeliveries, 0) + 1,
-        unpaidBalance: toSafeNumber(rider.unpaidBalance, 0) + commission,
-        totalEarnings: toSafeNumber(rider.totalEarnings, 0) + commission,
+        todayEarnings: toSafeNumber(rider.todayEarnings, 0) + payoutAmt,
+        totalEarnings: toSafeNumber(rider.totalEarnings, 0) + payoutAmt,
+        unpaidBalance: toSafeNumber(rider.unpaidBalance, 0) + payoutAmt,
+        cashToDeposit: toSafeNumber(rider.cashToDeposit, 0) + codIncrement,
         updatedAt: nowIso,
       });
       freedRiderId = riderSnap.id;
@@ -521,10 +609,12 @@ export async function cancelOrderTx(
   actorEmail = 'admin'
 ): Promise<void> {
   let freedRiderId: string | null = null;
-  const subsSnap = await getDocs(
-    query(collection(db, 'subOrders'), where('parentOrderId', '==', orderId))
-  );
+  const [subsSnap, assignSnap] = await Promise.all([
+    getDocs(query(collection(db, 'subOrders'), where('parentOrderId', '==', orderId))),
+    getDocs(query(collection(db, 'riderAssignments'), where('orderId', '==', orderId))),
+  ]);
   const subIds = subsSnap.docs.map((d) => d.id);
+  const assignIds = assignSnap.docs.map((d) => d.id);
 
   await runTransaction(db, async (tx) => {
     const orderRef = doc(db, 'orders', orderId);
@@ -543,7 +633,10 @@ export async function cancelOrderTx(
       ? await tx.get(doc(db, 'riders', order.riderId))
       : null;
 
-    const subSnaps = await Promise.all(subIds.map((sid) => tx.get(doc(db, 'subOrders', sid))));
+    const [subSnaps, assignSnaps] = await Promise.all([
+      Promise.all(subIds.map((sid) => tx.get(doc(db, 'subOrders', sid)))),
+      Promise.all(assignIds.map((aid) => tx.get(doc(db, 'riderAssignments', aid)))),
+    ]);
     const activeSubs = subSnaps
       .filter((s) => s.exists())
       .map((s) => ({ id: s.id, ...(s.data() as Omit<SubOrder, 'id'>) } as SubOrder))
@@ -682,10 +775,23 @@ export async function cancelOrderTx(
       });
     }
 
+    for (const aSnap of assignSnaps) {
+      if (!aSnap.exists()) continue;
+      const aData = aSnap.data() as RiderAssignment;
+      if (!['DELIVERED', 'CANCELLED', 'MISSED', 'REASSIGNED', 'REASSIGNED_BUSY'].includes(aData.status)) {
+        tx.update(aSnap.ref, {
+          status: 'CANCELLED',
+          failedReason: trimmedReason,
+          updatedAt: nowIso,
+        });
+      }
+    }
+
     if (riderSnap && riderSnap.exists()) {
       tx.update(riderSnap.ref, {
         status: 'online',
         currentOrderId: null,
+        currentAssignmentId: null,
         updatedAt: nowIso,
       });
       freedRiderId = riderSnap.id;

@@ -27,6 +27,8 @@ import {
   collection,
   query,
   where,
+  orderBy,
+  limit,
   onSnapshot,
   doc,
   updateDoc,
@@ -262,27 +264,11 @@ export const LiveOrdersModule: React.FC<LiveOrdersModuleProps> = ({
 
   // 1. Live non-terminal orders listener
   useEffect(() => {
+    const TERMINAL_STATUSES = new Set(['delivered', 'cancelled', 'failed', 'rejected']);
     const q = query(
       collection(db, 'orders'),
-      where('status', 'in', [
-        'pending',
-        'placed',
-        'finding_shops',
-        'pending_acceptance',
-        'shop_accepted',
-        'preparing',
-        'packing',
-        'packed',
-        'queued_for_rider',
-        'waiting_for_rider',
-        'needs_admin_intervention',
-        'ready_to_deliver',
-        'rider_assigned',
-        'handover',
-        'picked_up',
-        'on_the_way',
-        'reached',
-      ])
+      orderBy('createdAt', 'desc'),
+      limit(150)
     );
 
     const unsubscribe = onSnapshot(
@@ -293,11 +279,15 @@ export const LiveOrdersModule: React.FC<LiveOrdersModuleProps> = ({
 
         snapshot.docs.forEach((docSnap) => {
           const data = { id: docSnap.id, ...docSnap.data() } as Order;
+          const normStatus = String(data.status || '').toLowerCase();
+          if (TERMINAL_STATUSES.has(normStatus)) return;
           liveOrders.push(data);
 
           if (
             !initialLoadRef.current &&
-            (data.status === 'pending' || data.status === 'pending_acceptance') &&
+            (data.status === 'pending_admin_approval' ||
+              data.status === 'pending' ||
+              data.status === 'pending_acceptance') &&
             !seenOrderIdsRef.current.has(data.id)
           ) {
             hasNewPendingOrder = true;
@@ -310,23 +300,31 @@ export const LiveOrdersModule: React.FC<LiveOrdersModuleProps> = ({
         }
 
         const priority: Record<string, number> = {
-          needs_admin_intervention: 0,
-          queued_for_rider: 1,
-          waiting_for_rider: 1,
-          pending: 2,
-          pending_acceptance: 2,
-          finding_shops: 2,
-          placed: 2,
-          shop_accepted: 3,
-          preparing: 4,
-          packing: 4,
-          ready_to_deliver: 5,
-          packed: 5,
-          handover: 6,
-          rider_assigned: 6,
-          picked_up: 7,
-          on_the_way: 8,
-          reached: 9,
+          pending_admin_approval: 0,
+          needs_admin_intervention: 1,
+          exception: 1,
+          queued_for_rider: 2,
+          waiting_for_rider: 2,
+          awaiting_rider_assignment: 2,
+          pending: 3,
+          pending_acceptance: 3,
+          awaiting_shop_confirmation: 3,
+          approved: 3,
+          finding_shops: 3,
+          placed: 3,
+          shop_accepted: 4,
+          shop_confirmed: 4,
+          preparing: 5,
+          packing: 5,
+          ready_to_deliver: 6,
+          packed: 6,
+          handover: 7,
+          rider_assigned: 7,
+          pickup_in_progress: 7,
+          picked_up: 8,
+          on_the_way: 9,
+          out_for_delivery: 9,
+          reached: 10,
         };
         liveOrders.sort((a, b) => {
           const pA = priority[a.status] ?? 99;

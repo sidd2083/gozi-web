@@ -1617,12 +1617,15 @@ export async function adminApproveAndRouteOrderTx(
 
   let assignedShopNames: string[] = [];
   let createdSubCount = 0;
+  let assignedShopTokens: Array<string | undefined> = [];
+  let parentOrderNum = orderId;
 
   await runTransaction(db, async (tx) => {
     const orderRef = doc(db, 'orders', orderId);
     const orderSnap = await tx.get(orderRef);
     if (!orderSnap.exists()) throw new Error('Order not found.');
     const order = { id: orderSnap.id, ...(orderSnap.data() as Omit<Order, 'id'>) } as Order;
+    parentOrderNum = order.orderNumber || orderId;
 
     if (order.status !== 'pending_admin_approval' || order.adminApprovalStatus === 'APPROVED') {
       throw new Error(`Order #${order.orderNumber} is already processed (${order.status}).`);
@@ -1889,8 +1892,22 @@ export async function adminApproveAndRouteOrderTx(
     });
 
     assignedShopNames = cluster.stops.map((s) => s.shop.name);
+    assignedShopTokens = cluster.stops.map(
+      (s) => (s.shop as any).expoPushToken || (s.shop as any).fcmToken
+    );
     createdSubCount = subOrderDocs.length;
   });
+
+  if (assignedShopTokens.length > 0) {
+    void sendExpoPush({
+      tokens: assignedShopTokens,
+      title: `New Gozi Order: #${parentOrderNum}`,
+      body: 'An approved order is waiting for shop acceptance. Tap to accept now.',
+      channelId: 'gozi_shop_orders_loud',
+      priority: 'high',
+      data: { orderId, orderNumber: parentOrderNum, type: 'NEW_SUB_ORDER' },
+    }).catch(() => {});
+  }
 
   return { shopNames: assignedShopNames, subOrderCount: createdSubCount };
 }
@@ -2414,12 +2431,15 @@ export async function approveOrderAndDiscoverShopsTx(
   }
 
   let shopCount = 0;
+  let assignedShopTokens: Array<string | undefined> = [];
+  let parentOrderNum = orderId;
 
   await runTransaction(db, async (tx) => {
     const orderRef = doc(db, 'orders', orderId);
     const orderSnap = await tx.get(orderRef);
     if (!orderSnap.exists()) throw new Error('Order not found');
     const order = { id: orderSnap.id, ...(orderSnap.data() as Omit<Order, 'id'>) } as Order;
+    parentOrderNum = order.orderNumber || orderId;
 
     if (order.status !== 'pending_admin_approval') {
       throw new Error(`Order #${order.orderNumber} is already ${order.status}.`);
@@ -2536,6 +2556,9 @@ export async function approveOrderAndDiscoverShopsTx(
     }
 
     shopCount = cluster.stops.length;
+    assignedShopTokens = cluster.stops.map(
+      (s) => (s.shop as any).expoPushToken || (s.shop as any).fcmToken
+    );
     const timeline = Array.isArray(order.timeline) ? [...order.timeline] : [];
     timeline.push({
       status: 'processing',
@@ -2576,6 +2599,17 @@ export async function approveOrderAndDiscoverShopsTx(
       details: `Approved #${order.orderNumber} and routed to ${shopCount} shop(s).`,
     });
   });
+
+  if (assignedShopTokens.length > 0) {
+    void sendExpoPush({
+      tokens: assignedShopTokens,
+      title: `New Gozi Order: #${parentOrderNum}`,
+      body: 'An approved order is waiting for shop acceptance. Tap to accept now.',
+      channelId: 'gozi_shop_orders_loud',
+      priority: 'high',
+      data: { orderId, orderNumber: parentOrderNum, type: 'NEW_SUB_ORDER' },
+    }).catch(() => {});
+  }
 
   return { shopCount };
 }

@@ -149,6 +149,7 @@ service cloud.firestore {
                  'temporaryClosedReason',
                  'temporaryClosedUntil',
                  'shopStock',
+                 'expoPushToken',
                  'updatedAt'
                ]) &&
              (!('isAcceptingOrders' in data) || data.isAcceptingOrders is bool) &&
@@ -156,6 +157,7 @@ service cloud.firestore {
              (!('isTemporarilyClosed' in data) || data.isTemporarilyClosed is bool) &&
              isValidOptionalString(data, 'temporaryClosedReason', 0, 200) &&
              isValidOptionalString(data, 'updatedAt', 1, 64) &&
+             (!('expoPushToken' in data) || data.expoPushToken == null || validStringLength(data.expoPushToken, 0, 512)) &&
              (!('shopStock' in data) || data.shopStock is map);
     }
 

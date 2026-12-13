@@ -26,7 +26,8 @@ import {
   updateDoc,
   deleteDoc,
   increment,
-  writeBatch
+  writeBatch,
+  arrayUnion
 } from 'firebase/firestore';
 import { db } from '@/lib/firebase';
 import { Product, StoreSection, Category } from '@/types';
@@ -68,6 +69,28 @@ export const ProductsModule: React.FC = () => {
   const [uploadingImage, setUploadingImage] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const [isSeeding, setIsSeeding] = useState(false);
+  const [formError, setFormError] = useState('');
+  const [newSubCatDraft, setNewSubCatDraft] = useState('');
+
+  const SIZE_PRESETS = [
+    '100g', '250g', '500g', '1 kg', '2 kg', '5 kg',
+    '200ml', '500ml', '1L', '1 pc', 'Pack of 6', 'S', 'M', 'L', 'XL',
+  ];
+
+  const handleAddInlineSubCategory = async () => {
+    const clean = newSubCatDraft.trim();
+    if (!clean || !categoryIdInput) return;
+    setSubCategoryInput(clean);
+    setNewSubCatDraft('');
+    try {
+      await updateDoc(doc(db, 'categories', categoryIdInput), {
+        subCategories: arrayUnion(clean),
+        updatedAt: new Date().toISOString(),
+      });
+    } catch (err) {
+      console.error('Failed to add sub-category to category:', err);
+    }
+  };
 
   // Fast 1-Click Starter Products Seeder (Populates Firestore directly from Admin)
   const handleSeedStarterProducts = async () => {
@@ -375,15 +398,17 @@ export const ProductsModule: React.FC = () => {
 
   // Open Form to Add
   const handleOpenAdd = () => {
+    setFormError('');
+    setNewSubCatDraft('');
     setEditingProduct(null);
     setNameInput('');
     setDescInput('');
     const firstSec = sections[0]?.id || '';
     setSectionIdInput(firstSec);
     const availableCats = categories.filter((c) => c.sectionId === firstSec);
-    setCategoryIdInput(availableCats[0]?.id || '');
+    setCategoryIdInput(availableCats[0]?.id || categories[0]?.id || '');
     setSubCategoryInput('');
-    setUnitInput('1 Pack');
+    setUnitInput('500g');
     setMrpInput(100);
     setSellingPriceInput(90);
     setCostPriceInput(70);
@@ -398,6 +423,8 @@ export const ProductsModule: React.FC = () => {
 
   // Open Form to Edit
   const handleOpenEdit = (p: Product) => {
+    setFormError('');
+    setNewSubCatDraft('');
     setEditingProduct(p);
     setNameInput(p.name);
     setDescInput(p.description || '');
@@ -435,13 +462,30 @@ export const ProductsModule: React.FC = () => {
 
   // Save / Update Product
   const handleSaveProduct = async () => {
-    if (!nameInput.trim()) return;
+    setFormError('');
+    if (!nameInput.trim()) {
+      setFormError('Please enter a product name.');
+      return;
+    }
+    if (!unitInput.trim()) {
+      setFormError('Please select or enter a size / pack unit (e.g. 500g, 1 kg, 1L, M).');
+      return;
+    }
+    if (!categoryIdInput) {
+      setFormError('Please select a category.');
+      return;
+    }
+    if (Number(sellingPriceInput) <= 0) {
+      setFormError('Selling price must be greater than Rs. 0.');
+      return;
+    }
 
     try {
       setIsSaving(true);
       const now = new Date().toISOString();
       const parentSec = sections.find((s) => s.id === sectionIdInput);
       const parentCat = categories.find((c) => c.id === categoryIdInput);
+      const cleanSubCat = subCategoryInput.trim();
 
       const parsedStock = stockQtyInput.trim() !== '' ? parseInt(stockQtyInput, 10) : null;
       const inStock = parsedStock !== null ? parsedStock > 0 : true;
@@ -454,7 +498,7 @@ export const ProductsModule: React.FC = () => {
           sectionName: parentSec?.name || '',
           categoryId: categoryIdInput,
           categoryName: parentCat?.name || '',
-          subCategory: subCategoryInput.trim(),
+          subCategory: cleanSubCat,
           isHidden: false,
           unit: unitInput.trim(),
           mrp: Number(mrpInput),
@@ -482,7 +526,7 @@ export const ProductsModule: React.FC = () => {
           sectionName: parentSec?.name || '',
           categoryId: categoryIdInput,
           categoryName: parentCat?.name || '',
-          subCategory: subCategoryInput.trim(),
+          subCategory: cleanSubCat,
           isHidden: false,
           unit: unitInput.trim(),
           mrp: Number(mrpInput),
@@ -504,6 +548,20 @@ export const ProductsModule: React.FC = () => {
         await setDoc(newRef, newProd);
       }
 
+      // Auto-sync new sub-category onto the parent Category so it shows on the side when Category opens
+      if (cleanSubCat && categoryIdInput) {
+        const existingSubs = Array.isArray(parentCat?.subCategories) ? parentCat.subCategories : [];
+        const alreadyPresent = existingSubs.some(
+          (s) => s.trim().toLowerCase() === cleanSubCat.toLowerCase()
+        );
+        if (!alreadyPresent) {
+          await updateDoc(doc(db, 'categories', categoryIdInput), {
+            subCategories: arrayUnion(cleanSubCat),
+            updatedAt: now,
+          });
+        }
+      }
+
       // Bump catalogVersion
       await updateDoc(doc(db, 'settings', 'appConfig'), {
         catalogVersion: increment(1),
@@ -511,8 +569,9 @@ export const ProductsModule: React.FC = () => {
 
       setShowProductModal(false);
       setIsSaving(false);
-    } catch (err) {
+    } catch (err: any) {
       console.error('Failed to save product:', err);
+      setFormError(err?.message || 'Failed to save product. Please try again.');
       setIsSaving(false);
     }
   };
@@ -904,11 +963,22 @@ export const ProductsModule: React.FC = () => {
       {showProductModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm">
           <div className="bg-white rounded-3xl max-w-xl w-full max-h-[90vh] overflow-y-auto p-6 space-y-4 shadow-2xl">
-            <h3 className="text-lg font-black text-gray-900 border-b pb-3">
-              {editingProduct ? `Edit ${editingProduct.productNumber}` : 'Add New Product'}
+            <h3 className="text-lg font-black text-gray-900 border-b pb-3 flex items-center justify-between">
+              <span>{editingProduct ? `Edit ${editingProduct.productNumber}` : 'Add New Product'}</span>
+              {mrpInput > sellingPriceInput && sellingPriceInput > 0 && (
+                <span className="text-[11px] font-black text-emerald-700 bg-emerald-50 px-2.5 py-1 rounded-full">
+                  {Math.round(((mrpInput - sellingPriceInput) / mrpInput) * 100)}% OFF
+                </span>
+              )}
             </h3>
 
-            {/* Name & Pack */}
+            {formError && (
+              <div className="p-2.5 bg-red-50 border border-red-200 text-red-700 text-xs font-bold rounded-xl">
+                {formError}
+              </div>
+            )}
+
+            {/* Name & Size */}
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <div className="sm:col-span-2">
                 <label className="text-[11px] font-bold text-gray-600 uppercase">Product Name *</label>
@@ -921,14 +991,38 @@ export const ProductsModule: React.FC = () => {
                 />
               </div>
               <div>
-                <label className="text-[11px] font-bold text-gray-600 uppercase">Pack Size / Unit *</label>
+                <label className="text-[11px] font-bold text-gray-600 uppercase">Size / Pack Size *</label>
                 <input
                   type="text"
-                  placeholder="e.g. 500g, 1L, 1 pc..."
+                  placeholder="e.g. 500g, 1L, M, L..."
                   value={unitInput}
                   onChange={(e) => setUnitInput(e.target.value)}
                   className="w-full mt-1 p-2.5 bg-gray-50 border border-gray-200 rounded-xl text-xs font-semibold focus:ring-2 focus:ring-emerald-500 focus:outline-none"
                 />
+              </div>
+            </div>
+
+            {/* Quick Size Presets */}
+            <div>
+              <span className="text-[10px] font-bold text-gray-500 uppercase tracking-wider">Quick Pick Size</span>
+              <div className="flex flex-wrap gap-1.5 mt-1.5">
+                {SIZE_PRESETS.map((sz) => {
+                  const active = unitInput.trim().toLowerCase() === sz.toLowerCase();
+                  return (
+                    <button
+                      key={sz}
+                      type="button"
+                      onClick={() => setUnitInput(sz)}
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition ${
+                        active
+                          ? 'bg-emerald-600 text-white border-emerald-600'
+                          : 'bg-gray-50 text-gray-700 border-gray-200 hover:border-emerald-400'
+                      }`}
+                    >
+                      {sz}
+                    </button>
+                  );
+                })}
               </div>
             </div>
 
@@ -984,33 +1078,78 @@ export const ProductsModule: React.FC = () => {
               </div>
             </div>
 
-            {/* Sub-Category (e.g. Daal, Moong ko Dal, Basmati Rice) */}
-            <div>
+            {/* Sub-Category (Shows on the side when Category opens in App) */}
+            <div className="bg-emerald-50/50 border border-emerald-100 rounded-2xl p-3 space-y-2">
               <div className="flex items-center justify-between">
-                <label className="text-[11px] font-bold text-gray-600 uppercase">Sub-Category (Optional)</label>
-                <span className="text-[10px] text-gray-400">e.g. Daal, Moong ko Dal, Basmati Rice</span>
+                <label className="text-[11px] font-bold text-emerald-900 uppercase">
+                  Sub-Category (Shows on Side Rail in Category)
+                </label>
+                <span className="text-[10px] text-emerald-700 font-semibold">Auto-syncs to Category</span>
               </div>
-              <div className="flex gap-2 mt-1">
+
+              {/* Existing Sub-Categories as clickable pills */}
+              {(() => {
+                const subs = categories.find((c) => c.id === categoryIdInput)?.subCategories || [];
+                return subs.length > 0 ? (
+                  <div className="flex flex-wrap gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setSubCategoryInput('')}
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border ${
+                        !subCategoryInput
+                          ? 'bg-gray-800 text-white border-gray-800'
+                          : 'bg-white text-gray-600 border-gray-200'
+                      }`}
+                    >
+                      None
+                    </button>
+                    {subs.map((sc) => {
+                      const active = subCategoryInput.trim().toLowerCase() === sc.trim().toLowerCase();
+                      return (
+                        <button
+                          key={sc}
+                          type="button"
+                          onClick={() => setSubCategoryInput(sc)}
+                          className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition ${
+                            active
+                              ? 'bg-emerald-600 text-white border-emerald-600'
+                              : 'bg-white text-emerald-800 border-emerald-200 hover:border-emerald-400'
+                          }`}
+                        >
+                          {sc}
+                        </button>
+                      );
+                    })}
+                  </div>
+                ) : null;
+              })()}
+
+              {/* Type or Quick-Create New Sub-Category */}
+              <div className="flex gap-2">
                 <input
                   type="text"
-                  placeholder="Type or pick sub-category..."
+                  placeholder="Selected or type sub-category (e.g. Basmati Rice, Daal)..."
                   value={subCategoryInput}
                   onChange={(e) => setSubCategoryInput(e.target.value)}
-                  className="flex-1 p-2.5 bg-gray-50 border border-gray-200 rounded-xl text-xs font-semibold focus:ring-2 focus:ring-emerald-500 focus:outline-none"
+                  className="flex-1 p-2.5 bg-white border border-gray-200 rounded-xl text-xs font-semibold focus:ring-2 focus:ring-emerald-500 focus:outline-none"
                 />
-                {categories.find((c) => c.id === categoryIdInput)?.subCategories && (categories.find((c) => c.id === categoryIdInput)?.subCategories?.length || 0) > 0 && (
-                  <select
-                    onChange={(e) => {
-                      if (e.target.value) setSubCategoryInput(e.target.value);
-                    }}
-                    className="p-2.5 bg-gray-50 border border-gray-200 rounded-xl text-xs font-semibold"
+                <div className="flex gap-1.5">
+                  <input
+                    type="text"
+                    placeholder="+ New sub-cat"
+                    value={newSubCatDraft}
+                    onChange={(e) => setNewSubCatDraft(e.target.value)}
+                    className="w-32 p-2.5 bg-white border border-emerald-200 rounded-xl text-xs font-semibold focus:ring-2 focus:ring-emerald-500 focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    onClick={handleAddInlineSubCategory}
+                    disabled={!newSubCatDraft.trim() || !categoryIdInput}
+                    className="px-3 py-2 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-40 text-white text-[11px] font-bold rounded-xl shrink-0"
                   >
-                    <option value="">Quick Pick</option>
-                    {categories.find((c) => c.id === categoryIdInput)?.subCategories?.map((sc) => (
-                      <option key={sc} value={sc}>{sc}</option>
-                    ))}
-                  </select>
-                )}
+                    + Add
+                  </button>
+                </div>
               </div>
             </div>
 

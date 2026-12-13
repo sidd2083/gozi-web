@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useEffect, useState } from 'react';
-import { Bell, CheckCircle2, Loader2, Send, Volume2 } from 'lucide-react';
+import { AlertTriangle, Bell, CheckCircle2, Loader2, Send, Volume2 } from 'lucide-react';
 import {
   collection,
   doc,
@@ -33,12 +33,17 @@ export const NotificationsModule: React.FC = () => {
   const [priority, setPriority] = useState<'LOUD_ALARM' | 'NORMAL'>('LOUD_ALARM');
   const [sending, setSending] = useState(false);
   const [statusMsg, setStatusMsg] = useState('');
+  const [errorMsg, setErrorMsg] = useState('');
   const [logs, setLogs] = useState<NotificationLog[]>([]);
 
   useEffect(() => {
     const unsub = onSnapshot(
       query(collection(db, 'notifications'), orderBy('createdAt', 'desc'), limit(20)),
-      (snap) => setLogs(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<NotificationLog, 'id'>) })))
+      (snap) => setLogs(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<NotificationLog, 'id'>) }))),
+      (err) => {
+        console.warn('notifications listener error:', err);
+        setErrorMsg('Unable to load broadcast history (publish updated firestore.rules in Firebase Console).');
+      }
     );
     return () => unsub();
   }, []);
@@ -48,6 +53,7 @@ export const NotificationsModule: React.FC = () => {
     if (!title.trim() || !body.trim()) return;
     setSending(true);
     setStatusMsg('');
+    setErrorMsg('');
 
     try {
       const tokens: string[] = [];
@@ -75,18 +81,20 @@ export const NotificationsModule: React.FC = () => {
         const sSnap = await getDocs(collection(db, 'shops'));
         sSnap.forEach((d) => {
           const data = d.data() as any;
-          if (typeof data.expoPushToken === 'string' && (data.expoPushToken.startsWith('ExponentPushToken[') || data.expoPushToken.startsWith('ExpoPushToken['))) {
-            tokens.push(data.expoPushToken);
+          const tok = data.expoPushToken || data.fcmToken;
+          if (typeof tok === 'string' && (tok.startsWith('ExponentPushToken[') || tok.startsWith('ExpoPushToken['))) {
+            tokens.push(tok);
           }
         });
       }
 
+      const uniqueTokens = Array.from(new Set(tokens));
       const sent = await sendExpoPush({
-        tokens,
+        tokens: uniqueTokens,
         title: title.trim(),
         body: body.trim(),
         priority: priority === 'LOUD_ALARM' ? 'high' : 'normal',
-        channelId: target === 'SHOPS' ? 'gozi_shop_orders_loud' : target === 'RIDERS' ? 'gozi_rider_orders_loud' : undefined,
+        channelId: target === 'SHOPS' ? 'gozi_shop_orders_loud' : target === 'RIDERS' ? 'gozi_rider_orders_loud' : 'default',
       });
 
       const nowIso = new Date().toISOString();
@@ -97,14 +105,21 @@ export const NotificationsModule: React.FC = () => {
         body: body.trim(),
         target,
         priority,
-        sentCount: sent || tokens.length,
+        sentCount: sent,
         sentBy: auth.currentUser?.email || 'admin@gozi.app',
         createdAt: nowIso,
       });
 
-      setStatusMsg(`Push notification dispatched to ${sent || tokens.length} registered device(s).`);
+      if (uniqueTokens.length === 0) {
+        setStatusMsg(`Announcement saved. 0 devices have registered push tokens for ${target} yet (open the mobile app & allow notifications first).`);
+      } else {
+        setStatusMsg(`Push notification dispatched to ${sent}/${uniqueTokens.length} registered device(s).`);
+      }
       setTitle('');
       setBody('');
+    } catch (err: any) {
+      console.error('Failed to send push notification:', err);
+      setErrorMsg(err?.message || 'Failed to send push notification.');
     } finally {
       setSending(false);
     }
@@ -125,7 +140,12 @@ export const NotificationsModule: React.FC = () => {
 
         {statusMsg && (
           <div className="flex items-center gap-2 bg-emerald-50 text-emerald-800 px-3 py-2 rounded-xl text-xs font-bold">
-            <CheckCircle2 size={15} /> {statusMsg}
+            <CheckCircle2 size={15} className="shrink-0" /> <span>{statusMsg}</span>
+          </div>
+        )}
+        {errorMsg && (
+          <div className="flex items-center gap-2 bg-red-50 text-red-700 border border-red-200 px-3 py-2 rounded-xl text-xs font-bold">
+            <AlertTriangle size={15} className="shrink-0" /> <span>{errorMsg}</span>
           </div>
         )}
 

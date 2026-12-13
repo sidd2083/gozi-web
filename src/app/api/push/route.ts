@@ -28,8 +28,17 @@ export async function POST(req: NextRequest) {
         },
         body: JSON.stringify(chunk),
       });
+      const json = await res.json().catch(() => null);
       if (!res.ok) {
         errors.push(`Expo push status ${res.status}`);
+      } else if (Array.isArray(json?.data)) {
+        const okCount = json.data.filter((t: any) => t?.status === 'ok').length;
+        sent += okCount;
+        json.data.forEach((t: any) => {
+          if (t?.status === 'error') {
+            errors.push(t?.message || t?.details?.error || 'Push ticket error');
+          }
+        });
       } else {
         sent += chunk.length;
       }

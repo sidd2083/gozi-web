@@ -19,6 +19,7 @@ rules_version = '2';
 // - riderHotspots/{hotspotId}: { id, name, lat, lng, radius, isActive, createdAt, updatedAt }
 // - orderOtps/{otpDocId}: { orderId, subOrderId, pickupOtp, deliveryOtp, ... }
 // - systemBackups/{backupId}: { id, createdAt, data, ... }
+// - notifications/{notifId}: { id, title, body, target, priority, sentCount, sentBy, createdAt }
 // ===============================================================
 
 service cloud.firestore {
@@ -473,6 +474,27 @@ service cloud.firestore {
              validStringLength(data.createdAt, 1, 64);
     }
 
+    function isValidNotificationLog(data, notifId) {
+      return hasRequiredFields(data, [
+               'id', 'title', 'body', 'target', 'priority',
+               'sentCount', 'sentBy', 'createdAt'
+             ]) &&
+             hasOnlyAllowedFields(data, [
+               'id', 'title', 'body', 'target', 'priority',
+               'sentCount', 'sentBy', 'createdAt'
+             ]) &&
+             data.id == notifId &&
+             validStringLength(data.id, 1, 128) &&
+             validStringLength(data.title, 1, 200) &&
+             validStringLength(data.body, 1, 2000) &&
+             data.target in ['CUSTOMERS', 'RIDERS', 'SHOPS', 'ALL'] &&
+             data.priority in ['LOUD_ALARM', 'NORMAL'] &&
+             data.sentCount is number &&
+             data.sentCount >= 0 &&
+             validStringLength(data.sentBy, 1, 254) &&
+             validStringLength(data.createdAt, 1, 64);
+    }
+
     // ===============================================================
     // Core Collections
     // ===============================================================
@@ -744,6 +766,17 @@ service cloud.firestore {
     // 27. System Backups Collection
     match /systemBackups/{backupId} {
       allow read, write: if isAdminUser();
+    }
+
+    // 28. Notifications Collection (Admin push notification logs & announcements)
+    match /notifications/{notifId} {
+      allow read: if isAdminUser() || isRiderUser() || isShopUser();
+      allow create: if isAdminUser() &&
+                       isValidNotificationLog(request.resource.data, notifId);
+      allow update: if isAdminUser() &&
+                       isValidNotificationLog(request.resource.data, notifId) &&
+                       areImmutableFieldsUnchanged(['id', 'createdAt']);
+      allow delete: if isAdminUser();
     }
 
     match /{document=**} {

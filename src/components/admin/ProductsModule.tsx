@@ -755,7 +755,7 @@ export const ProductsModule: React.FC = () => {
                               <img
                                 src={p.images[0]}
                                 alt={p.name || 'Product'}
-                                className="w-full h-full object-contain p-0.5 bg-white"
+                                className="w-full h-full object-contain bg-white"
                               />
                             ) : (
                               <Package size={20} className="text-gray-300" />
@@ -908,7 +908,7 @@ export const ProductsModule: React.FC = () => {
                 <img
                   src={detailProduct.images?.[0] || ''}
                   alt={detailProduct.name}
-                  className="w-full h-full object-contain p-1 bg-white"
+                  className="w-full h-full object-contain bg-white"
                 />
               </div>
               <div className="text-xs space-y-1">

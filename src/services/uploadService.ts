@@ -171,8 +171,8 @@ export async function uploadImageDirect(
   onProgress?.(5);
 
   const isCategory = folder === 'categories';
-  // Preserve 100% original crisp quality when file is already compact (<= 450 KB)
-  const shouldKeepOriginal = file.size <= 450 * 1024;
+  // Preserve 100% original crisp quality when file is already compact (<= 500 KB)
+  const shouldKeepOriginal = file.size <= 500 * 1024;
   const [cloudinaryCfg, compressed] = await Promise.all([
     getCachedCloudinaryConfig(),
     shouldKeepOriginal
@@ -183,9 +183,9 @@ export async function uploadImageDirect(
         })
       : compressImageClientSide(
           file,
-          isCategory ? 1200 : 1000,
-          isCategory ? 1200 : 1000,
-          isCategory ? 0.95 : 0.88
+          isCategory ? 1200 : 1080,
+          isCategory ? 1200 : 1080,
+          isCategory ? 0.95 : 0.90
         ),
   ]);
   onProgress?.(35);

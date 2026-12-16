@@ -13,7 +13,7 @@ import {
   setDoc,
 } from 'firebase/firestore';
 import { auth, db } from '@/lib/firebase';
-import { sendExpoPush } from '@/services/pushService';
+import { sendExpoPushDetailed } from '@/services/pushService';
 
 interface NotificationLog {
   id: string;
@@ -89,13 +89,19 @@ export const NotificationsModule: React.FC = () => {
       }
 
       const uniqueTokens = Array.from(new Set(tokens));
-      const sent = await sendExpoPush({
+      const pushRes = await sendExpoPushDetailed({
         tokens: uniqueTokens,
         title: title.trim(),
         body: body.trim(),
         priority: priority === 'LOUD_ALARM' ? 'high' : 'normal',
-        channelId: target === 'SHOPS' ? 'gozi_shop_orders_loud' : target === 'RIDERS' ? 'gozi_rider_orders_loud' : 'default',
+        channelId:
+          target === 'SHOPS'
+            ? 'gozi_shop_orders_alarm_v2'
+            : target === 'RIDERS'
+              ? 'gozi_rider_orders_alarm_v2'
+              : 'default',
       });
+      const sent = pushRes.sent;
 
       const nowIso = new Date().toISOString();
       const ref = doc(collection(db, 'notifications'));
@@ -112,6 +118,8 @@ export const NotificationsModule: React.FC = () => {
 
       if (uniqueTokens.length === 0) {
         setStatusMsg(`Announcement saved. 0 devices have registered push tokens for ${target} yet (open the mobile app & allow notifications first).`);
+      } else if (pushRes.errors.length > 0 && sent === 0) {
+        setErrorMsg(`Saved in-app, but Expo Push failed (${pushRes.errors[0]}). Upload Firebase FCM V1 key in EAS Credentials for closed-app delivery.`);
       } else {
         setStatusMsg(`Push notification dispatched to ${sent}/${uniqueTokens.length} registered device(s).`);
       }

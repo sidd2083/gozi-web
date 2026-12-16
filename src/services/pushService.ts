@@ -3,7 +3,9 @@ export interface ExpoPushPayload {
   title: string;
   body: string;
   channelId?: string;
+  sound?: string;
   priority?: 'high' | 'normal';
+  ttlSeconds?: number;
   data?: Record<string, unknown>;
 }
 
@@ -11,7 +13,9 @@ export interface ExpoPushPayload {
  * Sends Expo Push Notifications via the server-side `/api/push` proxy
  * so browser CORS never blocks Admin/Dispatch notifications.
  */
-export async function sendExpoPush(payload: ExpoPushPayload): Promise<number> {
+export async function sendExpoPushDetailed(
+  payload: ExpoPushPayload
+): Promise<{ sent: number; total: number; errors: string[] }> {
   const uniqueTokens = Array.from(
     new Set(
       payload.tokens.filter(
@@ -21,14 +25,22 @@ export async function sendExpoPush(payload: ExpoPushPayload): Promise<number> {
       )
     )
   );
-  if (uniqueTokens.length === 0) return 0;
+  if (uniqueTokens.length === 0) return { sent: 0, total: 0, errors: [] };
+
+  const isLoudAlarm =
+    payload.channelId === 'gozi_shop_orders_alarm_v2' ||
+    payload.channelId === 'gozi_rider_orders_alarm_v2' ||
+    payload.channelId === 'gozi_shop_orders_loud' ||
+    payload.channelId === 'gozi_rider_orders_loud';
 
   const messages = uniqueTokens.map((to) => ({
     to,
-    sound: 'default',
+    sound: payload.sound || (isLoudAlarm ? 'order_alarm.wav' : 'default'),
     title: payload.title,
     body: payload.body,
     priority: payload.priority || 'high',
+    ttl: payload.ttlSeconds ?? 60,
+    _displayInForeground: true,
     ...(payload.channelId ? { channelId: payload.channelId } : {}),
     ...(payload.data ? { data: payload.data } : {}),
   }));
@@ -41,7 +53,11 @@ export async function sendExpoPush(payload: ExpoPushPayload): Promise<number> {
         body: JSON.stringify({ messages }),
       });
       const json = await res.json().catch(() => ({}));
-      return Number(json?.sent || 0);
+      return {
+        sent: Number(json?.sent || 0),
+        total: uniqueTokens.length,
+        errors: Array.isArray(json?.errors) ? json.errors : [],
+      };
     }
 
     const res = await fetch('https://exp.host/--/api/v2/push/send', {
@@ -52,8 +68,18 @@ export async function sendExpoPush(payload: ExpoPushPayload): Promise<number> {
       },
       body: JSON.stringify(messages),
     });
-    return res.ok ? uniqueTokens.length : 0;
-  } catch {
-    return 0;
+    const json = await res.json().catch(() => ({}));
+    return {
+      sent: res.ok ? uniqueTokens.length : 0,
+      total: uniqueTokens.length,
+      errors: !res.ok ? [`HTTP ${res.status}`] : Array.isArray(json?.errors) ? json.errors : [],
+    };
+  } catch (e: any) {
+    return { sent: 0, total: uniqueTokens.length, errors: [e?.message || 'Network push failure'] };
   }
+}
+
+export async function sendExpoPush(payload: ExpoPushPayload): Promise<number> {
+  const res = await sendExpoPushDetailed(payload);
+  return res.sent;
 }

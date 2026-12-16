@@ -788,11 +788,11 @@ export const ShopsModule: React.FC<ShopsModuleProps> = ({
                 </div>
               </div>
 
-              <details className="rounded-xl border border-gray-200 bg-slate-50 px-3 py-2">
-                <summary className="text-[11px] font-bold text-slate-600 cursor-pointer">
-                  Optional Manual Coordinates Fallback (Lat: {latInput}, Lng: {lngInput})
-                </summary>
-                <div className="grid grid-cols-2 gap-3 pt-2.5">
+              <div className="rounded-xl border border-gray-200 bg-slate-50 p-3">
+                <p className="text-[11px] font-bold text-slate-700 mb-2">
+                  Exact Coordinates (Synced live with map pin)
+                </p>
+                <div className="grid grid-cols-2 gap-3">
                   <div>
                     <label className="block text-[11px] font-semibold text-slate-600 mb-1">
                       Latitude
@@ -818,7 +818,7 @@ export const ShopsModule: React.FC<ShopsModuleProps> = ({
                     />
                   </div>
                 </div>
-              </details>
+              </div>
             </div>
           )}
 

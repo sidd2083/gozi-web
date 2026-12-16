@@ -45,15 +45,18 @@ import {
 } from '@/services/orderTransactionService';
 import {
   adminConfirmShopByPhoneTx,
+  adminManualAssignWholeOrderToShopTx,
   adminReassignSubOrderToShopTx,
   approveOrderAndDiscoverShopsTx,
   assignRiderToClusterOrderTx,
+  escalateOrderToManualFallbackTx,
   markOrderFailedTx,
   markSubOrderDeliveredTx,
   processPendingSubOrderTimeoutsAndClosures,
   rejectOrderByAdminTx,
   riderPickupSubOrderTx,
 } from '@/services/orderRoutingService';
+import { calculateDistanceKm, toSafeNumber } from '@/lib/numberUtils';
 import {
   playFiveSecondBuzzAlert,
   unlockAudio,
@@ -250,6 +253,11 @@ export const LiveOrdersModule: React.FC<LiveOrdersModuleProps> = ({
   const [reassignSubOrder, setReassignSubOrder] = useState<SubOrder | null>(null);
   const [reassignTargetShopId, setReassignTargetShopId] = useState('');
   const [reassignReason, setReassignReason] = useState('');
+  const [reassignManualOverride, setReassignManualOverride] = useState(false);
+
+  const [manualShopOrder, setManualShopOrder] = useState<Order | null>(null);
+  const [manualShopTargetId, setManualShopTargetId] = useState('');
+  const [manualShopReason, setManualShopReason] = useState('Last-choice manual shop fallback');
 
   const [isProcessing, setIsProcessing] = useState(false);
   const [sweepNotice, setSweepNotice] = useState<string | null>(null);
@@ -457,6 +465,20 @@ export const LiveOrdersModule: React.FC<LiveOrdersModuleProps> = ({
     );
   }, [selectedOrderId, orders, todayDelivered, todayCancelled]);
 
+  const isManualFallbackOrder = (o: Order) => {
+    if (o.status === 'needs_admin_intervention') return true;
+    if ((o.status === 'waiting_for_rider' || o.status === 'queued_for_rider') && Boolean(o.failureReason)) {
+      return true;
+    }
+    const subs = subOrdersByParent[o.id] || [];
+    if (subs.length > 0) {
+      const hasRejectedOrFailed = subs.some((s) => s.status === 'REJECTED' || s.status === 'FAILED');
+      const hasActive = subs.some((s) => !['REJECTED', 'FAILED', 'CANCELLED'].includes(s.status));
+      if (hasRejectedOrFailed && !hasActive) return true;
+    }
+    return false;
+  };
+
   // Operational metrics
   const opsMetrics = useMemo(() => {
     const nowMs = Date.now();
@@ -476,7 +498,7 @@ export const LiveOrdersModule: React.FC<LiveOrdersModuleProps> = ({
     const activeDeliveries = orders.filter((o) =>
       ['handover', 'rider_assigned', 'picked_up', 'on_the_way', 'reached'].includes(o.status)
     );
-    const interventions = orders.filter((o) => o.status === 'needs_admin_intervention');
+    const interventions = orders.filter((o) => isManualFallbackOrder(o));
 
     return {
       acceptingShopsCount: acceptingShops.length,
@@ -487,7 +509,7 @@ export const LiveOrdersModule: React.FC<LiveOrdersModuleProps> = ({
       activeDeliveriesCount: activeDeliveries.length,
       interventionsCount: interventions.length,
     };
-  }, [orders, shops]);
+  }, [orders, shops, subOrdersByParent]);
 
   const tabCounts = useMemo(
     () => ({
@@ -516,11 +538,11 @@ export const LiveOrdersModule: React.FC<LiveOrdersModuleProps> = ({
           'reached',
         ].includes(o.status)
       ).length,
-      intervention: orders.filter((o) => o.status === 'needs_admin_intervention').length,
+      intervention: orders.filter((o) => isManualFallbackOrder(o)).length,
       delivered: todayDelivered.length,
       cancelled: todayCancelled.length,
     }),
-    [orders, todayDelivered, todayCancelled]
+    [orders, todayDelivered, todayCancelled, subOrdersByParent]
   );
 
   const displayList = useMemo(() => {
@@ -552,7 +574,7 @@ export const LiveOrdersModule: React.FC<LiveOrdersModuleProps> = ({
         ].includes(o.status)
       );
     } else if (activeTab === 'intervention') {
-      baseList = orders.filter((o) => o.status === 'needs_admin_intervention');
+      baseList = orders.filter((o) => isManualFallbackOrder(o));
     } else if (activeTab === 'delivered') {
       baseList = todayDelivered;
     } else if (activeTab === 'cancelled') {
@@ -671,7 +693,16 @@ export const LiveOrdersModule: React.FC<LiveOrdersModuleProps> = ({
       setIsProcessing(true);
       await withLoading(() => approveOrderAndDiscoverShopsTx(order.id, actorEmail));
     } catch (err: any) {
-      alert(err?.message || 'Failed to approve order and discover shops');
+      const reason = err?.message || 'No eligible nearby shops matched automatically.';
+      const escalate = window.confirm(
+        `Auto shop routing could not fulfill #${order.orderNumber}:\n${reason}\n\nMove this order to "Rejected / Manual Fallback" so you can manually assign a shop as last choice?`
+      );
+      if (escalate) {
+        await withLoading(() =>
+          escalateOrderToManualFallbackTx({ orderId: order.id, reason, actorEmail })
+        );
+        setActiveTab('intervention');
+      }
     } finally {
       setIsProcessing(false);
     }
@@ -735,13 +766,38 @@ export const LiveOrdersModule: React.FC<LiveOrdersModuleProps> = ({
           targetShopId: reassignTargetShopId,
           reason: reassignReason || 'Manual Admin Reassignment',
           actorEmail,
+          allowManualOverride: reassignManualOverride,
         })
       );
       setReassignSubOrder(null);
       setReassignTargetShopId('');
       setReassignReason('');
+      setReassignManualOverride(false);
     } catch (err: any) {
       alert(err?.message || 'Failed to reassign shop');
+    } finally {
+      setIsProcessing(false);
+    }
+  };
+
+  const handleManualWholeOrderShopSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!manualShopOrder || !manualShopTargetId) return;
+    try {
+      setIsProcessing(true);
+      await withLoading(() =>
+        adminManualAssignWholeOrderToShopTx({
+          orderId: manualShopOrder.id,
+          targetShopId: manualShopTargetId,
+          reason: manualShopReason || 'Last-choice manual shop assignment',
+          actorEmail,
+        })
+      );
+      setManualShopOrder(null);
+      setManualShopTargetId('');
+      setManualShopReason('Last-choice manual shop fallback');
+    } catch (err: any) {
+      alert(err?.message || 'Failed to manually assign shop');
     } finally {
       setIsProcessing(false);
     }
@@ -912,7 +968,7 @@ export const LiveOrdersModule: React.FC<LiveOrdersModuleProps> = ({
             { key: 'all', label: 'All Active', count: tabCounts.all },
             { key: 'with_shops', label: 'With Shops (Accept / Pack)', count: tabCounts.with_shops },
             { key: 'with_rider', label: 'With Rider (Delivery)', count: tabCounts.with_rider },
-            { key: 'intervention', label: 'Needs Attention', count: tabCounts.intervention },
+            { key: 'intervention', label: 'Rejected / Manual Fallback', count: tabCounts.intervention },
             { key: 'delivered', label: 'Delivered Today', count: tabCounts.delivered },
             ...(tabCounts.cancelled > 0
               ? [{ key: 'cancelled' as LiveTabKey, label: 'Cancelled Today', count: tabCounts.cancelled }]
@@ -1192,20 +1248,51 @@ export const LiveOrdersModule: React.FC<LiveOrdersModuleProps> = ({
                     </div>
                   )}
 
-                  {order.status === 'needs_admin_intervention' && (
-                    <button
-                      onClick={() => setSelectedOrderId(order.id)}
-                      className="w-full py-2.5 px-3 bg-red-600 hover:bg-red-700 text-white font-bold text-xs rounded-xl transition flex items-center justify-center gap-1.5"
-                    >
-                      <ShieldAlert size={15} />
-                      <span>Resolve / Reassign Shop</span>
-                    </button>
+                  {(order.status === 'needs_admin_intervention' || isManualFallbackOrder(order)) && (
+                    <div className="space-y-1.5">
+                      {order.failureReason && (
+                        <p className="text-[11px] font-semibold text-red-700 bg-red-50 border border-red-200 rounded-xl px-2.5 py-1.5">
+                          {order.failureReason}
+                        </p>
+                      )}
+                      <div className="grid grid-cols-2 gap-2">
+                        <button
+                          onClick={() => {
+                            const rejectedSub = subs.find(
+                              (s) => s.status === 'REJECTED' || s.status === 'FAILED'
+                            );
+                            if (rejectedSub) {
+                              setReassignSubOrder(rejectedSub);
+                              setReassignTargetShopId('');
+                              setReassignReason('Last-choice manual fallback after auto-routing exhausted');
+                              setReassignManualOverride(true);
+                            } else {
+                              setManualShopOrder(order);
+                              setManualShopTargetId('');
+                              setManualShopReason('Last-choice manual fallback after auto-routing exhausted');
+                            }
+                          }}
+                          className="py-2.5 px-2.5 bg-red-600 hover:bg-red-700 text-white font-bold text-xs rounded-xl transition flex items-center justify-center gap-1"
+                        >
+                          <Store size={14} />
+                          <span>Manual Shop</span>
+                        </button>
+                        <button
+                          onClick={() => setAssigningRiderOrder(order)}
+                          className="py-2.5 px-2.5 bg-purple-600 hover:bg-purple-700 text-white font-bold text-xs rounded-xl transition flex items-center justify-center gap-1"
+                        >
+                          <Bike size={14} />
+                          <span>Manual Rider</span>
+                        </button>
+                      </div>
+                    </div>
                   )}
 
                   {!order.riderId &&
                     !['delivered', 'cancelled', 'failed', 'needs_admin_intervention'].includes(
                       order.status
-                    ) && (
+                    ) &&
+                    !isManualFallbackOrder(order) && (
                       <button
                         onClick={() => setAssigningRiderOrder(order)}
                         disabled={isProcessing}
@@ -1454,6 +1541,11 @@ export const LiveOrdersModule: React.FC<LiveOrdersModuleProps> = ({
                             setReassignSubOrder(sub);
                             setReassignTargetShopId('');
                             setReassignReason('');
+                            setReassignManualOverride(
+                              sub.status === 'REJECTED' ||
+                                sub.status === 'FAILED' ||
+                                selectedOrder.status === 'needs_admin_intervention'
+                            );
                           }}
                           className="px-2.5 py-1 rounded-lg bg-amber-50 text-amber-800 border border-amber-200 text-[11px] font-bold inline-flex items-center gap-1"
                         >
@@ -1738,12 +1830,12 @@ export const LiveOrdersModule: React.FC<LiveOrdersModuleProps> = ({
               Reassign Sub-Order #{reassignSubOrder.subOrderNumber}
             </h3>
             <p className="text-xs text-gray-500">
-              Current shop: <strong>{reassignSubOrder.shopName}</strong>. Choose an eligible open shop with stock.
+              Current shop: <strong>{reassignSubOrder.shopName}</strong>. Choose a replacement shop.
             </p>
 
             <div>
               <label className="block text-xs font-bold text-gray-700 mb-1">
-                Target Eligible Shop *
+                Target Shop *
               </label>
               <select
                 required
@@ -1753,17 +1845,52 @@ export const LiveOrdersModule: React.FC<LiveOrdersModuleProps> = ({
               >
                 <option value="">Select shop...</option>
                 {shops
-                  .filter((s) => s.id !== reassignSubOrder.shopId)
+                  .filter((s) => s.id !== reassignSubOrder.shopId && s.isActive !== false)
+                  .sort(
+                    (a, b) =>
+                      calculateDistanceKm(
+                        toSafeNumber(reassignSubOrder.deliveryAddress?.lat, 27.4287),
+                        toSafeNumber(reassignSubOrder.deliveryAddress?.lng, 85.0331),
+                        toSafeNumber(a.latitude, 27.4287),
+                        toSafeNumber(a.longitude, 85.0331)
+                      ) -
+                      calculateDistanceKm(
+                        toSafeNumber(reassignSubOrder.deliveryAddress?.lat, 27.4287),
+                        toSafeNumber(reassignSubOrder.deliveryAddress?.lng, 85.0331),
+                        toSafeNumber(b.latitude, 27.4287),
+                        toSafeNumber(b.longitude, 85.0331)
+                      )
+                  )
                   .map((s) => {
                     const avail = evaluateShopAvailability(s);
+                    const dist = calculateDistanceKm(
+                      toSafeNumber(reassignSubOrder.deliveryAddress?.lat, 27.4287),
+                      toSafeNumber(reassignSubOrder.deliveryAddress?.lng, 85.0331),
+                      toSafeNumber(s.latitude, 27.4287),
+                      toSafeNumber(s.longitude, 85.0331)
+                    ).toFixed(1);
                     return (
-                      <option key={s.id} value={s.id} disabled={!avail.eligible}>
-                        {s.name} ({avail.eligible ? 'Eligible' : avail.reason})
+                      <option
+                        key={s.id}
+                        value={s.id}
+                        disabled={!reassignManualOverride && !avail.eligible}
+                      >
+                        {s.name} • {dist} km ({avail.eligible ? 'Eligible' : avail.reason})
                       </option>
                     );
                   })}
               </select>
             </div>
+
+            <label className="flex items-center gap-2 text-xs font-semibold text-amber-900 bg-amber-50 border border-amber-200 rounded-xl px-3 py-2 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={reassignManualOverride}
+                onChange={(e) => setReassignManualOverride(e.target.checked)}
+                className="accent-amber-600"
+              />
+              <span>Last-Choice Manual Override (allow any active shop after confirming by phone)</span>
+            </label>
 
             <div>
               <label className="block text-xs font-bold text-gray-700 mb-1">
@@ -1793,6 +1920,98 @@ export const LiveOrdersModule: React.FC<LiveOrdersModuleProps> = ({
                 className="px-4 py-2 rounded-xl bg-[#25A689] text-white text-xs font-bold disabled:opacity-50"
               >
                 Confirm Reassign
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* LAST-CHOICE MANUAL WHOLE ORDER SHOP ASSIGNMENT MODAL */}
+      {manualShopOrder && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm">
+          <form
+            onSubmit={handleManualWholeOrderShopSubmit}
+            className="bg-white rounded-3xl max-w-md w-full p-6 space-y-4 shadow-2xl"
+          >
+            <h3 className="text-base font-black text-red-700">
+              Last-Choice Manual Shop Assignment — #{manualShopOrder.orderNumber}
+            </h3>
+            <p className="text-xs text-gray-600">
+              Automatic shop routing exhausted all eligible options. Pick any active partner shop manually to fulfill this order:
+            </p>
+
+            <div>
+              <label className="block text-xs font-bold text-gray-700 mb-1">
+                Select Partner Shop (Sorted by Nearest Distance) *
+              </label>
+              <select
+                required
+                value={manualShopTargetId}
+                onChange={(e) => setManualShopTargetId(e.target.value)}
+                className="w-full px-3 py-2 border border-gray-200 rounded-xl text-xs font-semibold"
+              >
+                <option value="">Choose shop...</option>
+                {shops
+                  .filter((s) => s.isActive !== false)
+                  .sort(
+                    (a, b) =>
+                      calculateDistanceKm(
+                        toSafeNumber(manualShopOrder.deliveryAddress?.lat, 27.4287),
+                        toSafeNumber(manualShopOrder.deliveryAddress?.lng, 85.0331),
+                        toSafeNumber(a.latitude, 27.4287),
+                        toSafeNumber(a.longitude, 85.0331)
+                      ) -
+                      calculateDistanceKm(
+                        toSafeNumber(manualShopOrder.deliveryAddress?.lat, 27.4287),
+                        toSafeNumber(manualShopOrder.deliveryAddress?.lng, 85.0331),
+                        toSafeNumber(b.latitude, 27.4287),
+                        toSafeNumber(b.longitude, 85.0331)
+                      )
+                  )
+                  .map((s) => {
+                    const avail = evaluateShopAvailability(s);
+                    const dist = calculateDistanceKm(
+                      toSafeNumber(manualShopOrder.deliveryAddress?.lat, 27.4287),
+                      toSafeNumber(manualShopOrder.deliveryAddress?.lng, 85.0331),
+                      toSafeNumber(s.latitude, 27.4287),
+                      toSafeNumber(s.longitude, 85.0331)
+                    ).toFixed(1);
+                    return (
+                      <option key={s.id} value={s.id}>
+                        {s.name} • {dist} km ({avail.eligible ? 'Open & Accepting' : avail.reason})
+                      </option>
+                    );
+                  })}
+              </select>
+            </div>
+
+            <div>
+              <label className="block text-xs font-bold text-gray-700 mb-1">
+                Fallback Reason (Audit Logged) *
+              </label>
+              <input
+                type="text"
+                required
+                value={manualShopReason}
+                onChange={(e) => setManualShopReason(e.target.value)}
+                className="w-full px-3 py-2 border border-gray-200 rounded-xl text-xs"
+              />
+            </div>
+
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setManualShopOrder(null)}
+                className="px-4 py-2 rounded-xl bg-gray-100 text-gray-700 text-xs font-bold"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={isProcessing || !manualShopTargetId}
+                className="px-4 py-2 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-bold disabled:opacity-50"
+              >
+                Assign &amp; Ring Shop
               </button>
             </div>
           </form>

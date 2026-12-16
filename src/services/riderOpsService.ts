@@ -740,7 +740,7 @@ export async function assignRiderWithEligibilityTx(params: {
       tokens: [assignResult.riderToken],
       title: `New Delivery Assigned: #${assignResult.orderNumber}`,
       body: `Pickup at ${assignResult.firstShop}. Open Gozi Rider and tap READY.`,
-      channelId: 'gozi_rider_orders_loud',
+      channelId: 'gozi_rider_orders_alarm_v2',
       priority: 'high',
       data: { orderId: params.orderId, assignmentId: assignResult.assignmentId, type: 'RIDER_ASSIGNED' },
     });

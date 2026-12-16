@@ -381,7 +381,7 @@ export const ProductsModule: React.FC = () => {
       unsubSec();
       unsubCat();
     };
-  }, [sectionIdInput]);
+  }, []);
 
   // Fast 1-Click Stock Toggle
   const handleToggleStock = async (p: Product) => {
@@ -862,6 +862,9 @@ export const ProductsModule: React.FC = () => {
                             onClick={async () => {
                               if (confirm(`Delete product "${p.name}"?`)) {
                                 await deleteDoc(doc(db, 'products', p.id));
+                                await updateDoc(doc(db, 'settings', 'appConfig'), {
+                                  catalogVersion: increment(1),
+                                });
                               }
                             }}
                             className="p-1.5 rounded-lg text-gray-300 hover:text-red-600 hover:bg-red-50 transition"
@@ -1049,6 +1052,7 @@ export const ProductsModule: React.FC = () => {
                     setSectionIdInput(newSecId);
                     const filtered = categories.filter((c) => c.sectionId === newSecId);
                     setCategoryIdInput(filtered[0]?.id || '');
+                    setSubCategoryInput('');
                   }}
                   className="w-full mt-1 p-2.5 bg-gray-50 border border-gray-200 rounded-xl text-xs font-semibold focus:ring-2 focus:ring-emerald-500 focus:outline-none"
                 >
@@ -1064,7 +1068,10 @@ export const ProductsModule: React.FC = () => {
                 <label className="text-[11px] font-bold text-gray-600 uppercase">Category *</label>
                 <select
                   value={categoryIdInput}
-                  onChange={(e) => setCategoryIdInput(e.target.value)}
+                  onChange={(e) => {
+                    setCategoryIdInput(e.target.value);
+                    setSubCategoryInput('');
+                  }}
                   className="w-full mt-1 p-2.5 bg-gray-50 border border-gray-200 rounded-xl text-xs font-semibold focus:ring-2 focus:ring-emerald-500 focus:outline-none"
                 >
                   {categories

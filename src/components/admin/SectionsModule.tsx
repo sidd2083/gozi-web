@@ -70,6 +70,7 @@ export const SectionsModule: React.FC<SectionsModuleProps> = () => {
   const [categorySectionId, setCategorySectionId] = useState('');
   const [categoryImageUrl, setCategoryImageUrl] = useState('');
   const [categorySubCatsInput, setCategorySubCatsInput] = useState('');
+  const [subCatDraft, setSubCatDraft] = useState('');
   const [uploadingImage, setUploadingImage] = useState(false);
   const [uploadingCatId, setUploadingCatId] = useState<string | null>(null);
 
@@ -478,10 +479,23 @@ export const SectionsModule: React.FC<SectionsModuleProps> = () => {
                             </div>
                           </td>
 
-                          {/* Category Name */}
+                          {/* Category Name + Per-Category Sub-Categories */}
                           <td className="py-3 px-4">
                             <p className="font-black text-gray-900 text-sm">{cat.name}</p>
-                            <span className="text-[10px] text-gray-400 font-mono">ID: {cat.id}</span>
+                            {Array.isArray(cat.subCategories) && cat.subCategories.length > 0 ? (
+                              <div className="flex flex-wrap gap-1 mt-1">
+                                {cat.subCategories.map((sc) => (
+                                  <span
+                                    key={sc}
+                                    className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-slate-100 text-slate-700"
+                                  >
+                                    {sc}
+                                  </span>
+                                ))}
+                              </div>
+                            ) : (
+                              <span className="text-[10px] text-gray-400">No sub-categories</span>
+                            )}
                           </td>
 
                           {/* Parent Section */}
@@ -546,6 +560,9 @@ export const SectionsModule: React.FC<SectionsModuleProps> = () => {
                                         imageUrl: '',
                                         updatedAt: new Date().toISOString(),
                                       });
+                                      await updateDoc(doc(db, 'settings', 'appConfig'), {
+                                        catalogVersion: increment(1),
+                                      });
                                     }
                                   }}
                                   className="p-1.5 rounded-lg text-gray-300 hover:text-amber-600 hover:bg-amber-50 transition"
@@ -559,6 +576,9 @@ export const SectionsModule: React.FC<SectionsModuleProps> = () => {
                                 onClick={async () => {
                                   if (confirm(`Delete category "${cat.name}"?`)) {
                                     await deleteDoc(doc(db, 'categories', cat.id));
+                                    await updateDoc(doc(db, 'settings', 'appConfig'), {
+                                      catalogVersion: increment(1),
+                                    });
                                   }
                                 }}
                                 className="p-1.5 rounded-lg text-gray-300 hover:text-red-600 hover:bg-red-50 transition"
@@ -879,19 +899,91 @@ export const SectionsModule: React.FC<SectionsModuleProps> = () => {
               </select>
             </div>
 
-            {/* Sub-Categories */}
-            <div>
+            {/* Sub-Categories Tag Manager (Specific to ONLY this Category) */}
+            <div className="bg-slate-50 border border-gray-200 rounded-2xl p-3 space-y-2.5">
               <div className="flex items-center justify-between">
-                <label className="text-[11px] font-bold text-gray-600 uppercase">Sub-Categories (Optional)</label>
-                <span className="text-[10px] text-gray-400">Comma-separated</span>
+                <label className="text-[11px] font-bold text-gray-700 uppercase">
+                  Sub-Categories (Only shown on side rail of THIS category)
+                </label>
+                {categorySubCatsInput.trim() && (
+                  <button
+                    type="button"
+                    onClick={() => setCategorySubCatsInput('')}
+                    className="text-[10px] font-bold text-red-600 hover:underline"
+                  >
+                    Clear All
+                  </button>
+                )}
               </div>
-              <input
-                type="text"
-                placeholder="e.g. Daal, Moong ko Dal, Basmati Rice, Chana Dal..."
-                value={categorySubCatsInput}
-                onChange={(e) => setCategorySubCatsInput(e.target.value)}
-                className="w-full mt-1 p-3 bg-gray-50 border border-gray-200 rounded-xl text-xs font-semibold focus:ring-2 focus:ring-emerald-500 focus:outline-none"
-              />
+
+              {(() => {
+                const tags = categorySubCatsInput
+                  .split(',')
+                  .map((s) => s.trim())
+                  .filter(Boolean);
+                return tags.length > 0 ? (
+                  <div className="flex flex-wrap gap-1.5">
+                    {tags.map((tag, idx) => (
+                      <span
+                        key={`${tag}-${idx}`}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-emerald-600 text-white text-[11px] font-bold"
+                      >
+                        <span>{tag}</span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const next = tags.filter((_, i) => i !== idx);
+                            setCategorySubCatsInput(next.join(', '));
+                          }}
+                          className="hover:text-emerald-100"
+                          title="Remove sub-category"
+                        >
+                          ×
+                        </button>
+                      </span>
+                    ))}
+                  </div>
+                ) : (
+                  <p className="text-[11px] text-gray-400">No sub-categories yet for this category.</p>
+                );
+              })()}
+
+              <div className="flex gap-2">
+                <input
+                  type="text"
+                  placeholder="Add sub-category (e.g. Basmati Rice, Toor Daal)..."
+                  value={subCatDraft}
+                  onChange={(e) => setSubCatDraft(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      const clean = subCatDraft.trim();
+                      if (!clean) return;
+                      const current = categorySubCatsInput.split(',').map((s) => s.trim()).filter(Boolean);
+                      if (!current.some((c) => c.toLowerCase() === clean.toLowerCase())) {
+                        setCategorySubCatsInput([...current, clean].join(', '));
+                      }
+                      setSubCatDraft('');
+                    }
+                  }}
+                  className="flex-1 p-2.5 bg-white border border-gray-200 rounded-xl text-xs font-semibold focus:ring-2 focus:ring-emerald-500 focus:outline-none"
+                />
+                <button
+                  type="button"
+                  onClick={() => {
+                    const clean = subCatDraft.trim();
+                    if (!clean) return;
+                    const current = categorySubCatsInput.split(',').map((s) => s.trim()).filter(Boolean);
+                    if (!current.some((c) => c.toLowerCase() === clean.toLowerCase())) {
+                      setCategorySubCatsInput([...current, clean].join(', '));
+                    }
+                    setSubCatDraft('');
+                  }}
+                  className="px-3.5 py-2 bg-slate-900 hover:bg-black text-white text-xs font-bold rounded-xl shrink-0"
+                >
+                  + Add
+                </button>
+              </div>
             </div>
 
             {/* Direct Image Upload */}

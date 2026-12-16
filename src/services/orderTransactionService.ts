@@ -12,6 +12,7 @@ import { db } from '@/lib/firebase';
 import { calculateDistanceKm, toSafeNumber, toSafePositiveInt } from '@/lib/numberUtils';
 import { stripUndefinedDeep } from '@/lib/orderStateMachine';
 import { writeAuditLogTx } from '@/services/orderRoutingService';
+import { sendExpoPush } from '@/services/pushService';
 import {
   calculateAlgorithmicRiderPayout,
   DEFAULT_RIDER_OPS_CONFIG,
@@ -196,6 +197,9 @@ export async function assignRiderTx(
   nextStatus: 'handover' | 'pending' = 'handover',
   actorEmail = 'admin'
 ): Promise<void> {
+  let pushToken = '';
+  let pushOrderNum = orderId;
+
   await runTransaction(db, async (tx) => {
     const orderRef = doc(db, 'orders', orderId);
     const riderRef = doc(db, 'riders', riderId);
@@ -306,7 +310,21 @@ export async function assignRiderTx(
       details: `Assigned rider ${rider.name} to #${order.orderNumber}`,
       metadata: { riderId: riderSnap.id },
     });
+
+    pushToken = String((rider as any).expoPushToken || rider.fcmToken || '');
+    pushOrderNum = order.orderNumber || orderId;
   });
+
+  if (pushToken) {
+    void sendExpoPush({
+      tokens: [pushToken],
+      title: `New Delivery Assigned: #${pushOrderNum}`,
+      body: 'Admin assigned a delivery to you. Open Gozi Rider and tap READY.',
+      channelId: 'gozi_rider_orders_alarm_v2',
+      priority: 'high',
+      data: { orderId, type: 'RIDER_ASSIGNED' },
+    }).catch(() => {});
+  }
 }
 
 /**

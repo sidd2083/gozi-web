@@ -553,6 +553,8 @@ export async function rejectSubOrderTx(
   });
 
   let reassignedName: string | undefined;
+  let fallbackShopToken = '';
+  let fallbackSubNumber = '';
   let parentIdForSync = '';
   const now = new Date().toISOString();
   const nowDate = new Date();
@@ -828,6 +830,8 @@ export async function rejectSubOrderTx(
         })
       );
       reassignedName = fallbackShop.name;
+      fallbackShopToken = String((fallbackShop as any).expoPushToken || (fallbackShop as any).fcmToken || '');
+      fallbackSubNumber = replacementSub.subOrderNumber;
     } else if (parentSnap.exists()) {
       nextTimeline.push({
         status: 'needs_admin_intervention',
@@ -854,6 +858,17 @@ export async function rejectSubOrderTx(
 
   if (parentIdForSync && reassignedName) {
     await syncParentOrderFromSiblings(parentIdForSync);
+  }
+
+  if (fallbackShopToken) {
+    void sendExpoPush({
+      tokens: [fallbackShopToken],
+      title: `NEW GOZI ORDER: #${fallbackSubNumber}`,
+      body: 'Urgent reassigned order waiting for acceptance! Tap to accept now.',
+      channelId: 'gozi_shop_orders_alarm_v2',
+      priority: 'high',
+      data: { orderId: parentIdForSync, subOrderNumber: fallbackSubNumber, type: 'NEW_SUB_ORDER' },
+    }).catch(() => {});
   }
 
   return { reassignedToShopName: reassignedName };
@@ -1032,6 +1047,7 @@ export async function adminReassignSubOrderToShopTx(params: {
   reason: string;
   actorEmail: string;
   actorUid?: string;
+  allowManualOverride?: boolean;
 }): Promise<void> {
   const trimmedReason = params.reason.trim() || 'Manual Admin Reassignment';
   const productsSnap = await getDocs(collection(db, 'products'));
@@ -1041,6 +1057,8 @@ export async function adminReassignSubOrderToShopTx(params: {
   );
 
   let parentIdForSync = '';
+  let targetShopToken = '';
+  let targetSubNumber = '';
   const now = new Date().toISOString();
 
   await runTransaction(db, async (tx) => {
@@ -1065,19 +1083,23 @@ export async function adminReassignSubOrderToShopTx(params: {
       ...(targetShopSnap.data() as Omit<Shop, 'id'>),
     } as Shop;
 
-    const avail = evaluateShopAvailability(targetShop);
-    if (!avail.eligible) {
-      throw new Error(`Target shop "${targetShop.name}" is not eligible: ${avail.reason}`);
-    }
-
-    // Verify stock on target shop
-    for (const item of sub.items) {
-      const prod = masterMap.get(item.productId);
-      if (!prod || !shopCarriesProduct(targetShop, prod, item.qty).ok) {
-        throw new Error(
-          `"${targetShop.name}" does not carry or has insufficient stock for "${item.name}".`
-        );
+    if (!params.allowManualOverride) {
+      const avail = evaluateShopAvailability(targetShop);
+      if (!avail.eligible) {
+        throw new Error(`Target shop "${targetShop.name}" is not eligible: ${avail.reason}`);
       }
+
+      // Verify stock on target shop
+      for (const item of sub.items) {
+        const prod = masterMap.get(item.productId);
+        if (!prod || !shopCarriesProduct(targetShop, prod, item.qty).ok) {
+          throw new Error(
+            `"${targetShop.name}" does not carry or has insufficient stock for "${item.name}".`
+          );
+        }
+      }
+    } else if (targetShop.isActive === false) {
+      throw new Error(`Target shop "${targetShop.name}" is suspended.`);
     }
 
     const oldShopRef = doc(db, 'shops', sub.shopId);
@@ -1184,6 +1206,8 @@ export async function adminReassignSubOrderToShopTx(params: {
     delete (newSub as any).failureReason;
     delete (newSub as any).cancelledAt;
     tx.set(newSubRef, newSub);
+    targetShopToken = String((targetShop as any).expoPushToken || (targetShop as any).fcmToken || '');
+    targetSubNumber = newSub.subOrderNumber;
 
     if (parentSnap.exists() && parentData) {
       const nextTimeline = [
@@ -1261,6 +1285,302 @@ export async function adminReassignSubOrderToShopTx(params: {
   if (parentIdForSync) {
     await syncParentOrderFromSiblings(parentIdForSync);
   }
+
+  if (targetShopToken) {
+    void sendExpoPush({
+      tokens: [targetShopToken],
+      title: `NEW GOZI ORDER: #${targetSubNumber}`,
+      body: 'Admin manually assigned this order to your shop. Tap to accept now.',
+      channelId: 'gozi_shop_orders_alarm_v2',
+      priority: 'high',
+      data: { orderId: parentIdForSync, subOrderNumber: targetSubNumber, type: 'NEW_SUB_ORDER' },
+    }).catch(() => {});
+  }
+}
+
+/**
+ * Escalates an order into `needs_admin_intervention` (Rejected / Manual Fallback queue)
+ * when automatic shop/rider assignment could not fulfill it.
+ */
+export async function escalateOrderToManualFallbackTx(params: {
+  orderId: string;
+  reason: string;
+  actorEmail: string;
+}): Promise<void> {
+  const cleanReason =
+    params.reason.trim() || 'No eligible shop/rider available automatically — manual fallback required.';
+  await runTransaction(db, async (tx) => {
+    const orderRef = doc(db, 'orders', params.orderId);
+    const snap = await tx.get(orderRef);
+    if (!snap.exists()) throw new Error('Order not found.');
+    const order = snap.data() as Order;
+    if (['delivered', 'cancelled', 'rejected'].includes(String(order.status || '').toLowerCase())) {
+      throw new Error(`Order is already ${order.status}.`);
+    }
+
+    const now = new Date().toISOString();
+    const nextTimeline = [
+      ...(order.timeline || []),
+      {
+        status: 'needs_admin_intervention',
+        stage: 'FAILED' as const,
+        title: 'Moved to Rejected / Manual Fallback',
+        description: cleanReason,
+        actor: params.actorEmail,
+        at: now,
+      },
+    ];
+
+    tx.update(
+      orderRef,
+      stripUndefinedDeep({
+        status: 'needs_admin_intervention',
+        fulfillmentStage: 'FAILED',
+        failureReason: cleanReason,
+        timeline: nextTimeline,
+        updatedAt: now,
+      })
+    );
+
+    writeAuditLogTx(tx, {
+      actorEmail: params.actorEmail,
+      action: 'ESCALATE_MANUAL_FALLBACK',
+      targetType: 'order',
+      targetId: params.orderId,
+      details: `Moved #${order.orderNumber} to manual fallback: ${cleanReason}`,
+    });
+  });
+}
+
+/**
+ * Last-choice Admin manual assignment for an order that has no active shop sub-orders
+ * (e.g. automatic shop discovery failed or all previous shops rejected).
+ */
+export async function adminManualAssignWholeOrderToShopTx(params: {
+  orderId: string;
+  targetShopId: string;
+  reason: string;
+  actorEmail: string;
+}): Promise<{ shopName: string; subOrderNumber: string }> {
+  const cleanReason = params.reason.trim() || 'Last-choice manual shop assignment by Admin';
+  const productsSnap = await getDocs(collection(db, 'products'));
+  const masterMap = new Map<string, Product>();
+  productsSnap.docs.forEach((d) =>
+    masterMap.set(d.id, { id: d.id, ...(d.data() as Omit<Product, 'id'>) } as Product)
+  );
+
+  let targetShopToken = '';
+  let assignedShopName = '';
+  let assignedSubNum = '';
+
+  await runTransaction(db, async (tx) => {
+    const orderRef = doc(db, 'orders', params.orderId);
+    const otpRef = doc(db, 'orderOtps', params.orderId);
+    const targetShopRef = doc(db, 'shops', params.targetShopId);
+
+    const [orderSnap, otpSnap, shopSnap] = await Promise.all([
+      tx.get(orderRef),
+      tx.get(otpRef),
+      tx.get(targetShopRef),
+    ]);
+    if (!orderSnap.exists()) throw new Error('Order not found.');
+    if (!shopSnap.exists()) throw new Error('Target shop not found.');
+
+    const order = { id: orderSnap.id, ...(orderSnap.data() as Omit<Order, 'id'>) } as Order;
+    const shop = { id: shopSnap.id, ...(shopSnap.data() as Omit<Shop, 'id'>) } as Shop;
+    if (shop.isActive === false) throw new Error(`Shop "${shop.name}" is suspended.`);
+    if (['delivered', 'cancelled'].includes(String(order.status || '').toLowerCase())) {
+      throw new Error(`Order is already ${order.status}.`);
+    }
+
+    const now = new Date().toISOString();
+    const otpData = otpSnap.exists() ? (otpSnap.data() as any) : {};
+    const parentPickupOtp =
+      String(otpData.pickupOtp || order.parentPickupOtp || '').trim() ||
+      String(Math.floor(100000 + Math.random() * 900000));
+
+    const nextStock = { ...(shop.shopStock || {}) };
+    const subItems: SubOrderItem[] = [];
+    const verifiedItems: Order['items'] = [];
+
+    for (const item of order.items || []) {
+      const qty = toSafePositiveInt(item.qty, 1);
+      const prod = masterMap.get(item.productId);
+      const unitPrice = prod ? getShopUnitPrice(shop, prod) : toSafeNumber(item.price, 0);
+      const entry = nextStock[item.productId];
+      if (entry) {
+        nextStock[item.productId] = {
+          ...entry,
+          reservedCount: toSafePositiveInt(entry.reservedCount, 0) + qty,
+          updatedAt: now,
+        };
+      }
+      subItems.push({
+        productId: item.productId,
+        name: item.name,
+        imageUrl: item.imageUrl || prod?.images?.[0] || '',
+        unit: item.unit || prod?.unit || '1 pc',
+        qty,
+        unitPrice,
+        subtotal: unitPrice * qty,
+        categoryId: item.categoryId || prod?.categoryId,
+        categoryName: item.categoryName || prod?.categoryName || '',
+      });
+      verifiedItems.push({
+        ...item,
+        price: unitPrice,
+        shopId: shop.id,
+        shopName: shop.name,
+      });
+    }
+    tx.update(targetShopRef, { shopStock: nextStock, updatedAt: now });
+
+    const subtotal = subItems.reduce((sum, i) => sum + i.subtotal, 0);
+    const feePercent = toSafeNumber(shop.platformFeePercent, 10);
+    const feeFlat = toSafeNumber(shop.platformFeeFlat, 0);
+    const platformFee = Math.round((subtotal * feePercent) / 100 + feeFlat);
+    const shopEarnings = Math.max(0, subtotal - platformFee);
+
+    const subRef = doc(collection(db, 'subOrders'));
+    const retryIdx = (order.subOrderIds?.length || 0) + 1;
+    const subNumber = `${order.orderNumber || order.id}-M${retryIdx}`;
+    const deadline = new Date(Date.now() + 120 * 1000).toISOString();
+
+    const subDoc: SubOrder = stripUndefinedDeep({
+      id: subRef.id,
+      subOrderNumber: subNumber,
+      parentOrderId: order.id,
+      parentOrderNumber: order.orderNumber || order.id,
+      shopId: shop.id,
+      shopName: shop.name,
+      shopPhone: shop.phone || '',
+      shopAddress: shop.address || '',
+      shopLat: toSafeNumber(shop.latitude, 27.4287),
+      shopLng: toSafeNumber(shop.longitude, 85.0331),
+      stopOrder: 1,
+      customerName: order.customerName,
+      customerPhone: order.customerPhone,
+      deliveryAddress: {
+        fullAddress: order.deliveryAddress?.fullAddress || 'Hetauda, Nepal',
+        landmark: order.deliveryAddress?.landmark || '',
+        lat: toSafeNumber(order.deliveryAddress?.lat, 27.4287),
+        lng: toSafeNumber(order.deliveryAddress?.lng, 85.0331),
+      },
+      items: subItems,
+      subtotal,
+      platformFee,
+      shopEarnings,
+      pickupOtp: parentPickupOtp,
+      pickupOtpVerified: false,
+      status: 'PENDING_ACCEPTANCE',
+      stockReserved: true,
+      stockCommitted: false,
+      acceptanceDeadlineAt: deadline,
+      riderId: null,
+      createdAt: now,
+      updatedAt: now,
+    });
+    tx.set(subRef, subDoc);
+
+    tx.set(
+      otpRef,
+      {
+        orderId: order.id,
+        pickupOtp: parentPickupOtp,
+        ...(otpData.otp ? { otp: otpData.otp } : {}),
+        updatedAt: now,
+      },
+      { merge: true }
+    );
+
+    const nextTimeline = [
+      ...(order.timeline || []),
+      {
+        status: 'pending_shop_acceptance',
+        stage: 'WAITING_FOR_SHOP_ACCEPTANCE' as const,
+        title: 'Admin Last-Choice Manual Shop Assignment',
+        description: `Manually assigned to ${shop.name} (${cleanReason})`,
+        actor: params.actorEmail,
+        at: now,
+      },
+    ];
+    const nextAttempts = [
+      ...(order.assignmentAttempts || []),
+      {
+        shopId: shop.id,
+        shopName: shop.name,
+        subOrderId: subRef.id,
+        status: 'PENDING' as const,
+        attemptedAt: now,
+      },
+    ];
+
+    tx.update(
+      orderRef,
+      stripUndefinedDeep({
+        status: 'pending_shop_acceptance',
+        fulfillmentStage: 'WAITING_FOR_SHOP_ACCEPTANCE',
+        adminApprovalStatus: 'APPROVED',
+        adminApprovedBy: (order as any).adminApprovedBy || params.actorEmail,
+        adminApprovedAt: (order as any).adminApprovedAt || now,
+        parentPickupOtp,
+        items: verifiedItems,
+        shopIds: [shop.id],
+        subOrderIds: Array.from(new Set([...(order.subOrderIds || []), subRef.id])),
+        pickupStops: [
+          {
+            stopOrder: 1,
+            shopId: shop.id,
+            shopName: shop.name,
+            address: shop.address || '',
+            lat: toSafeNumber(shop.latitude, 27.4287),
+            lng: toSafeNumber(shop.longitude, 85.0331),
+            phone: shop.phone || '',
+            items: subItems.map((it) => ({
+              productId: it.productId,
+              name: it.name,
+              qty: it.qty,
+              unitPrice: it.unitPrice,
+            })),
+            subtotal,
+            platformFee,
+            shopPayout: shopEarnings,
+            pickedUp: false,
+          },
+        ],
+        platformFeeTotal: platformFee,
+        assignmentAttempts: nextAttempts,
+        timeline: nextTimeline,
+        failureReason: '',
+        updatedAt: now,
+      })
+    );
+
+    writeAuditLogTx(tx, {
+      actorEmail: params.actorEmail,
+      action: 'ADMIN_MANUAL_ASSIGN_SHOP',
+      targetType: 'order',
+      targetId: order.id,
+      details: `Last-choice manual assignment of #${order.orderNumber} to ${shop.name}: ${cleanReason}`,
+    });
+
+    targetShopToken = String((shop as any).expoPushToken || (shop as any).fcmToken || '');
+    assignedShopName = shop.name;
+    assignedSubNum = subNumber;
+  });
+
+  if (targetShopToken) {
+    void sendExpoPush({
+      tokens: [targetShopToken],
+      title: `NEW GOZI ORDER: #${assignedSubNum}`,
+      body: 'Urgent order manually assigned to your shop by Admin. Tap to accept!',
+      channelId: 'gozi_shop_orders_alarm_v2',
+      priority: 'high',
+      data: { orderId: params.orderId, subOrderNumber: assignedSubNum, type: 'NEW_SUB_ORDER' },
+    }).catch(() => {});
+  }
+
+  return { shopName: assignedShopName, subOrderNumber: assignedSubNum };
 }
 
 /**
@@ -1901,9 +2221,9 @@ export async function adminApproveAndRouteOrderTx(
   if (assignedShopTokens.length > 0) {
     void sendExpoPush({
       tokens: assignedShopTokens,
-      title: `New Gozi Order: #${parentOrderNum}`,
+      title: `NEW GOZI ORDER: #${parentOrderNum}`,
       body: 'An approved order is waiting for shop acceptance. Tap to accept now.',
-      channelId: 'gozi_shop_orders_loud',
+      channelId: 'gozi_shop_orders_alarm_v2',
       priority: 'high',
       data: { orderId, orderNumber: parentOrderNum, type: 'NEW_SUB_ORDER' },
     }).catch(() => {});
@@ -2231,6 +2551,7 @@ export async function assignRiderToClusterOrderTx(
         },
         timeline: nextTimeline,
         handoverAt: now,
+        failureReason: '',
         updatedAt: now,
       })
     );
@@ -2262,7 +2583,7 @@ export async function assignRiderToClusterOrderTx(
       tokens: [assignedRiderToken],
       title: `New Delivery Assigned: #${assignedOrderNum}`,
       body: `Pickup at ${assignedFirstShop}. Open Gozi Rider and tap READY.`,
-      channelId: 'gozi_rider_orders_loud',
+      channelId: 'gozi_rider_orders_alarm_v2',
       priority: 'high',
       data: { orderId: parentOrderId, type: 'RIDER_ASSIGNED' },
     });
@@ -2603,9 +2924,9 @@ export async function approveOrderAndDiscoverShopsTx(
   if (assignedShopTokens.length > 0) {
     void sendExpoPush({
       tokens: assignedShopTokens,
-      title: `New Gozi Order: #${parentOrderNum}`,
+      title: `NEW GOZI ORDER: #${parentOrderNum}`,
       body: 'An approved order is waiting for shop acceptance. Tap to accept now.',
-      channelId: 'gozi_shop_orders_loud',
+      channelId: 'gozi_shop_orders_alarm_v2',
       priority: 'high',
       data: { orderId, orderNumber: parentOrderNum, type: 'NEW_SUB_ORDER' },
     }).catch(() => {});

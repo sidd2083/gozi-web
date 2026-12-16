@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useEffect, useRef, useState } from 'react';
-import { MapPin, Navigation, ExternalLink, Search } from 'lucide-react';
+import { MapPin, Navigation, ExternalLink, Search, Layers, Link2, Crosshair } from 'lucide-react';
 import { toSafeNumber } from '@/lib/numberUtils';
 
 interface ShopMapPickerProps {
@@ -9,10 +9,6 @@ interface ShopMapPickerProps {
   longitude: number;
   onChange: (lat: number, lng: number, resolvedAddress?: string) => void;
 }
-
-const GOOGLE_MAPS_API_KEY =
-  process.env.NEXT_PUBLIC_GOOGLE_MAPS_API_KEY ||
-  'AIzaSyDkyo7HCnxjlNUdTWenoNsHWDboecAHgdM';
 
 const HETAUDA_PRESETS = [
   { label: 'School Road, Hetauda-4', lat: 27.4287, lng: 85.0331 },
@@ -24,9 +20,41 @@ const HETAUDA_PRESETS = [
 
 declare global {
   interface Window {
-    google?: any;
-    gm_authFailure?: () => void;
+    L?: any;
   }
+}
+
+function parseCoordinatesOrGoogleMapsUrl(raw: string): { lat: number; lng: number } | null {
+  const input = raw.trim();
+  if (!input) return null;
+
+  // Match @lat,lng (standard Google Maps URLs)
+  const atMatch = input.match(/@(-?\d+\.\d+),(-?\d+\.\d+)/);
+  if (atMatch) {
+    const lat = Number(atMatch[1]);
+    const lng = Number(atMatch[2]);
+    if (Number.isFinite(lat) && Number.isFinite(lng)) return { lat, lng };
+  }
+
+  // Match !3dLAT!4dLNG (Google Maps embed / place URLs)
+  const pbMatch = input.match(/!3d(-?\d+\.\d+)!4d(-?\d+\.\d+)/);
+  if (pbMatch) {
+    const lat = Number(pbMatch[1]);
+    const lng = Number(pbMatch[2]);
+    if (Number.isFinite(lat) && Number.isFinite(lng)) return { lat, lng };
+  }
+
+  // Match q=lat,lng or ll=lat,lng or plain "lat, lng"
+  const pairMatch = input.match(/(?:[?&](?:q|ll|center)=|^|\s)(-?\d{1,2}\.\d+)\s*,\s*(-?\d{1,3}\.\d+)/);
+  if (pairMatch) {
+    const lat = Number(pairMatch[1]);
+    const lng = Number(pairMatch[2]);
+    if (Number.isFinite(lat) && Number.isFinite(lng) && Math.abs(lat) <= 90 && Math.abs(lng) <= 180) {
+      return { lat, lng };
+    }
+  }
+
+  return null;
 }
 
 export const ShopMapPicker: React.FC<ShopMapPickerProps> = ({
@@ -38,156 +66,302 @@ export const ShopMapPicker: React.FC<ShopMapPickerProps> = ({
   const safeLng = toSafeNumber(longitude, 85.0331);
 
   const mapContainerRef = useRef<HTMLDivElement | null>(null);
-  const searchInputRef = useRef<HTMLInputElement | null>(null);
   const mapInstanceRef = useRef<any>(null);
   const markerInstanceRef = useRef<any>(null);
+  const streetLayerRef = useRef<any>(null);
+  const satLayerRef = useRef<any>(null);
+  const onChangeRef = useRef(onChange);
+  useEffect(() => {
+    onChangeRef.current = onChange;
+  }, [onChange]);
 
-  const [jsMapFailed, setJsMapFailed] = useState(false);
-  const [jsMapReady, setJsMapReady] = useState(false);
+  const [leafletReady, setLeafletReady] = useState(false);
+  const [layerMode, setLayerMode] = useState<'street' | 'satellite'>('street');
   const [placeQuery, setPlaceQuery] = useState('');
-  const [searchResults, setSearchResults] = useState<Array<{ display_name: string; lat: string; lon: string }>>([]);
+  const [gmapsPaste, setGmapsPaste] = useState('');
+  const [pasteNotice, setPasteNotice] = useState<string | null>(null);
+  const [searchResults, setSearchResults] = useState<
+    Array<{ display_name: string; lat: string; lon: string }>
+  >([]);
   const [searchingPlace, setSearchingPlace] = useState(false);
+  const [resolvingAddress, setResolvingAddress] = useState(false);
+
+  const reverseGeocode = async (lat: number, lng: number): Promise<string | undefined> => {
+    try {
+      setResolvingAddress(true);
+      const res = await fetch(
+        `https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${lat}&lon=${lng}`
+      );
+      const data = await res.json();
+      if (data?.display_name) {
+        return String(data.display_name).split(',').slice(0, 3).join(',').trim();
+      }
+    } catch {
+      // Optional best-effort reverse geocode
+    } finally {
+      setResolvingAddress(false);
+    }
+    return undefined;
+  };
 
   const handleSearchPlace = async () => {
     const q = placeQuery.trim();
     if (!q) return;
+
+    // Also allow searching coordinates directly inside search bar
+    const direct = parseCoordinatesOrGoogleMapsUrl(q);
+    if (direct) {
+      const lat = Number(direct.lat.toFixed(6));
+      const lng = Number(direct.lng.toFixed(6));
+      const addr = await reverseGeocode(lat, lng);
+      onChange(lat, lng, addr);
+      setSearchResults([]);
+      return;
+    }
+
     setSearchingPlace(true);
     try {
-      const res = await fetch(
-        `https://nominatim.openstreetmap.org/search?format=json&limit=5&countrycodes=np&q=${encodeURIComponent(
-          q.toLowerCase().includes('hetauda') || q.toLowerCase().includes('nepal') ? q : `${q}, Hetauda, Nepal`
-        )}`
-      );
-      const data = await res.json();
-      if (Array.isArray(data)) {
-        setSearchResults(data);
-        if (data.length > 0) {
-          const lat = Number(Number(data[0].lat).toFixed(6));
-          const lng = Number(Number(data[0].lon).toFixed(6));
-          if (Number.isFinite(lat) && Number.isFinite(lng)) {
-            onChange(lat, lng, data[0].display_name.split(',').slice(0, 3).join(',').trim());
+      const queryText =
+        q.toLowerCase().includes('hetauda') || q.toLowerCase().includes('nepal')
+          ? q
+          : `${q}, Hetauda, Nepal`;
+
+      // Query Photon + Nominatim so Hetauda streets, chowks, and shops resolve reliably
+      const results: Array<{ display_name: string; lat: string; lon: string }> = [];
+      try {
+        const photonRes = await fetch(
+          `https://photon.komoot.io/api/?q=${encodeURIComponent(queryText)}&lat=27.4287&lon=85.0331&limit=6`
+        );
+        const pJson = await photonRes.json();
+        if (Array.isArray(pJson?.features)) {
+          for (const f of pJson.features) {
+            const coords = f?.geometry?.coordinates;
+            const props = f?.properties || {};
+            if (Array.isArray(coords) && coords.length >= 2) {
+              const label = [props.name, props.street, props.district, props.city || props.county, props.country]
+                .filter(Boolean)
+                .join(', ');
+              if (label) {
+                results.push({ display_name: label, lat: String(coords[1]), lon: String(coords[0]) });
+              }
+            }
           }
+        }
+      } catch {
+        // Fallback below
+      }
+
+      if (results.length === 0) {
+        const res = await fetch(
+          `https://nominatim.openstreetmap.org/search?format=json&limit=6&countrycodes=np&q=${encodeURIComponent(
+            queryText
+          )}`
+        );
+        const data = await res.json();
+        if (Array.isArray(data)) {
+          results.push(...data);
+        }
+      }
+
+      setSearchResults(results);
+      if (results.length > 0) {
+        const lat = Number(Number(results[0].lat).toFixed(6));
+        const lng = Number(Number(results[0].lon).toFixed(6));
+        if (Number.isFinite(lat) && Number.isFinite(lng)) {
+          onChange(lat, lng, results[0].display_name.split(',').slice(0, 3).join(',').trim());
+          mapInstanceRef.current?.setView([lat, lng], 18);
         }
       }
     } catch {
-      // Fall back to Google Places autocomplete if loaded
+      // Ignore network errors
     } finally {
       setSearchingPlace(false);
     }
   };
 
-  // Load Google Maps JS API once
+  const handleApplyPaste = async () => {
+    const parsed = parseCoordinatesOrGoogleMapsUrl(gmapsPaste);
+    if (!parsed) {
+      setPasteNotice('Could not read coordinates. Paste a Google Maps link or "27.4287, 85.0331".');
+      return;
+    }
+    const lat = Number(parsed.lat.toFixed(6));
+    const lng = Number(parsed.lng.toFixed(6));
+    setPasteNotice(`Pinned exact coordinates: ${lat}, ${lng}`);
+    const addr = await reverseGeocode(lat, lng);
+    onChange(lat, lng, addr);
+    mapInstanceRef.current?.setView([lat, lng], 19);
+  };
+
+  // Load Leaflet CSS & JS once and initialize interactive map
   useEffect(() => {
     if (typeof window === 'undefined') return;
 
-    window.gm_authFailure = () => {
-      setJsMapFailed(true);
-    };
+    const initLeaflet = () => {
+      const L = window.L;
+      if (!L || !mapContainerRef.current || mapInstanceRef.current) return;
 
-    const initGoogleMap = () => {
-      if (!mapContainerRef.current || !window.google?.maps) return;
-      try {
-        const center = { lat: safeLat, lng: safeLng };
-        const map = new window.google.maps.Map(mapContainerRef.current, {
-          center,
-          zoom: 16,
-          mapTypeControl: true,
-          streetViewControl: false,
-          fullscreenControl: true,
-        });
+      const map = L.map(mapContainerRef.current, {
+        center: [safeLat, safeLng],
+        zoom: 17,
+        maxZoom: 20,
+      });
 
-        const marker = new window.google.maps.Marker({
-          position: center,
-          map,
-          draggable: true,
-          title: 'Shop Pin Location',
-        });
+      const street = L.tileLayer(
+        'https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png',
+        { maxZoom: 20, attribution: 'OSM' }
+      );
+      const osmFallback = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+        maxZoom: 19,
+        attribution: 'OSM',
+      });
+      const sat = L.tileLayer(
+        'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
+        { maxZoom: 20, attribution: 'Esri Satellite' }
+      );
 
-        marker.addListener('dragend', () => {
-          const pos = marker.getPosition();
-          if (pos) {
-            onChange(Number(pos.lat().toFixed(6)), Number(pos.lng().toFixed(6)));
-          }
-        });
-
-        map.addListener('click', (e: any) => {
-          if (e.latLng) {
-            marker.setPosition(e.latLng);
-            onChange(
-              Number(e.latLng.lat().toFixed(6)),
-              Number(e.latLng.lng().toFixed(6))
-            );
-          }
-        });
-
-        if (searchInputRef.current && window.google.maps.places) {
-          const autocomplete = new window.google.maps.places.Autocomplete(
-            searchInputRef.current,
-            { componentRestrictions: { country: 'np' } }
-          );
-          autocomplete.addListener('place_changed', () => {
-            const place = autocomplete.getPlace();
-            if (place?.geometry?.location) {
-              const loc = place.geometry.location;
-              map.setCenter(loc);
-              map.setZoom(17);
-              marker.setPosition(loc);
-              onChange(
-                Number(loc.lat().toFixed(6)),
-                Number(loc.lng().toFixed(6)),
-                place.formatted_address || place.name
-              );
-            }
-          });
+      street.on('tileerror', () => {
+        if (!map.hasLayer(osmFallback) && !map.hasLayer(sat)) {
+          osmFallback.addTo(map);
         }
+      });
 
-        mapInstanceRef.current = map;
-        markerInstanceRef.current = marker;
-        setJsMapReady(true);
-      } catch {
-        setJsMapFailed(true);
-      }
+      street.addTo(map);
+      streetLayerRef.current = street;
+      satLayerRef.current = sat;
+
+      const pinIcon = L.divIcon({
+        className: '',
+        html: `<div style="width:28px;height:28px;border-radius:50% 50% 50% 0;background:#F26A1B;transform:rotate(-45deg);border:3px solid #fff;box-shadow:0 3px 10px rgba(0,0,0,0.4);display:flex;align-items:center;justify-content:center;"><div style="width:8px;height:8px;border-radius:50%;background:#fff;transform:rotate(45deg);"></div></div>`,
+        iconSize: [28, 28],
+        iconAnchor: [14, 28],
+      });
+
+      const marker = L.marker([safeLat, safeLng], { draggable: true, icon: pinIcon }).addTo(map);
+
+      marker.on('dragend', async () => {
+        const pos = marker.getLatLng();
+        if (pos) {
+          const lat = Number(pos.lat.toFixed(6));
+          const lng = Number(pos.lng.toFixed(6));
+          const addr = await reverseGeocode(lat, lng);
+          onChangeRef.current(lat, lng, addr);
+        }
+      });
+
+      map.on('click', async (e: any) => {
+        if (e.latlng) {
+          const lat = Number(e.latlng.lat.toFixed(6));
+          const lng = Number(e.latlng.lng.toFixed(6));
+          marker.setLatLng([lat, lng]);
+          const addr = await reverseGeocode(lat, lng);
+          onChangeRef.current(lat, lng, addr);
+        }
+      });
+
+      mapInstanceRef.current = map;
+      markerInstanceRef.current = marker;
+      setLeafletReady(true);
+
+      setTimeout(() => map.invalidateSize(), 120);
+      setTimeout(() => map.invalidateSize(), 400);
     };
 
-    if (window.google?.maps) {
-      initGoogleMap();
-      return;
+    let resizeObs: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined' && mapContainerRef.current) {
+      resizeObs = new ResizeObserver(() => {
+        mapInstanceRef.current?.invalidateSize();
+      });
+      resizeObs.observe(mapContainerRef.current);
     }
 
-    const existingScript = document.getElementById('gozi-google-maps-script');
+    if (!document.getElementById('gozi-leaflet-css')) {
+      const link = document.createElement('link');
+      link.id = 'gozi-leaflet-css';
+      link.rel = 'stylesheet';
+      link.href = 'https://unpkg.com/leaflet@1.9.4/dist/leaflet.css';
+      document.head.appendChild(link);
+    }
+
+    if (window.L) {
+      initLeaflet();
+      return () => {
+        mapInstanceRef.current?.remove();
+        mapInstanceRef.current = null;
+        markerInstanceRef.current = null;
+      };
+    }
+
+    const existingScript = document.getElementById('gozi-leaflet-js');
     if (existingScript) {
-      existingScript.addEventListener('load', initGoogleMap);
-      existingScript.addEventListener('error', () => setJsMapFailed(true));
-      return;
+      existingScript.addEventListener('load', initLeaflet);
+      return () => {
+        existingScript.removeEventListener('load', initLeaflet);
+        mapInstanceRef.current?.remove();
+        mapInstanceRef.current = null;
+        markerInstanceRef.current = null;
+      };
     }
 
     const script = document.createElement('script');
-    script.id = 'gozi-google-maps-script';
-    script.src = `https://maps.googleapis.com/maps/api/js?key=${GOOGLE_MAPS_API_KEY}&libraries=places`;
+    script.id = 'gozi-leaflet-js';
+    script.src = 'https://unpkg.com/leaflet@1.9.4/dist/leaflet.js';
     script.async = true;
-    script.defer = true;
-    script.onload = initGoogleMap;
-    script.onerror = () => setJsMapFailed(true);
+    script.onload = initLeaflet;
     document.head.appendChild(script);
+
+    return () => {
+      resizeObs?.disconnect();
+      mapInstanceRef.current?.remove();
+      mapInstanceRef.current = null;
+      markerInstanceRef.current = null;
+    };
   }, []);
 
-  // Sync marker position when coordinates change externally (presets / GPS / inputs)
+  const handlePinMapCenter = async () => {
+    const map = mapInstanceRef.current;
+    if (!map) return;
+    const center = map.getCenter();
+    if (!center) return;
+    const lat = Number(center.lat.toFixed(6));
+    const lng = Number(center.lng.toFixed(6));
+    markerInstanceRef.current?.setLatLng([lat, lng]);
+    const addr = await reverseGeocode(lat, lng);
+    onChange(lat, lng, addr);
+  };
+
+  // Sync marker position when coordinates change from inputs / presets / paste / GPS
   useEffect(() => {
-    if (mapInstanceRef.current && markerInstanceRef.current && window.google?.maps) {
-      const pos = new window.google.maps.LatLng(safeLat, safeLng);
-      markerInstanceRef.current.setPosition(pos);
-      mapInstanceRef.current.panTo(pos);
+    if (mapInstanceRef.current && markerInstanceRef.current) {
+      markerInstanceRef.current.setLatLng([safeLat, safeLng]);
+      mapInstanceRef.current.panTo([safeLat, safeLng]);
     }
   }, [safeLat, safeLng]);
+
+  // Switch between Street and Satellite tiles
+  useEffect(() => {
+    const map = mapInstanceRef.current;
+    const street = streetLayerRef.current;
+    const sat = satLayerRef.current;
+    if (!map || !street || !sat) return;
+    if (layerMode === 'satellite') {
+      if (map.hasLayer(street)) map.removeLayer(street);
+      if (!map.hasLayer(sat)) sat.addTo(map);
+    } else {
+      if (map.hasLayer(sat)) map.removeLayer(sat);
+      if (!map.hasLayer(street)) street.addTo(map);
+    }
+  }, [layerMode]);
 
   const handleUseCurrentLocation = () => {
     if (!navigator.geolocation) return;
     navigator.geolocation.getCurrentPosition(
-      (pos) => {
-        onChange(
-          Number(pos.coords.latitude.toFixed(6)),
-          Number(pos.coords.longitude.toFixed(6))
-        );
+      async (pos) => {
+        const lat = Number(pos.coords.latitude.toFixed(6));
+        const lng = Number(pos.coords.longitude.toFixed(6));
+        const addr = await reverseGeocode(lat, lng);
+        onChange(lat, lng, addr);
+        mapInstanceRef.current?.setView([lat, lng], 18);
       },
       () => {},
       { enableHighAccuracy: true, timeout: 6000 }
@@ -200,10 +374,19 @@ export const ShopMapPicker: React.FC<ShopMapPickerProps> = ({
         <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-700">
           <MapPin size={15} className="text-[#F26A1B]" />
           <span>
-            Google Maps Pin: {safeLat.toFixed(5)}, {safeLng.toFixed(5)}
+            Exact Shop Pin: {safeLat.toFixed(6)}, {safeLng.toFixed(6)}
+            {resolvingAddress ? ' (updating address...)' : ''}
           </span>
         </div>
         <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setLayerMode((m) => (m === 'street' ? 'satellite' : 'street'))}
+            className="inline-flex items-center gap-1 text-xs font-semibold text-slate-700 bg-slate-100 px-2.5 py-1.5 rounded-lg border border-slate-200 hover:bg-slate-200"
+          >
+            <Layers size={12} />
+            {layerMode === 'street' ? 'Satellite View' : 'Street View'}
+          </button>
           <button
             type="button"
             onClick={handleUseCurrentLocation}
@@ -219,17 +402,44 @@ export const ShopMapPicker: React.FC<ShopMapPickerProps> = ({
             className="inline-flex items-center gap-1 text-xs font-semibold text-blue-700 bg-blue-50 px-2.5 py-1.5 rounded-lg border border-blue-200 hover:bg-blue-100"
           >
             <ExternalLink size={12} />
-            Open Google Maps
+            Verify in Google Maps
           </a>
         </div>
       </div>
 
+      {/* Paste Google Maps Link or Exact Coordinates */}
+      <div className="p-2.5 rounded-xl bg-amber-50/70 border border-amber-200 space-y-1.5">
+        <div className="flex gap-2">
+          <div className="relative flex-1">
+            <Link2 size={14} className="absolute left-3 top-2.5 text-amber-700" />
+            <input
+              type="text"
+              value={gmapsPaste}
+              onChange={(e) => {
+                setGmapsPaste(e.target.value);
+                setPasteNotice(null);
+              }}
+              placeholder="Paste Google Maps URL or exact coordinates (e.g. 27.428712, 85.033145)..."
+              className="w-full pl-9 pr-3 py-1.5 border border-amber-200 rounded-lg text-xs bg-white"
+            />
+          </div>
+          <button
+            type="button"
+            onClick={handleApplyPaste}
+            className="px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold shrink-0"
+          >
+            Pin Exact Coords
+          </button>
+        </div>
+        {pasteNotice && <p className="text-[11px] font-semibold text-amber-900">{pasteNotice}</p>}
+      </div>
+
+      {/* Search Place / Landmark */}
       <div className="space-y-2">
         <div className="flex gap-2">
           <div className="relative flex-1">
             <Search size={14} className="absolute left-3 top-2.5 text-slate-400" />
             <input
-              ref={searchInputRef}
               type="text"
               value={placeQuery}
               onChange={(e) => setPlaceQuery(e.target.value)}
@@ -239,7 +449,7 @@ export const ShopMapPicker: React.FC<ShopMapPickerProps> = ({
                   handleSearchPlace();
                 }
               }}
-              placeholder="Search shop or landmark in Hetauda (e.g. School Road, Main Road)..."
+              placeholder="Search landmark in Hetauda (e.g. School Road, Main Road, Bus Park)..."
               className="w-full pl-9 pr-3 py-2 border border-gray-200 rounded-xl text-xs bg-white"
             />
           </div>
@@ -249,7 +459,7 @@ export const ShopMapPicker: React.FC<ShopMapPickerProps> = ({
             disabled={searchingPlace}
             className="px-3.5 py-2 rounded-xl bg-slate-900 text-white text-xs font-bold shrink-0 hover:bg-slate-800 disabled:opacity-50"
           >
-            {searchingPlace ? 'Searching...' : 'Find Pin'}
+            {searchingPlace ? 'Searching...' : 'Find Area'}
           </button>
         </div>
 
@@ -263,6 +473,7 @@ export const ShopMapPicker: React.FC<ShopMapPickerProps> = ({
                   const lat = Number(Number(res.lat).toFixed(6));
                   const lng = Number(Number(res.lon).toFixed(6));
                   onChange(lat, lng, res.display_name.split(',').slice(0, 3).join(',').trim());
+                  mapInstanceRef.current?.setView([lat, lng], 18);
                   setSearchResults([]);
                 }}
                 className="w-full text-left px-3 py-2 text-xs hover:bg-emerald-50 text-slate-700 font-medium"
@@ -279,7 +490,10 @@ export const ShopMapPicker: React.FC<ShopMapPickerProps> = ({
           <button
             key={preset.label}
             type="button"
-            onClick={() => onChange(preset.lat, preset.lng, preset.label)}
+            onClick={() => {
+              onChange(preset.lat, preset.lng, preset.label);
+              mapInstanceRef.current?.setView([preset.lat, preset.lng], 17);
+            }}
             className="text-[11px] font-semibold px-2.5 py-1 rounded-lg bg-white border border-gray-200 hover:border-[#25A689] text-slate-700 transition-colors"
           >
             {preset.label}
@@ -287,22 +501,29 @@ export const ShopMapPicker: React.FC<ShopMapPickerProps> = ({
         ))}
       </div>
 
-      <div className="w-full h-64 rounded-2xl overflow-hidden border border-slate-200 bg-slate-100 relative">
-        {!jsMapFailed ? (
-          <div ref={mapContainerRef} className="w-full h-full" />
-        ) : (
-          <iframe
-            title="Google Maps Shop Location"
-            src={`https://maps.google.com/maps?q=${safeLat},${safeLng}&z=16&output=embed`}
-            className="w-full h-full border-0"
-            loading="lazy"
-            referrerPolicy="no-referrer-when-downgrade"
-          />
-        )}
-        {!jsMapFailed && jsMapReady && (
-          <div className="absolute bottom-2 left-2 bg-slate-900/80 text-white text-[11px] font-medium px-2.5 py-1 rounded-lg pointer-events-none">
-            Click anywhere on Google Maps or drag the pin
-          </div>
+      {/* Interactive Click-and-Drag Map with Center Crosshair Pin Button */}
+      <div className="w-full h-80 rounded-2xl overflow-hidden border border-slate-200 bg-slate-100 relative">
+        <div ref={mapContainerRef} className="w-full h-full z-0" />
+        {leafletReady && (
+          <>
+            <div className="pointer-events-none absolute inset-0 z-[450] flex items-center justify-center">
+              <div className="w-6 h-6 rounded-full border-2 border-[#F26A1B]/80 bg-white/25 flex items-center justify-center shadow">
+                <div className="w-1.5 h-1.5 rounded-full bg-[#F26A1B]" />
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={handlePinMapCenter}
+              className="absolute top-2.5 right-2.5 z-[500] inline-flex items-center gap-1.5 bg-[#0F766E] hover:bg-[#115E59] text-white text-xs font-bold px-3 py-1.5 rounded-xl shadow-lg"
+            >
+              <Crosshair size={13} />
+              <span>Drop Pin at Center</span>
+            </button>
+            <div className="absolute bottom-2 left-2 z-[500] bg-slate-900/85 text-white text-[11px] font-medium px-2.5 py-1 rounded-lg pointer-events-none inline-flex items-center gap-1.5">
+              <Crosshair size={12} className="text-[#F26A1B]" />
+              <span>Click map, drag orange pin, or align center target and click Drop Pin at Center</span>
+            </div>
+          </>
         )}
       </div>
     </div>

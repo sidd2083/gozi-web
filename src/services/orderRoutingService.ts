@@ -1,6 +1,7 @@
 import {
   collection,
   doc,
+  getDoc,
   getDocs,
   query,
   runTransaction,
@@ -9,6 +10,45 @@ import {
 } from 'firebase/firestore';
 import { db } from '@/lib/firebase';
 import { sendExpoPush } from '@/services/pushService';
+
+async function dispatchExpoPushFast(
+  payload: Parameters<typeof sendExpoPush>[0]
+): Promise<void> {
+  try {
+    await Promise.race([
+      sendExpoPush(payload),
+      new Promise<number>((resolve) => setTimeout(() => resolve(0), 2500)),
+    ]);
+  } catch {
+    // non-fatal
+  }
+}
+
+async function notifyCustomerOrderEvent(
+  customerUserId: string | undefined,
+  title: string,
+  body: string,
+  data: Record<string, unknown>
+): Promise<void> {
+  if (!customerUserId) return;
+  try {
+    const userSnap = await getDoc(doc(db, 'users', customerUserId));
+    if (!userSnap.exists()) return;
+    const u = userSnap.data() as any;
+    const tok = u?.expoPushToken || u?.fcmToken;
+    if (!tok) return;
+    await dispatchExpoPushFast({
+      tokens: [tok],
+      title,
+      body,
+      channelId: 'gozi_customer_orders_v3',
+      priority: 'high',
+      data,
+    });
+  } catch {
+    // non-fatal
+  }
+}
 import { calculateDistanceKm, toSafeNumber, toSafePositiveInt } from '@/lib/numberUtils';
 import {
   assertValidSubOrderTransition,
@@ -861,14 +901,14 @@ export async function rejectSubOrderTx(
   }
 
   if (fallbackShopToken) {
-    void sendExpoPush({
+    await dispatchExpoPushFast({
       tokens: [fallbackShopToken],
       title: `NEW GOZI ORDER: #${fallbackSubNumber}`,
       body: 'Urgent reassigned order waiting for acceptance! Tap to accept now.',
-      channelId: 'gozi_shop_orders_alarm_v2',
+      channelId: 'gozi_shop_orders_alarm_v3',
       priority: 'high',
       data: { orderId: parentIdForSync, subOrderNumber: fallbackSubNumber, type: 'NEW_SUB_ORDER' },
-    }).catch(() => {});
+    });
   }
 
   return { reassignedToShopName: reassignedName };
@@ -1287,14 +1327,14 @@ export async function adminReassignSubOrderToShopTx(params: {
   }
 
   if (targetShopToken) {
-    void sendExpoPush({
+    await dispatchExpoPushFast({
       tokens: [targetShopToken],
       title: `NEW GOZI ORDER: #${targetSubNumber}`,
       body: 'Admin manually assigned this order to your shop. Tap to accept now.',
-      channelId: 'gozi_shop_orders_alarm_v2',
+      channelId: 'gozi_shop_orders_alarm_v3',
       priority: 'high',
       data: { orderId: parentIdForSync, subOrderNumber: targetSubNumber, type: 'NEW_SUB_ORDER' },
-    }).catch(() => {});
+    });
   }
 }
 
@@ -1570,14 +1610,14 @@ export async function adminManualAssignWholeOrderToShopTx(params: {
   });
 
   if (targetShopToken) {
-    void sendExpoPush({
+    await dispatchExpoPushFast({
       tokens: [targetShopToken],
       title: `NEW GOZI ORDER: #${assignedSubNum}`,
       body: 'Urgent order manually assigned to your shop by Admin. Tap to accept!',
-      channelId: 'gozi_shop_orders_alarm_v2',
+      channelId: 'gozi_shop_orders_alarm_v3',
       priority: 'high',
       data: { orderId: params.orderId, subOrderNumber: assignedSubNum, type: 'NEW_SUB_ORDER' },
-    }).catch(() => {});
+    });
   }
 
   return { shopName: assignedShopName, subOrderNumber: assignedSubNum };
@@ -1939,6 +1979,7 @@ export async function adminApproveAndRouteOrderTx(
   let createdSubCount = 0;
   let assignedShopTokens: Array<string | undefined> = [];
   let parentOrderNum = orderId;
+  let customerUserId = '';
 
   await runTransaction(db, async (tx) => {
     const orderRef = doc(db, 'orders', orderId);
@@ -1946,6 +1987,7 @@ export async function adminApproveAndRouteOrderTx(
     if (!orderSnap.exists()) throw new Error('Order not found.');
     const order = { id: orderSnap.id, ...(orderSnap.data() as Omit<Order, 'id'>) } as Order;
     parentOrderNum = order.orderNumber || orderId;
+    customerUserId = order.userId || '';
 
     if (order.status !== 'pending_admin_approval' || order.adminApprovalStatus === 'APPROVED') {
       throw new Error(`Order #${order.orderNumber} is already processed (${order.status}).`);
@@ -2218,16 +2260,24 @@ export async function adminApproveAndRouteOrderTx(
     createdSubCount = subOrderDocs.length;
   });
 
-  if (assignedShopTokens.length > 0) {
-    void sendExpoPush({
-      tokens: assignedShopTokens,
-      title: `NEW GOZI ORDER: #${parentOrderNum}`,
-      body: 'An approved order is waiting for shop acceptance. Tap to accept now.',
-      channelId: 'gozi_shop_orders_alarm_v2',
-      priority: 'high',
-      data: { orderId, orderNumber: parentOrderNum, type: 'NEW_SUB_ORDER' },
-    }).catch(() => {});
-  }
+  await Promise.all([
+    assignedShopTokens.length > 0
+      ? dispatchExpoPushFast({
+          tokens: assignedShopTokens,
+          title: `NEW GOZI ORDER: #${parentOrderNum}`,
+          body: 'An approved order is waiting for shop acceptance. Tap to accept now.',
+          channelId: 'gozi_shop_orders_alarm_v3',
+          priority: 'high',
+          data: { orderId, orderNumber: parentOrderNum, type: 'NEW_SUB_ORDER' },
+        })
+      : Promise.resolve(),
+    notifyCustomerOrderEvent(
+      customerUserId,
+      `Order Approved: #${parentOrderNum}`,
+      'Gozi has approved your order and sent it to partner shops for packing.',
+      { orderId, orderNumber: parentOrderNum, type: 'ORDER_APPROVED' }
+    ),
+  ]);
 
   return { shopNames: assignedShopNames, subOrderCount: createdSubCount };
 }
@@ -2579,11 +2629,11 @@ export async function assignRiderToClusterOrderTx(
   });
 
   if (assignedRiderToken) {
-    void sendExpoPush({
+    await dispatchExpoPushFast({
       tokens: [assignedRiderToken],
       title: `New Delivery Assigned: #${assignedOrderNum}`,
       body: `Pickup at ${assignedFirstShop}. Open Gozi Rider and tap READY.`,
-      channelId: 'gozi_rider_orders_alarm_v2',
+      channelId: 'gozi_rider_orders_alarm_v3',
       priority: 'high',
       data: { orderId: parentOrderId, type: 'RIDER_ASSIGNED' },
     });
@@ -2754,6 +2804,7 @@ export async function approveOrderAndDiscoverShopsTx(
   let shopCount = 0;
   let assignedShopTokens: Array<string | undefined> = [];
   let parentOrderNum = orderId;
+  let customerUserId = '';
 
   await runTransaction(db, async (tx) => {
     const orderRef = doc(db, 'orders', orderId);
@@ -2761,6 +2812,7 @@ export async function approveOrderAndDiscoverShopsTx(
     if (!orderSnap.exists()) throw new Error('Order not found');
     const order = { id: orderSnap.id, ...(orderSnap.data() as Omit<Order, 'id'>) } as Order;
     parentOrderNum = order.orderNumber || orderId;
+    customerUserId = order.userId || '';
 
     if (order.status !== 'pending_admin_approval') {
       throw new Error(`Order #${order.orderNumber} is already ${order.status}.`);
@@ -2921,16 +2973,24 @@ export async function approveOrderAndDiscoverShopsTx(
     });
   });
 
-  if (assignedShopTokens.length > 0) {
-    void sendExpoPush({
-      tokens: assignedShopTokens,
-      title: `NEW GOZI ORDER: #${parentOrderNum}`,
-      body: 'An approved order is waiting for shop acceptance. Tap to accept now.',
-      channelId: 'gozi_shop_orders_alarm_v2',
-      priority: 'high',
-      data: { orderId, orderNumber: parentOrderNum, type: 'NEW_SUB_ORDER' },
-    }).catch(() => {});
-  }
+  await Promise.all([
+    assignedShopTokens.length > 0
+      ? dispatchExpoPushFast({
+          tokens: assignedShopTokens,
+          title: `NEW GOZI ORDER: #${parentOrderNum}`,
+          body: 'An approved order is waiting for shop acceptance. Tap to accept now.',
+          channelId: 'gozi_shop_orders_alarm_v3',
+          priority: 'high',
+          data: { orderId, orderNumber: parentOrderNum, type: 'NEW_SUB_ORDER' },
+        })
+      : Promise.resolve(),
+    notifyCustomerOrderEvent(
+      customerUserId,
+      `Order Approved: #${parentOrderNum}`,
+      'Gozi has approved your order and sent it to partner shops for packing.',
+      { orderId, orderNumber: parentOrderNum, type: 'ORDER_APPROVED' }
+    ),
+  ]);
 
   return { shopCount };
 }

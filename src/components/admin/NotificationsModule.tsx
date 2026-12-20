@@ -96,9 +96,9 @@ export const NotificationsModule: React.FC = () => {
         priority: priority === 'LOUD_ALARM' ? 'high' : 'normal',
         channelId:
           target === 'SHOPS'
-            ? 'gozi_shop_orders_alarm_v2'
+            ? 'gozi_shop_orders_alarm_v3'
             : target === 'RIDERS'
-              ? 'gozi_rider_orders_alarm_v2'
+              ? 'gozi_rider_orders_alarm_v3'
               : 'default',
       });
       const sent = pushRes.sent;
@@ -118,6 +118,8 @@ export const NotificationsModule: React.FC = () => {
 
       if (uniqueTokens.length === 0) {
         setStatusMsg(`Announcement saved. 0 devices have registered push tokens for ${target} yet (open the mobile app & allow notifications first).`);
+      } else if (pushRes.errors.length > 0 && sent === 0) {
+        setStatusMsg(`Push failed for ${target}: ${pushRes.errors.slice(0, 2).join(' | ')}`);
       } else if (pushRes.errors.length > 0 && sent === 0) {
         setErrorMsg(`Saved in-app, but Expo Push failed (${pushRes.errors[0]}). Upload Firebase FCM V1 key in EAS Credentials for closed-app delivery.`);
       } else {

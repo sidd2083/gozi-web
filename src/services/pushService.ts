@@ -28,6 +28,8 @@ export async function sendExpoPushDetailed(
   if (uniqueTokens.length === 0) return { sent: 0, total: 0, errors: [] };
 
   const isLoudAlarm =
+    payload.channelId === 'gozi_shop_orders_alarm_v3' ||
+    payload.channelId === 'gozi_rider_orders_alarm_v3' ||
     payload.channelId === 'gozi_shop_orders_alarm_v2' ||
     payload.channelId === 'gozi_rider_orders_alarm_v2' ||
     payload.channelId === 'gozi_shop_orders_loud' ||
@@ -48,20 +50,31 @@ export async function sendExpoPushDetailed(
 
   try {
     if (typeof window !== 'undefined') {
-      const res = await fetch('/api/push', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ messages }),
-      });
-      const json = await res.json().catch(() => ({}));
-      return {
-        sent: Number(json?.sent || 0),
-        total: uniqueTokens.length,
-        errors: Array.isArray(json?.errors) ? json.errors : [],
-      };
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 5000);
+      try {
+        const res = await fetch('/api/push', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ messages }),
+          signal: controller.signal,
+        });
+        const json = await res.json().catch(() => ({}));
+        return {
+          sent: Number(json?.sent || 0),
+          total: uniqueTokens.length,
+          errors: Array.isArray(json?.errors)
+            ? json.errors
+            : json?.error
+              ? [String(json.error)]
+              : [],
+        };
+      } finally {
+        clearTimeout(timer);
+      }
     }
 
-    const res = await fetch('https://exp.host/--/api/v2/push/send', {
+    const res = await fetch('https://api.expo.dev/v2/push/send', {
       method: 'POST',
       headers: {
         Accept: 'application/json',

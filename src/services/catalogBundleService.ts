@@ -1,14 +1,16 @@
 import { collection, doc, getDoc, getDocs, increment, setDoc, updateDoc } from 'firebase/firestore';
 import { db } from '@/lib/firebase';
-import { Category, Product, StoreSection } from '@/types';
+import { Product, StoreSection } from '@/types';
+
+const MAX_CHUNK_JSON_BYTES = 260_000;
 
 /**
- * Publishes a single compact `settings/catalogBundle` document and increments
- * `settings/appConfig.catalogVersion`.
+ * Publishes sharded catalog snapshots (`settings/catalogMeta` + `settings/catalogChunk_N`)
+ * and increments `settings/appConfig.catalogVersion`.
  *
- * Consumer & Partner mobile apps read this SINGLE document whenever `catalogVersion`
- * changes, slashing per-user Firestore reads from 200+ docs down to 1 doc read
- * (supporting 10,000+ daily users well inside Firebase quotas).
+ * Consumer & Partner apps fetch `settings/catalogMeta` (~8-15 KB, text-only catalog)
+ * FIRST so all categories and products appear immediately (< 100ms), then fetch
+ * image chunks in parallel and cache each chunk independently under Android SQLite limits.
  */
 export async function bumpCatalogVersionAndPublishBundle(): Promise<void> {
   const nowIso = new Date().toISOString();
@@ -38,15 +40,21 @@ export async function publishCatalogBundleOnly(): Promise<void> {
     ]);
 
     const version = Number(cfgSnap.data()?.catalogVersion || 1);
+    const nowIso = new Date().toISOString();
 
     const sections = secsSnap.docs
       .map((d) => ({ id: d.id, ...(d.data() as Omit<StoreSection, 'id'>) }))
       .filter((s) => s.isActive !== false)
       .sort((a, b) => (a.displayOrder ?? 999) - (b.displayOrder ?? 999));
 
+    const catImagesFull: Record<string, string> = {};
     const categories = catsSnap.docs
       .map((d) => {
         const raw = d.data() as any;
+        const img = typeof raw.imageUrl === 'string' ? raw.imageUrl : '';
+        if (img && img.startsWith('data:')) {
+          catImagesFull[d.id] = img;
+        }
         return {
           id: d.id,
           name: raw.name || '',
@@ -54,7 +62,8 @@ export async function publishCatalogBundleOnly(): Promise<void> {
           sectionId: raw.sectionId || '',
           sectionName: raw.sectionName || raw.department || 'Grocery & Kitchen',
           department: raw.department || raw.sectionName || 'Grocery & Kitchen',
-          imageUrl: raw.imageUrl || '',
+          // Keep https URLs inline; inline base64 images are stored in catalogChunk_*
+          imageUrl: img.startsWith('data:') ? '' : img,
           subCategories: Array.isArray(raw.subCategories) ? raw.subCategories : [],
           displayOrder: raw.displayOrder ?? raw.priorityOrder ?? 0,
           isActive: raw.isActive !== false,
@@ -63,6 +72,7 @@ export async function publishCatalogBundleOnly(): Promise<void> {
       .filter((c) => c.isActive !== false)
       .sort((a, b) => (a.displayOrder || 0) - (b.displayOrder || 0));
 
+    const prodImagesFull: Record<string, string[]> = {};
     const products = prodsSnap.docs
       .map((d) => {
         const raw = d.data() as any;
@@ -72,6 +82,10 @@ export async function publishCatalogBundleOnly(): Promise<void> {
             : raw.imageUrl
               ? [raw.imageUrl]
               : [];
+        const hasDataUri = imgs.some((u: any) => typeof u === 'string' && u.startsWith('data:'));
+        if (hasDataUri) {
+          prodImagesFull[d.id] = imgs.filter((u: any) => typeof u === 'string' && u.length > 0);
+        }
         return {
           id: d.id,
           name: raw.name || '',
@@ -87,7 +101,7 @@ export async function publishCatalogBundleOnly(): Promise<void> {
           sellingPrice: Number(raw.sellingPrice) || 0,
           costPrice: Number(raw.costPrice) || 0,
           discountPercent: Number(raw.discountPercent) || 0,
-          images: imgs,
+          images: hasDataUri ? [] : imgs,
           inStock: raw.inStock !== false,
           isHidden: Boolean(raw.isHidden),
           isTrending: Boolean(raw.isTrending),
@@ -100,20 +114,70 @@ export async function publishCatalogBundleOnly(): Promise<void> {
       .filter((p) => !p.isHidden)
       .sort((a, b) => ((b as any).feedPriority ?? 50) - ((a as any).feedPriority ?? 50));
 
-    const payload = {
+    // Pack base64 image entries into <= 260 KB Firestore chunks
+    const chunks: Array<{
+      catalogVersion: number;
+      catImages: Record<string, string>;
+      prodImages: Record<string, string[]>;
+      updatedAt: string;
+    }> = [];
+
+    let curCat: Record<string, string> = {};
+    let curProd: Record<string, string[]> = {};
+    let curBytes = 80;
+
+    const flushChunk = () => {
+      if (Object.keys(curCat).length === 0 && Object.keys(curProd).length === 0) return;
+      chunks.push({
+        catalogVersion: version,
+        catImages: curCat,
+        prodImages: curProd,
+        updatedAt: nowIso,
+      });
+      curCat = {};
+      curProd = {};
+      curBytes = 80;
+    };
+
+    for (const [id, dataUrl] of Object.entries(catImagesFull)) {
+      const entrySize = id.length + dataUrl.length + 12;
+      if (curBytes > 80 && curBytes + entrySize > MAX_CHUNK_JSON_BYTES) {
+        flushChunk();
+      }
+      curCat[id] = dataUrl;
+      curBytes += entrySize;
+    }
+
+    for (const [id, arr] of Object.entries(prodImagesFull)) {
+      const entrySize = id.length + JSON.stringify(arr).length + 12;
+      if (curBytes > 80 && curBytes + entrySize > MAX_CHUNK_JSON_BYTES) {
+        flushChunk();
+      }
+      curProd[id] = arr;
+      curBytes += entrySize;
+    }
+    flushChunk();
+
+    // Write image chunks first so catalogMeta's chunkCount always resolves cleanly
+    await Promise.all(
+      chunks.map((chunkPayload, idx) =>
+        setDoc(doc(db, 'settings', `catalogChunk_${idx}`), chunkPayload)
+      )
+    );
+
+    const metaPayload = {
       catalogVersion: version,
+      chunkCount: chunks.length,
       sections,
       categories,
       products,
-      updatedAt: new Date().toISOString(),
+      updatedAt: nowIso,
     };
 
-    // Guard against Firestore 1MB doc limit
-    const approxBytes = JSON.stringify(payload).length;
-    if (approxBytes < 900_000) {
-      await setDoc(doc(db, 'settings', 'catalogBundle'), payload);
+    if (JSON.stringify(metaPayload).length < 900_000) {
+      await setDoc(doc(db, 'settings', 'catalogMeta'), metaPayload);
     }
   } catch (err) {
-    console.warn('[Gozi CatalogBundle] Bundle publish skipped:', err);
+    console.warn('[CatalogBundle] Failed to publish catalog shards:', err);
   }
 }

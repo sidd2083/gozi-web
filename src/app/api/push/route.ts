@@ -1,5 +1,62 @@
 import { NextRequest, NextResponse } from 'next/server';
 
+const EXPO_PUSH_ENDPOINT = 'https://api.expo.dev/v2/push/send';
+
+async function sendChunkToExpo(chunk: any[]) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 6000);
+  try {
+    const res = await fetch(EXPO_PUSH_ENDPOINT, {
+      method: 'POST',
+      headers: {
+        Accept: 'application/json',
+        'Accept-encoding': 'gzip, deflate',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(chunk),
+      signal: controller.signal,
+    });
+    const json = await res.json().catch(() => null);
+    return { res, json };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function collectTickets(
+  chunkLen: number,
+  resOk: boolean,
+  status: number,
+  json: any,
+  errors: string[]
+): number {
+  if (!resOk) {
+    const expoErrMsg = Array.isArray(json?.errors)
+      ? json.errors.map((e: any) => e?.message || e?.code).filter(Boolean).join('; ')
+      : '';
+    errors.push(expoErrMsg || `Expo push status ${status}`);
+    return 0;
+  }
+  if (Array.isArray(json?.data)) {
+    let okCount = 0;
+    for (const t of json.data) {
+      if (t?.status === 'ok') okCount += 1;
+      else if (t?.status === 'error') {
+        errors.push(t?.message || t?.details?.error || 'Push ticket error');
+      }
+    }
+    return okCount;
+  }
+  if (json?.data && typeof json.data === 'object') {
+    if (json.data.status === 'ok') return 1;
+    if (json.data.status === 'error') {
+      errors.push(json.data.message || json.data.details?.error || 'Push ticket error');
+      return 0;
+    }
+  }
+  return chunkLen;
+}
+
 export async function POST(req: NextRequest) {
   try {
     const body = await req.json();
@@ -11,7 +68,7 @@ export async function POST(req: NextRequest) {
     );
 
     if (valid.length === 0) {
-      return NextResponse.json({ ok: true, sent: 0 });
+      return NextResponse.json({ ok: true, sent: 0, errors: [] });
     }
 
     let sent = 0;
@@ -19,28 +76,35 @@ export async function POST(req: NextRequest) {
 
     for (let i = 0; i < valid.length; i += 100) {
       const chunk = valid.slice(i, i + 100);
-      const res = await fetch('https://exp.host/--/api/v2/push/send', {
-        method: 'POST',
-        headers: {
-          Accept: 'application/json',
-          'Accept-encoding': 'gzip, deflate',
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify(chunk),
-      });
-      const json = await res.json().catch(() => null);
-      if (!res.ok) {
-        errors.push(`Expo push status ${res.status}`);
-      } else if (Array.isArray(json?.data)) {
-        const okCount = json.data.filter((t: any) => t?.status === 'ok').length;
-        sent += okCount;
-        json.data.forEach((t: any) => {
-          if (t?.status === 'error') {
-            errors.push(t?.message || t?.details?.error || 'Push ticket error');
+      const { res, json } = await sendChunkToExpo(chunk);
+
+      // Expo rejects batches containing tokens from multiple Expo projects
+      // (e.g. Gozi Rider + Gozi Shop + Gozi Consumer together) with HTTP 400
+      // PUSH_TOO_MANY_EXPERIENCE_IDS. Split into parallel single-message calls.
+      const isMixedExperienceIds =
+        res.status === 400 &&
+        chunk.length > 1 &&
+        JSON.stringify(json || {}).includes('PUSH_TOO_MANY_EXPERIENCE_IDS');
+
+      if (isMixedExperienceIds) {
+        const singles = await Promise.allSettled(
+          chunk.map((msg: any) => sendChunkToExpo([msg]))
+        );
+        for (const outcome of singles) {
+          if (outcome.status === 'fulfilled') {
+            sent += collectTickets(
+              1,
+              outcome.value.res.ok,
+              outcome.value.res.status,
+              outcome.value.json,
+              errors
+            );
+          } else {
+            errors.push(outcome.reason?.message || 'Single push dispatch error');
           }
-        });
+        }
       } else {
-        sent += chunk.length;
+        sent += collectTickets(chunk.length, res.ok, res.status, json, errors);
       }
     }
 

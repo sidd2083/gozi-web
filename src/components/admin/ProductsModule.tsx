@@ -33,6 +33,7 @@ import { db } from '@/lib/firebase';
 import { Product, StoreSection, Category } from '@/types';
 import { uploadImageDirect } from '@/services/uploadService';
 import { getNextProductNumber } from '@/services/counterService';
+import { bumpCatalogVersionAndPublishBundle } from '@/services/catalogBundleService';
 
 export const ProductsModule: React.FC = () => {
   const [products, setProducts] = useState<Product[]>([]);
@@ -338,10 +339,8 @@ export const ProductsModule: React.FC = () => {
       }
       await batch.commit();
 
-      // Bump catalogVersion so mobile app cache invalidates
-      await updateDoc(doc(db, 'settings', 'appConfig'), {
-        catalogVersion: increment(1),
-      });
+      // Bump catalogVersion & publish 1-read catalogBundle
+      await bumpCatalogVersionAndPublishBundle();
 
       setIsSeeding(false);
     } catch (err) {
@@ -390,10 +389,8 @@ export const ProductsModule: React.FC = () => {
       inStock: newStock,
       updatedAt: new Date().toISOString(),
     });
-    // Auto-increment catalogVersion so mobile app cache updates instantly
-    await updateDoc(doc(db, 'settings', 'appConfig'), {
-      catalogVersion: increment(1),
-    });
+    // Auto-increment catalogVersion & publish 1-read catalogBundle
+    await bumpCatalogVersionAndPublishBundle();
   };
 
   // Open Form to Add
@@ -562,10 +559,8 @@ export const ProductsModule: React.FC = () => {
         }
       }
 
-      // Bump catalogVersion
-      await updateDoc(doc(db, 'settings', 'appConfig'), {
-        catalogVersion: increment(1),
-      });
+      // Bump catalogVersion & publish 1-read catalogBundle
+      await bumpCatalogVersionAndPublishBundle();
 
       setShowProductModal(false);
       setIsSaving(false);
@@ -862,9 +857,7 @@ export const ProductsModule: React.FC = () => {
                             onClick={async () => {
                               if (confirm(`Delete product "${p.name}"?`)) {
                                 await deleteDoc(doc(db, 'products', p.id));
-                                await updateDoc(doc(db, 'settings', 'appConfig'), {
-                                  catalogVersion: increment(1),
-                                });
+                                await bumpCatalogVersionAndPublishBundle();
                               }
                             }}
                             className="p-1.5 rounded-lg text-gray-300 hover:text-red-600 hover:bg-red-50 transition"

@@ -18,6 +18,7 @@ import {
 import {
   collection,
   doc,
+  getDoc,
   limit,
   onSnapshot,
   orderBy,
@@ -27,6 +28,7 @@ import {
 } from 'firebase/firestore';
 import { db } from '@/lib/firebase';
 import { evaluateShopAvailability } from '@/lib/orderStateMachine';
+import { publishCatalogBundleOnly } from '@/services/catalogBundleService';
 import { AppConfig, AuditLogEntry, DailyAnalytics, Order, Shop, SubOrder } from '@/types';
 
 interface OverviewModuleProps {
@@ -60,7 +62,17 @@ export const OverviewModule: React.FC<OverviewModuleProps> = ({
   useEffect(() => {
     const unsub = onSnapshot(doc(db, 'settings', 'appConfig'), (snap) => {
       if (snap.exists()) {
-        setAppConfig(snap.data() as AppConfig);
+        const cfg = snap.data() as AppConfig;
+        setAppConfig(cfg);
+        // Ensure 1-read catalogBundle exists for mobile apps
+        getDoc(doc(db, 'settings', 'catalogBundle'))
+          .then((bundleSnap) => {
+            const bVer = Number(bundleSnap.data()?.catalogVersion || 0);
+            if (!bundleSnap.exists() || bVer !== Number(cfg.catalogVersion || 1)) {
+              void publishCatalogBundleOnly();
+            }
+          })
+          .catch(() => {});
       } else {
         const initialConfig: AppConfig = {
           deliveryFee: 30,

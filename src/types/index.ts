@@ -315,11 +315,22 @@ export interface Rider {
   lng?: number;
   lastLocationAt?: string;
   fcmToken?: string;
+  expoPushToken?: string;
+  pushTokenUpdatedAt?: string;
   lastLoginAt?: string;
   
   // Performance & Cash Ledger
   todayDeliveries: number;
   todayEarnings: number;
+  goalDate?: string;
+  goalWindowClosedDate?: string;
+  goalHistory?: Record<string, {
+    date: string;
+    completed: number;
+    target: number;
+    status: 'COMPLETED' | 'MISSED';
+    leftBy: number;
+  }>;
   totalDeliveries: number;
   unpaidBalance: number; // Current unpaid balance due to rider in Rs.
   totalEarnings: number; // Lifetime total earnings

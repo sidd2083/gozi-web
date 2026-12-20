@@ -151,6 +151,7 @@ service cloud.firestore {
                  'temporaryClosedUntil',
                  'shopStock',
                  'expoPushToken',
+                 'pushTokenUpdatedAt',
                  'updatedAt'
                ]) &&
              (!('isAcceptingOrders' in data) || data.isAcceptingOrders is bool) &&
@@ -159,6 +160,7 @@ service cloud.firestore {
              isValidOptionalString(data, 'temporaryClosedReason', 0, 200) &&
              isValidOptionalString(data, 'updatedAt', 1, 64) &&
              (!('expoPushToken' in data) || data.expoPushToken == null || validStringLength(data.expoPushToken, 0, 512)) &&
+             isValidOptionalStringOrNull(data, 'pushTokenUpdatedAt', 0, 64) &&
              (!('shopStock' in data) || data.shopStock is map);
     }
 
@@ -309,6 +311,7 @@ service cloud.firestore {
                  'lng',
                  'fcmToken',
                  'expoPushToken',
+                 'pushTokenUpdatedAt',
                  'lastLocationAt',
                  'lastLoginAt',
                  'lastDeliveryCompletedAt',
@@ -319,6 +322,9 @@ service cloud.firestore {
                  'totalEarnings',
                  'unpaidBalance',
                  'cashToDeposit',
+                 'goalDate',
+                 'goalWindowClosedDate',
+                 'goalHistory',
                  'professionalismScore',
                  'missedAssignmentsCount',
                  'failedDeliveriesCount',
@@ -332,9 +338,13 @@ service cloud.firestore {
              (!('lng' in data) || data.lng == null || data.lng is number) &&
              (!('fcmToken' in data) || data.fcmToken == null || validStringLength(data.fcmToken, 0, 512)) &&
              (!('expoPushToken' in data) || data.expoPushToken == null || validStringLength(data.expoPushToken, 0, 512)) &&
+             isValidOptionalStringOrNull(data, 'pushTokenUpdatedAt', 0, 64) &&
              isValidOptionalStringOrNull(data, 'lastLocationAt', 1, 64) &&
              isValidOptionalStringOrNull(data, 'lastLoginAt', 1, 64) &&
              isValidOptionalStringOrNull(data, 'lastDeliveryCompletedAt', 1, 64) &&
+             isValidOptionalStringOrNull(data, 'goalDate', 0, 32) &&
+             isValidOptionalStringOrNull(data, 'goalWindowClosedDate', 0, 32) &&
+             (!('goalHistory' in data) || data.goalHistory == null || data.goalHistory is map) &&
              isValidOptionalStringOrNull(data, 'updatedAt', 1, 64) &&
              (!('mustChangePassword' in data) || data.mustChangePassword is bool) &&
              (!('todayDeliveries' in data) || data.todayDeliveries is number) &&

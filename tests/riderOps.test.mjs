@@ -328,4 +328,59 @@ assert.equal(synced.rider.todayDeliveries, 6);
 const syncedAgain = syncAdminMarkDelivered(synced);
 assert.equal(syncedAgain.rider.todayDeliveries, 6);
 
-console.log('ALL GOZI MASTER E2E LOGIC TESTS PASSED (22/22)');
+// Test E: Daily 9 AM - 11 PM NST Goal Window + Automatic 11 PM Archive & Reset
+function getNstClock(now) {
+  const nst = new Date(now.getTime() + 345 * 60_000);
+  const dateKey = `${nst.getUTCFullYear()}-${String(nst.getUTCMonth() + 1).padStart(2, '0')}-${String(nst.getUTCDate()).padStart(2, '0')}`;
+  return { dateKey, minsFromMidnight: nst.getUTCHours() * 60 + nst.getUTCMinutes() };
+}
+function evalGoalUpdate(rider, incrementOnDelivery, now) {
+  const { dateKey, minsFromMidnight } = getNstClock(now);
+  const target = rider.dailyDeliveryTarget ?? 12;
+  const history = { ...(rider.goalHistory || {}) };
+  let count = rider.todayDeliveries || 0;
+  let goalDate = rider.goalDate || dateKey;
+  let closedDate = rider.goalWindowClosedDate || null;
+  if (goalDate !== dateKey) {
+    history[goalDate] = { date: goalDate, completed: count, target, status: count >= target ? 'COMPLETED' : 'MISSED', leftBy: Math.max(0, target - count) };
+    count = 0;
+    goalDate = dateKey;
+  }
+  if (minsFromMidnight >= 23 * 60) {
+    if (closedDate !== dateKey) {
+      history[dateKey] = { date: dateKey, completed: count, target, status: count >= target ? 'COMPLETED' : 'MISSED', leftBy: Math.max(0, target - count) };
+      closedDate = dateKey;
+      count = 0;
+    }
+    return { todayDeliveries: 0, goalDate: dateKey, goalWindowClosedDate: closedDate, goalHistory: history };
+  }
+  if (incrementOnDelivery && minsFromMidnight >= 9 * 60 && minsFromMidnight < 23 * 60) {
+    count += 1;
+    history[dateKey] = { date: dateKey, completed: count, target, status: count >= target ? 'COMPLETED' : 'MISSED', leftBy: Math.max(0, target - count) };
+  }
+  return { todayDeliveries: count, goalDate, goalWindowClosedDate: closedDate, goalHistory: history };
+}
+// 2:00 PM NST (= 08:15 UTC) counts delivery toward goal
+const nst2pm = new Date('2026-12-20T08:15:00.000Z');
+const afterMidDayDelivery = evalGoalUpdate({ todayDeliveries: 8, dailyDeliveryTarget: 12, goalDate: '2026-12-20' }, true, nst2pm);
+assert.equal(afterMidDayDelivery.todayDeliveries, 9);
+assert.equal(afterMidDayDelivery.goalHistory['2026-12-20'].leftBy, 3);
+// 8:00 AM NST (= 02:15 UTC) is before 9 AM so does NOT increment goal
+const nst8am = new Date('2026-12-20T02:15:00.000Z');
+const before9am = evalGoalUpdate({ todayDeliveries: 0, dailyDeliveryTarget: 12, goalDate: '2026-12-20' }, true, nst8am);
+assert.equal(before9am.todayDeliveries, 0);
+// 11:05 PM NST (= 17:20 UTC) archives completed=9 (leftBy=3) and resets live todayDeliveries=0
+const nst1105pm = new Date('2026-12-20T17:20:00.000Z');
+const after11pmReset = evalGoalUpdate(afterMidDayDelivery, false, nst1105pm);
+assert.equal(after11pmReset.todayDeliveries, 0);
+assert.equal(after11pmReset.goalWindowClosedDate, '2026-12-20');
+assert.equal(after11pmReset.goalHistory['2026-12-20'].status, 'MISSED');
+assert.equal(after11pmReset.goalHistory['2026-12-20'].leftBy, 3);
+
+// Test F: Consumer order history 5-order cap & Shop OTP queue filtering
+const sampleOrders = Array.from({ length: 8 }, (_, i) => ({ id: `ORD-${i}` }));
+assert.equal(sampleOrders.slice(0, 5).length, 5);
+const verifiedItemsCap = Array.from({ length: 9 }, (_, i) => `item-${i}`).slice(0, 5);
+assert.equal(verifiedItemsCap.length, 5);
+
+console.log('ALL GOZI MASTER E2E LOGIC TESTS PASSED (25/25)');

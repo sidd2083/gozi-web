@@ -39,8 +39,9 @@ export async function sendExpoPushDetailed(
     title: payload.title,
     body: payload.body,
     priority: payload.priority || 'high',
-    ttl: payload.ttlSeconds ?? 60,
+    ttl: payload.ttlSeconds ?? 120,
     _displayInForeground: true,
+    _contentAvailable: true,
     ...(payload.channelId ? { channelId: payload.channelId } : {}),
     ...(payload.data ? { data: payload.data } : {}),
   }));

@@ -15,8 +15,10 @@ import { writeAuditLogTx } from '@/services/orderRoutingService';
 import { sendExpoPush } from '@/services/pushService';
 import {
   calculateAlgorithmicRiderPayout,
+  computeNextRiderGoalUpdate,
   DEFAULT_RIDER_OPS_CONFIG,
   isNightShiftTime,
+  todayDateString,
 } from '@/services/riderOpsService';
 import {
   Order,
@@ -30,10 +32,7 @@ import {
 } from '@/types';
 
 function todayKey(): string {
-  const d = new Date();
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(
-    d.getDate()
-  ).padStart(2, '0')}`;
+  return todayDateString();
 }
 
 /**
@@ -199,12 +198,24 @@ export async function assignRiderTx(
 ): Promise<void> {
   let pushToken = '';
   let pushOrderNum = orderId;
+  let customerUserId = '';
+
+  const subsSnap = await getDocs(
+    query(collection(db, 'subOrders'), where('parentOrderId', '==', orderId))
+  );
+  const subIds = subsSnap.docs.map((d) => d.id);
 
   await runTransaction(db, async (tx) => {
     const orderRef = doc(db, 'orders', orderId);
     const riderRef = doc(db, 'riders', riderId);
+    const otpRef = doc(db, 'orderOtps', orderId);
 
-    const [orderSnap, riderSnap] = await Promise.all([tx.get(orderRef), tx.get(riderRef)]);
+    const [orderSnap, riderSnap, otpSnap, ...subSnaps] = await Promise.all([
+      tx.get(orderRef),
+      tx.get(riderRef),
+      tx.get(otpRef),
+      ...subIds.map((sid) => tx.get(doc(db, 'subOrders', sid))),
+    ]);
     if (!orderSnap.exists()) throw new Error('Order not found');
     if (!riderSnap.exists()) throw new Error('Rider not found');
 
@@ -244,7 +255,18 @@ export async function assignRiderTx(
     ];
 
     const assignRef = doc(collection(db, 'riderAssignments'));
-    const otpCode = String(order.parentPickupOtp || Math.floor(100000 + Math.random() * 900000));
+    const otpDoc = otpSnap.exists() ? (otpSnap.data() as any) : {};
+    const otpCode = String(
+      otpDoc.pickupOtp || order.parentPickupOtp || Math.floor(100000 + Math.random() * 900000)
+    );
+    const activeSubs = subSnaps
+      .filter((s) => s.exists())
+      .map((s) => ({ id: s.id, ...(s.data() as any) }))
+      .filter((s) => !['REJECTED', 'CANCELLED', 'FAILED'].includes(s.status));
+    const pickupOtps: Record<string, { otp: string; verified: boolean }> = {};
+    activeSubs.forEach((s) => {
+      pickupOtps[s.shopId] = { otp: otpCode, verified: Boolean(s.pickupOtpVerified) };
+    });
 
     tx.set(assignRef, {
       id: assignRef.id,
@@ -256,10 +278,20 @@ export async function assignRiderTx(
       riderType: rider.riderType || 'PART_TIME',
       vehicleType: rider.vehicleType || 'BIKE',
       zone: rider.zone || 'Hetauda Central',
-      shopNames: ['Gozi Dark Store'],
-      pickupStops: [],
+      shopNames: activeSubs.length > 0 ? activeSubs.map((s) => s.shopName) : ['Gozi Dark Store'],
+      pickupStops: activeSubs.map((s) => ({
+        shopId: s.shopId,
+        shopName: s.shopName,
+        shopPhone: s.shopPhone || '',
+        shopAddress: s.shopAddress || 'Hetauda',
+        lat: toSafeNumber(s.shopLat, 27.4287),
+        lng: toSafeNumber(s.shopLng, 85.0331),
+        subOrderId: s.id,
+        subOrderNumber: s.subOrderNumber,
+        status: s.status,
+      })),
       parentPickupOtp: otpCode,
-      pickupOtps: {},
+      pickupOtps,
       customerName: order.customerName || 'Customer',
       customerPhone: order.customerPhone || '',
       customerAddress: order.deliveryAddress?.fullAddress || 'Hetauda',
@@ -276,9 +308,33 @@ export async function assignRiderTx(
       updatedAt: nowIso,
     });
 
+    tx.set(
+      otpRef,
+      {
+        orderId,
+        pickupOtp: otpCode,
+        assignedRiderId: riderSnap.id,
+        updatedAt: nowIso,
+      },
+      { merge: true }
+    );
+
+    activeSubs.forEach((s) => {
+      if (['ACCEPTED', 'PREPARING', 'PACKED'].includes(s.status)) {
+        tx.update(doc(db, 'subOrders', s.id), {
+          status: 'ASSIGNED_TO_RIDER',
+          riderId: riderSnap.id,
+          riderName: rider.name,
+          riderPhone: rider.phone,
+          updatedAt: nowIso,
+        });
+      }
+    });
+
     tx.update(orderRef, {
       status: nextStatus,
       fulfillmentStage: 'RIDER_ASSIGNED',
+      parentPickupOtp: otpCode,
       riderId: riderSnap.id,
       riderName: rider.name,
       riderPhone: rider.phone,
@@ -313,6 +369,7 @@ export async function assignRiderTx(
 
     pushToken = String((rider as any).expoPushToken || rider.fcmToken || '');
     pushOrderNum = order.orderNumber || orderId;
+    customerUserId = order.userId || '';
   });
 
   if (pushToken) {
@@ -324,6 +381,23 @@ export async function assignRiderTx(
       priority: 'high',
       data: { orderId, type: 'RIDER_ASSIGNED' },
     }).catch(() => {});
+  }
+  if (customerUserId) {
+    void getDocs(query(collection(db, 'users'), where('id', '==', customerUserId), limit(1)))
+      .then((snap) => {
+        const tok = String((snap.docs[0]?.data() as any)?.expoPushToken || '');
+        if (tok) {
+          void sendExpoPush({
+            tokens: [tok],
+            title: `Rider Assigned: #${pushOrderNum}`,
+            body: 'A Gozi delivery partner is heading to pick up your order.',
+            channelId: 'default',
+            priority: 'high',
+            data: { orderId, type: 'RIDER_ASSIGNED' },
+          });
+        }
+      })
+      .catch(() => {});
   }
 }
 
@@ -583,14 +657,19 @@ export async function markOrderDeliveredTx(
         });
       }
 
+      const goalNext = computeNextRiderGoalUpdate(rider, true);
+      const baseTodayEarnings = goalNext.todayEarningsBaseReset ? 0 : toSafeNumber(rider.todayEarnings, 0);
       tx.update(riderSnap.ref, {
         status: 'online',
         currentOrderId: null,
         currentAssignmentId: null,
         lastDeliveryCompletedAt: nowIso,
-        todayDeliveries: completedBefore + 1,
+        todayDeliveries: goalNext.todayDeliveries,
+        goalDate: goalNext.goalDate,
+        goalWindowClosedDate: goalNext.goalWindowClosedDate,
+        goalHistory: goalNext.goalHistory,
         totalDeliveries: toSafePositiveInt(rider.totalDeliveries, 0) + 1,
-        todayEarnings: toSafeNumber(rider.todayEarnings, 0) + payoutAmt,
+        todayEarnings: baseTodayEarnings + payoutAmt,
         totalEarnings: toSafeNumber(rider.totalEarnings, 0) + payoutAmt,
         unpaidBalance: toSafeNumber(rider.unpaidBalance, 0) + payoutAmt,
         cashToDeposit: toSafeNumber(rider.cashToDeposit, 0) + codIncrement,

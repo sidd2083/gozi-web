@@ -8,6 +8,7 @@ import {
   increment 
 } from 'firebase/firestore';
 import { StoreSection, Category } from '@/types';
+import { publishCatalogBundleOnly } from '@/services/catalogBundleService';
 
 export interface DefaultSectionSeed {
   name: string;
@@ -177,5 +178,6 @@ export async function seedDefaultGoziCatalog(force = false): Promise<{ seeded: b
   );
 
   await batch.commit();
+  await publishCatalogBundleOnly();
   return { seeded: true, message: `Successfully seeded ${DEFAULT_GOZI_CATALOG.length} sections and categories!` };
 }

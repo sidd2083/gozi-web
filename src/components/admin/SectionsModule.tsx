@@ -36,6 +36,7 @@ import { db } from '@/lib/firebase';
 import { StoreSection, Category, Product } from '@/types';
 import { uploadImageDirect } from '@/services/uploadService';
 import { seedDefaultGoziCatalog } from '@/services/catalogSeeder';
+import { bumpCatalogVersionAndPublishBundle, publishCatalogBundleOnly } from '@/services/catalogBundleService';
 
 interface SectionsModuleProps {
   onSelectCategory?: (category: Category) => void;
@@ -118,6 +119,7 @@ export const SectionsModule: React.FC<SectionsModuleProps> = () => {
       sectionOrder: reordered.map((s) => s.id),
       catalogVersion: increment(1),
     });
+    void publishCatalogBundleOnly();
   };
 
   // Toggle Section visibility
@@ -125,9 +127,7 @@ export const SectionsModule: React.FC<SectionsModuleProps> = () => {
     await updateDoc(doc(db, 'sections', sec.id), {
       isActive: !sec.isActive,
     });
-    await updateDoc(doc(db, 'settings', 'appConfig'), {
-      catalogVersion: increment(1),
-    });
+    await bumpCatalogVersionAndPublishBundle();
   };
 
   // Save / Update Section
@@ -161,9 +161,7 @@ export const SectionsModule: React.FC<SectionsModuleProps> = () => {
       await setDoc(newRef, newSection);
     }
 
-    await updateDoc(doc(db, 'settings', 'appConfig'), {
-      catalogVersion: increment(1),
-    });
+    await bumpCatalogVersionAndPublishBundle();
 
     setShowSectionModal(false);
     setEditingSection(null);
@@ -246,9 +244,7 @@ export const SectionsModule: React.FC<SectionsModuleProps> = () => {
       await setDoc(newRef, newCat);
     }
 
-    await updateDoc(doc(db, 'settings', 'appConfig'), {
-      catalogVersion: increment(1),
-    });
+    await bumpCatalogVersionAndPublishBundle();
 
     setShowCategoryModal(false);
     setEditingCategory(null);
@@ -560,9 +556,7 @@ export const SectionsModule: React.FC<SectionsModuleProps> = () => {
                                         imageUrl: '',
                                         updatedAt: new Date().toISOString(),
                                       });
-                                      await updateDoc(doc(db, 'settings', 'appConfig'), {
-                                        catalogVersion: increment(1),
-                                      });
+                                      await bumpCatalogVersionAndPublishBundle();
                                     }
                                   }}
                                   className="p-1.5 rounded-lg text-gray-300 hover:text-amber-600 hover:bg-amber-50 transition"
@@ -576,9 +570,7 @@ export const SectionsModule: React.FC<SectionsModuleProps> = () => {
                                 onClick={async () => {
                                   if (confirm(`Delete category "${cat.name}"?`)) {
                                     await deleteDoc(doc(db, 'categories', cat.id));
-                                    await updateDoc(doc(db, 'settings', 'appConfig'), {
-                                      catalogVersion: increment(1),
-                                    });
+                                    await bumpCatalogVersionAndPublishBundle();
                                   }
                                 }}
                                 className="p-1.5 rounded-lg text-gray-300 hover:text-red-600 hover:bg-red-50 transition"
@@ -778,6 +770,7 @@ export const SectionsModule: React.FC<SectionsModuleProps> = () => {
                       onClick={async () => {
                         if (confirm(`Delete category "${cat.name}"?`)) {
                           await deleteDoc(doc(db, 'categories', cat.id));
+                          await bumpCatalogVersionAndPublishBundle();
                         }
                       }}
                       className="text-gray-300 hover:text-red-600"

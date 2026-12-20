@@ -73,11 +73,124 @@ export const DEFAULT_RIDER_OPS_CONFIG: RiderOpsConfig = {
   zones: ['Hetauda Central', 'Hetauda Main Road', 'Chaughada', 'Hatiya', 'Basamadi', 'TCN Road'],
 };
 
+export function getKathmanduClock(now = new Date()): {
+  dateKey: string;
+  minsFromMidnight: number;
+  hour: number;
+} {
+  const nst = new Date(now.getTime() + 345 * 60_000);
+  const y = nst.getUTCFullYear();
+  const m = String(nst.getUTCMonth() + 1).padStart(2, '0');
+  const d = String(nst.getUTCDate()).padStart(2, '0');
+  const hour = nst.getUTCHours();
+  const min = nst.getUTCMinutes();
+  return {
+    dateKey: `${y}-${m}-${d}`,
+    minsFromMidnight: hour * 60 + min,
+    hour,
+  };
+}
+
 export function todayDateString(now = new Date()): string {
-  const y = now.getFullYear();
-  const m = String(now.getMonth() + 1).padStart(2, '0');
-  const d = String(now.getDate()).padStart(2, '0');
-  return `${y}-${m}-${d}`;
+  return getKathmanduClock(now).dateKey;
+}
+
+/**
+ * Daily 12-order goal window ONLY counts between 9:00 AM and 11:00 PM Nepal time.
+ * After 11:00 PM, today's goal is archived to `goalHistory` and reset to 0.
+ */
+export function isWithinDailyGoalWindow(now = new Date()): boolean {
+  const { minsFromMidnight } = getKathmanduClock(now);
+  return minsFromMidnight >= 9 * 60 && minsFromMidnight < 23 * 60;
+}
+
+export function computeNextRiderGoalUpdate(
+  rider: Partial<Rider>,
+  incrementOnDelivery = false,
+  now = new Date()
+): {
+  todayDeliveries: number;
+  todayEarningsBaseReset: boolean;
+  goalDate: string;
+  goalWindowClosedDate: string | null;
+  goalHistory: NonNullable<Rider['goalHistory']>;
+} {
+  const { dateKey, minsFromMidnight } = getKathmanduClock(now);
+  const target = Math.max(1, toSafeNumber(rider.dailyDeliveryTarget, 12));
+  const history: NonNullable<Rider['goalHistory']> = { ...(rider.goalHistory || {}) };
+  let count = Math.max(0, toSafeNumber(rider.todayDeliveries, 0));
+  let goalDate = rider.goalDate || dateKey;
+  let closedDate = rider.goalWindowClosedDate || null;
+  let resetEarnings = false;
+
+  // Roll over prior day's active count into history if date changed
+  if (goalDate !== dateKey) {
+    if (!history[goalDate]) {
+      history[goalDate] = {
+        date: goalDate,
+        completed: count,
+        target,
+        status: count >= target ? 'COMPLETED' : 'MISSED',
+        leftBy: Math.max(0, target - count),
+      };
+    }
+    count = 0;
+    goalDate = dateKey;
+    resetEarnings = true;
+  }
+
+  // At/after 11:00 PM (23:00 NST), finalize today's goal window & reset live goal counter
+  if (minsFromMidnight >= 23 * 60) {
+    if (closedDate !== dateKey) {
+      history[dateKey] = {
+        date: dateKey,
+        completed: count,
+        target,
+        status: count >= target ? 'COMPLETED' : 'MISSED',
+        leftBy: Math.max(0, target - count),
+      };
+      closedDate = dateKey;
+      count = 0;
+      resetEarnings = true;
+    }
+    return {
+      todayDeliveries: 0,
+      todayEarningsBaseReset: resetEarnings,
+      goalDate: dateKey,
+      goalWindowClosedDate: closedDate,
+      goalHistory: pruneGoalHistory(history),
+    };
+  }
+
+  if (incrementOnDelivery && minsFromMidnight >= 9 * 60 && minsFromMidnight < 23 * 60) {
+    count += 1;
+    history[dateKey] = {
+      date: dateKey,
+      completed: count,
+      target,
+      status: count >= target ? 'COMPLETED' : 'MISSED',
+      leftBy: Math.max(0, target - count),
+    };
+  }
+
+  return {
+    todayDeliveries: count,
+    todayEarningsBaseReset: resetEarnings,
+    goalDate,
+    goalWindowClosedDate: closedDate,
+    goalHistory: pruneGoalHistory(history),
+  };
+}
+
+function pruneGoalHistory(
+  map: NonNullable<Rider['goalHistory']>
+): NonNullable<Rider['goalHistory']> {
+  const keys = Object.keys(map).sort((a, b) => b.localeCompare(a)).slice(0, 14);
+  const out: NonNullable<Rider['goalHistory']> = {};
+  keys.forEach((k) => {
+    out[k] = map[k];
+  });
+  return out;
 }
 
 export function timeStringToMinutes(hhmm: string): number {
@@ -1177,14 +1290,19 @@ export async function transitionRiderAssignmentTx(params: {
         });
       });
 
+      const goalNext = computeNextRiderGoalUpdate(rider, true);
+      const baseTodayEarnings = goalNext.todayEarningsBaseReset ? 0 : toSafeNumber(rider.todayEarnings, 0);
       tx.update(riderRef, {
         status: 'online',
         currentOrderId: null,
         currentAssignmentId: null,
         lastDeliveryCompletedAt: nowIso,
-        todayDeliveries: completedBefore + 1,
+        todayDeliveries: goalNext.todayDeliveries,
+        goalDate: goalNext.goalDate,
+        goalWindowClosedDate: goalNext.goalWindowClosedDate,
+        goalHistory: goalNext.goalHistory,
         totalDeliveries: (rider.totalDeliveries || 0) + 1,
-        todayEarnings: (rider.todayEarnings || 0) + payoutAmt,
+        todayEarnings: baseTodayEarnings + payoutAmt,
         totalEarnings: (rider.totalEarnings || 0) + payoutAmt,
         unpaidBalance: (rider.unpaidBalance || 0) + payoutAmt,
         cashToDeposit: (rider.cashToDeposit || 0) + codIncrement,
@@ -1192,6 +1310,40 @@ export async function transitionRiderAssignmentTx(params: {
       });
     }
   });
+
+  // Push immediate customer status alert on PICKED_UP / DELIVERED
+  if (params.nextStatus === 'PICKED_UP' || params.nextStatus === 'DELIVERED') {
+    try {
+      const aSnap = await getDoc(doc(db, 'riderAssignments', params.assignmentId));
+      const a = aSnap.data() as RiderAssignment | undefined;
+      if (a?.orderId) {
+        const ordSnap = await getDoc(doc(db, 'orders', a.orderId));
+        const ord = ordSnap.data() as Order | undefined;
+        if (ord?.userId) {
+          const usrSnap = await getDoc(doc(db, 'users', ord.userId));
+          const usrTok = String((usrSnap.data() as any)?.expoPushToken || '');
+          if (usrTok) {
+            void sendExpoPush({
+              tokens: [usrTok],
+              title:
+                params.nextStatus === 'PICKED_UP'
+                  ? `Out for Delivery: #${ord.orderNumber}`
+                  : `Delivered: #${ord.orderNumber}`,
+              body:
+                params.nextStatus === 'PICKED_UP'
+                  ? `${a.riderName} picked up your order and is heading to your doorstep.`
+                  : 'Your Gozi order has been delivered! Enjoy fresh groceries.',
+              channelId: 'default',
+              priority: 'high',
+              data: { orderId: ord.id, status: params.nextStatus },
+            });
+          }
+        }
+      }
+    } catch {
+      // Non-critical customer push notification
+    }
+  }
 }
 
 export async function declareCashDeposit(params: {

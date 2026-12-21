@@ -1,90 +1,82 @@
 import React from 'react';
-import { PublicHeader } from '@/components/PublicHeader';
-import { PublicFooter } from '@/components/PublicFooter';
+import { PolicyLayout, PolicySection } from '@/components/PolicyLayout';
+import { SITE_CONFIG } from '@/lib/siteConfig';
 
 export const metadata = {
-  title: 'Privacy Policy | Gozi Quick Commerce Hetauda',
-  description: 'How Gozi collects, protects, and uses customer information for grocery and quick-commerce delivery in Hetauda, Nepal.',
+  title: 'Privacy Policy | Gozi',
+  description:
+    'How Gozi collects, uses, secures, and deletes customer, partner shop, and rider data in Nepal.',
 };
 
 export default function PrivacyPolicyPage() {
   return (
-    <div className="min-h-screen bg-white text-gray-900 flex flex-col font-sans">
-      <PublicHeader />
+    <PolicyLayout
+      eyebrow="Privacy & Data"
+      title="Privacy Policy"
+      summary="We collect only what we need to deliver your orders accurately, keep accounts secure, and support customers and partners."
+      updatedAt={SITE_CONFIG.policyUpdatedAt}
+    >
+      <PolicySection number="01" title="Who this policy applies to">
+        <p>
+          This Privacy Policy explains how <strong>Gozi</strong> handles personal information across our customer app, partner shop app, delivery rider app, and website currently operating in <strong>Hetauda, Nepal</strong>.
+        </p>
+      </PolicySection>
 
-      <main className="flex-1 py-16">
-        <div className="max-w-4xl mx-auto px-4 sm:px-6 lg:px-8 space-y-10">
-          <div>
-            <span className="text-xs font-bold uppercase tracking-wider text-emerald-600 bg-emerald-50 px-3 py-1 rounded-full border border-emerald-200">
-              Legal & Transparency
-            </span>
-            <h1 className="text-3xl sm:text-4xl font-black text-gray-900 tracking-tight mt-3">
-              Privacy Policy
-            </h1>
-            <p className="text-sm text-gray-500 mt-2">Effective Date: November 25, 2026 • Location: Hetauda, Nepal</p>
-          </div>
+      <PolicySection number="02" title="Information we collect">
+        <ul className="list-disc pl-5 space-y-2 text-[#3F4844]">
+          <li>
+            <strong>Account details:</strong> Name, phone number (<code>+977</code>), and basic login credentials needed to identify your account.
+          </li>
+          <li>
+            <strong>Delivery location:</strong> Street address, landmark notes, and map pin coordinates you select so riders can locate your doorstep accurately.
+          </li>
+          <li>
+            <strong>Order records:</strong> Products ordered, quantities, prices in NPR (Rs.), payment method, OTP verification status, and timestamps.
+          </li>
+          <li>
+            <strong>Device &amp; notification data:</strong> Push notification tokens used solely to send real-time order updates and service alerts.
+          </li>
+          <li>
+            <strong>Partner &amp; rider details:</strong> Business details, contact information, and active shift location data (collected only while a rider is online or on an active delivery).
+          </li>
+        </ul>
+      </PolicySection>
 
-          <div className="prose prose-emerald max-w-none space-y-8 text-gray-700 text-sm leading-relaxed">
-            <section className="space-y-3">
-              <h2 className="text-xl font-bold text-gray-900">1. Introduction</h2>
-              <p>
-                At <strong>Gozi</strong>, accessible via our consumer mobile application and web portal in Hetauda, Makwanpur, Nepal, your privacy is paramount. This Privacy Policy details the types of personal data we collect, how it is processed to complete your 10-minute grocery and essential drops, and the strict safeguards protecting your information.
-              </p>
-            </section>
+      <PolicySection number="03" title="How we use your information">
+        <ul className="list-disc pl-5 space-y-1.5 text-[#3F4844]">
+          <li>To confirm, prepare, assign, and deliver your grocery and food orders.</li>
+          <li>To send order status alerts (approved, packed, picked up, delivered).</li>
+          <li>To verify pickup and delivery handovers securely using one-time passcodes.</li>
+          <li>To resolve support requests, replacements, refunds, and partner settlements.</li>
+          <li>To prevent fraud, duplicate orders, and unauthorized account access.</li>
+        </ul>
+        <p>
+          <strong>We never sell, rent, or trade personal data</strong> to third-party advertisers or data brokers.
+        </p>
+      </PolicySection>
 
-            <section className="space-y-3">
-              <h2 className="text-xl font-bold text-gray-900">2. Information We Collect</h2>
-              <p>To fulfill orders quickly and accurately to your doorstep, we collect:</p>
-              <ul className="list-disc pl-5 space-y-1.5">
-                <li><strong>Identity & Contact Details:</strong> Full Name and Nepali mobile phone number (`+977`).</li>
-                <li><strong>Doorstep Delivery Address & GPS Coordinates:</strong> Real-time latitude and longitude coordinates picked via map pin, house/flat numbers, street/tole names, and nearby landmarks in Hetauda.</li>
-                <li><strong>Order History & Receipts:</strong> Items purchased, quantities, pricing totals in NPR (Rs.), payment mode (Cash on Delivery), and order status progression.</li>
-                <li><strong>Device Information:</strong> Device model, OS version, and app push notification tokens (for dispatch notifications).</li>
-              </ul>
-            </section>
+      <PolicySection number="04" title="Data sharing & access limits">
+        <p>
+          Information is shared strictly on a need-to-know basis to complete an order: partner shops see only the items assigned to them, and an assigned rider sees your delivery pin and phone number only during an active delivery.
+        </p>
+      </PolicySection>
 
-            <section className="space-y-3">
-              <h2 className="text-xl font-bold text-gray-900">3. How Your Information Is Used</h2>
-              <p>We use customer data strictly for legitimate operational purposes:</p>
-              <ul className="list-disc pl-5 space-y-1.5">
-                <li>Processing, picking, bagging, and dispatching orders from the Hetauda dark store.</li>
-                <li>Guiding assigned Gozi delivery riders to your doorstep via GPS mapping.</li>
-                <li>Sending SMS OTP verification and real-time push notifications regarding order progress.</li>
-                <li>Providing customer support regarding replacements, refunds, or delivery queries.</li>
-              </ul>
-              <p><strong>We never sell, rent, or trade your personal information</strong> to third-party advertisers or data brokers.</p>
-            </section>
+      <PolicySection number="05" title="Security & storage">
+        <p>
+          Application data is hosted on secure cloud infrastructure (<strong>Google Firebase</strong>) with encrypted HTTPS/TLS connections and role-based access rules separating customers, partner shops, riders, and administrators. Passwords are never stored in plain text.
+        </p>
+      </PolicySection>
 
-            <section className="space-y-3">
-              <h2 className="text-xl font-bold text-gray-900">4. Secure Data Storage & Infrastructure</h2>
-              <p>
-                All user profiles, delivery coordinates, and order records are securely hosted on <strong>Google Firebase (Cloud Firestore & Firebase Authentication)</strong> with enterprise-grade encryption in transit (HTTPS/TLS) and at rest. Access is strictly governed by authenticated security rules.
-              </p>
-            </section>
-
-            <section className="space-y-3">
-              <h2 className="text-xl font-bold text-gray-900">5. Rider Access Boundaries</h2>
-              <p>
-                Gozi delivery riders are only granted access to your customer name, phone number, and delivery pin for the duration of an active order. Once marked `delivered`, contact details are hidden from the rider&apos;s active screen.
-              </p>
-            </section>
-
-            <section className="space-y-3">
-              <h2 className="text-xl font-bold text-gray-900">6. Contact & Data Deletion Inquiries</h2>
-              <p>
-                To request an update or full deletion of your Gozi account and saved address records, email our data privacy team at:
-              </p>
-              <div className="p-4 rounded-xl bg-gray-50 border border-gray-200">
-                <p className="font-bold text-gray-900">Gozi Privacy Officer</p>
-                <p>Email: privacy@gozi.app / support@gozi.app</p>
-                <p>Address: School Road, Ward 4, Hetauda, Makwanpur, Nepal</p>
-              </div>
-            </section>
-          </div>
+      <PolicySection number="06" title="Your choices & account deletion">
+        <p>
+          You may update your saved addresses at any time inside the Gozi app, or turn off push notifications in your phone settings. To request export or permanent deletion of your account data, contact us below:
+        </p>
+        <div className="rounded-xl border border-[#E5E7E4] bg-[#F6F6F3] p-5 text-[14px] space-y-1">
+          <p className="font-semibold text-[#141816]">Gozi Privacy Contact</p>
+          <p>Email: {SITE_CONFIG.privacyEmail} / {SITE_CONFIG.email}</p>
+          <p>Address: {SITE_CONFIG.address}</p>
         </div>
-      </main>
-
-      <PublicFooter />
-    </div>
+      </PolicySection>
+    </PolicyLayout>
   );
 }

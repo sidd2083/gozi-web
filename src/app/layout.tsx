@@ -10,9 +10,9 @@ const plusJakarta = Plus_Jakarta_Sans({
 });
 
 export const metadata: Metadata = {
-  title: "Gozi - Fast Delivery in Hetauda | Groceries, Snacks & More",
+  title: "Gozi — Quick Commerce & Food Delivery in Hetauda, Nepal",
   description:
-    "Gozi delivers groceries, snacks, cold drinks, beverages, and daily essentials to your doorstep in Hetauda, Nepal. Fast. Fresh. Reliable.",
+    "Gozi is a quick-commerce and food delivery app currently operating in Hetauda, Nepal. Order groceries, snacks, daily essentials, and fresh meals delivered fast to your doorstep.",
   icons: { icon: "/gozi-logo.png" },
 };
 
@@ -23,7 +23,7 @@ export default function RootLayout({
 }>) {
   return (
     <html lang="en" className={plusJakarta.variable}>
-      <body className={`${plusJakarta.className} antialiased text-slate-900 bg-slate-50`}>
+      <body className="font-sans antialiased bg-white text-[#141816]">
         {children}
       </body>
     </html>

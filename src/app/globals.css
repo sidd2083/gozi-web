@@ -3,34 +3,50 @@
 @tailwind utilities;
 
 :root {
-  --background: #f8fafc;
-  --foreground: #0f172a;
+  --background: #ffffff;
+  --foreground: #141816;
+  --surface: #f6f6f3;
+  --border: #e5e7e4;
+  --gozi-teal: #1d7f6b;
+  --gozi-teal-dark: #166656;
+  --gozi-orange: #e8611a;
 }
 
-/* Force crisp, high-contrast text and clean surfaces */
-html, body {
-  color: #0f172a;
-  background-color: #f8fafc;
-  font-family: Arial, Helvetica, sans-serif;
+html {
+  scroll-behavior: smooth;
+  color: var(--foreground);
+  background-color: var(--background);
   -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
 }
 
-/* Universal high-contrast readability for inputs, selects, and textareas */
+body {
+  color: var(--foreground);
+  background-color: var(--background);
+  font-family: var(--font-sans), "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+  text-rendering: optimizeLegibility;
+}
+
+/* Keep crisp readability across admin & public form fields */
 input, select, textarea {
-  color: #0f172a !important;
+  color: #141816;
   background-color: #ffffff;
 }
 
 input::placeholder, textarea::placeholder {
-  color: #64748b !important;
+  color: #6b7470;
   opacity: 1;
 }
 
-/* Ensure table headers, table cells, and badges are crisp */
 table th {
   color: #334155 !important;
 }
 
 table td {
   color: #0f172a !important;
+}
+
+::selection {
+  background-color: #d7ede7;
+  color: #0e3f35;
 }

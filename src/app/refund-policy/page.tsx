@@ -1,86 +1,84 @@
 import React from 'react';
-import { PublicHeader } from '@/components/PublicHeader';
-import { PublicFooter } from '@/components/PublicFooter';
+import { PolicyLayout, PolicySection } from '@/components/PolicyLayout';
+import { SITE_CONFIG } from '@/lib/siteConfig';
 
 export const metadata = {
-  title: 'Refund & Cancellation Policy | Gozi Hetauda',
-  description: 'Learn about order cancellations, refunds, and replacements for Gozi quick commerce in Hetauda, Nepal.',
+  title: 'Return & Refund Policy | Gozi',
+  description:
+    'Clear rules for order cancellations, returns, replacements, and Cash on Delivery adjustments on Gozi in Hetauda, Nepal.',
 };
 
 export default function RefundPolicyPage() {
   return (
-    <div className="min-h-screen bg-white text-gray-900 flex flex-col font-sans">
-      <PublicHeader />
+    <PolicyLayout
+      eyebrow="Customer Protection"
+      title="Return & Refund Policy"
+      summary="Plain-language rules for cancelling an order, returning damaged or wrong items, and getting fast replacements or bill adjustments."
+      updatedAt={SITE_CONFIG.policyUpdatedAt}
+    >
+      <PolicySection number="01" title="Our promise">
+        <p>
+          Every order delivered through Gozi should arrive fresh, sealed, complete, and priced exactly as shown at checkout. If something is wrong, we resolve it quickly with either a replacement, an instant bill adjustment, or a refund.
+        </p>
+      </PolicySection>
 
-      <main className="flex-1 py-16">
-        <div className="max-w-4xl mx-auto px-4 sm:px-6 lg:px-8 space-y-10">
-          <div>
-            <span className="text-xs font-bold uppercase tracking-wider text-emerald-600 bg-emerald-50 px-3 py-1 rounded-full border border-emerald-200">
-              Customer Guarantee
-            </span>
-            <h1 className="text-3xl sm:text-4xl font-black text-gray-900 tracking-tight mt-3">
-              Refund & Cancellation Policy
-            </h1>
-            <p className="text-sm text-gray-500 mt-2">Effective Date: November 25, 2026 • Location: Hetauda, Nepal</p>
-          </div>
+      <PolicySection number="02" title="Order cancellations">
+        <ul className="list-disc pl-5 space-y-2 text-[#3F4844]">
+          <li>
+            <strong>Before confirmation or packing:</strong> You may cancel your order free of charge while it is awaiting confirmation or before the partner shop begins preparing it.
+          </li>
+          <li>
+            <strong>After preparation or rider pickup:</strong> Because groceries, dairy, frozen goods, and hot food are time-sensitive, orders that are already packed or on the way cannot be cancelled midway.
+          </li>
+          <li>
+            <strong>Cancelled by Gozi:</strong> If an item goes out of stock or no rider is available, we will notify you promptly and cancel the affected order at zero cost.
+          </li>
+        </ul>
+      </PolicySection>
 
-          <div className="prose prose-emerald max-w-none space-y-8 text-gray-700 text-sm leading-relaxed">
-            <section className="space-y-3">
-              <h2 className="text-xl font-bold text-gray-900">1. Overview</h2>
-              <p>
-                At <strong>Gozi</strong>, we are committed to delivering 100% fresh, hygienic, and intact groceries, snacks, cold drinks, and daily essentials across Hetauda within 10–20 minutes. If anything goes wrong with your order, this policy explains how replacements and refunds are handled promptly.
-              </p>
-            </section>
+      <PolicySection number="03" title="Eligible returns & replacements">
+        <p>
+          Please report any issue within <strong>2 hours of delivery</strong> (and ideally before opening perishable or cooked items) if:
+        </p>
+        <ul className="list-disc pl-5 space-y-1.5 text-[#3F4844]">
+          <li>An item arrived damaged, leaking, broken, or unsealed.</li>
+          <li>An item from your receipt was missing from the bag.</li>
+          <li>A wrong product, size, or variety was delivered.</li>
+          <li>A packaged or dairy item was expired or visibly spoiled.</li>
+        </ul>
+        <p>
+          A quick photo shared with our support team helps us verify the issue and arrange a fast free replacement or refund.
+        </p>
+      </PolicySection>
 
-            <section className="space-y-3">
-              <h2 className="text-xl font-bold text-gray-900">2. Order Cancellation Rules</h2>
-              <ul className="list-disc pl-5 space-y-1.5">
-                <li>
-                  <strong>Before Packing / Dispatch:</strong> You can request cancellation free of charge if the order status is currently in <code>placed</code> before our dark store team starts packing.
-                </li>
-                <li>
-                  <strong>Once Dispatched (Out for Delivery):</strong> Due to our 10-minute instant delivery commitment and perishable nature of groceries, orders that have already been handed over to a rider (<code>handover</code>) cannot be cancelled midway.
-                </li>
-              </ul>
-            </section>
+      <PolicySection number="04" title="Items that cannot be returned">
+        <p>
+          For health and safety reasons, we cannot accept returns for change of mind on:
+        </p>
+        <ul className="list-disc pl-5 space-y-1.5 text-[#3F4844]">
+          <li>Freshly prepared restaurant food once delivered in good condition.</li>
+          <li>Opened food packages, beverages, personal care, or hygiene items.</li>
+          <li>Age-restricted or sealed items whose safety seal has been broken.</li>
+        </ul>
+      </PolicySection>
 
-            <section className="space-y-3">
-              <h2 className="text-xl font-bold text-gray-900">3. Damaged, Missing, or Expired Items</h2>
-              <p>
-                We inspect every product before it leaves our Hetauda dark store. However, if any of the following occur:
-              </p>
-              <ul className="list-disc pl-5 space-y-1.5">
-                <li>An item arrived broken, torn, or leaked during transit.</li>
-                <li>An item was missing from your delivery bag.</li>
-                <li>A dairy or perishable item is past its expiration date or spoiled.</li>
-                <li>An incorrect product variant was delivered.</li>
-              </ul>
-              <p>
-                <strong>Immediate Resolution:</strong> Contact our Hetauda helpline at <strong>+977 9812345678</strong> within 2 hours of delivery. We will immediately arrange either a <strong>free replacement within 15 minutes</strong> or an immediate bill adjustment.
-              </p>
-            </section>
+      <PolicySection number="05" title="Cash on Delivery adjustments & refunds">
+        <p>
+          For Cash on Delivery orders, if you inspect an item at the door and find it damaged or incorrect before paying, inform the rider immediately — that item will be deducted from your payable total on the spot.
+        </p>
+        <p>
+          If an issue is reported after payment is completed, approved refunds are issued back in cash, eSewa/Khalti transfer, or order credit within <strong>1–3 business days</strong>.
+        </p>
+      </PolicySection>
 
-            <section className="space-y-3">
-              <h2 className="text-xl font-bold text-gray-900">4. Cash on Delivery (COD) Adjustments</h2>
-              <p>
-                Because Gozi operates primarily on Cash on Delivery, if you inspect an item upon arrival and reject it at your doorstep before payment, the delivery partner will immediately deduct that line item from your final bill, allowing you to pay only for the accepted items.
-              </p>
-            </section>
-
-            <section className="space-y-3">
-              <h2 className="text-xl font-bold text-gray-900">5. Contact Support</h2>
-              <div className="p-4 rounded-xl bg-gray-50 border border-gray-200">
-                <p className="font-bold text-gray-900">Gozi Customer Resolutions Team</p>
-                <p>Phone: +977 9812345678 / +977 057-520000</p>
-                <p>Email: support@gozi.app</p>
-                <p>Hours: Daily 6:00 AM – 1:00 AM Midnight</p>
-              </div>
-            </section>
-          </div>
+      <PolicySection number="06" title="How to request help">
+        <div className="rounded-xl border border-[#E5E7E4] bg-[#F6F6F3] p-5 text-[14px] space-y-1">
+          <p className="font-semibold text-[#141816]">Gozi Customer Support — Hetauda</p>
+          <p>Phone: {SITE_CONFIG.phonePrimary} / {SITE_CONFIG.phoneSecondary}</p>
+          <p>Email: {SITE_CONFIG.email}</p>
+          <p>Hours: {SITE_CONFIG.hours}</p>
         </div>
-      </main>
-
-      <PublicFooter />
-    </div>
+      </PolicySection>
+    </PolicyLayout>
   );
 }

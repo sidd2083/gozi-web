@@ -1,105 +1,104 @@
 import React from 'react';
 import Link from 'next/link';
 import Image from 'next/image';
-import { MapPin, Phone, Mail, Clock, ShieldCheck, Lock } from 'lucide-react';
+import { SITE_CONFIG } from '@/lib/siteConfig';
 
 export const PublicFooter: React.FC = () => {
   return (
-    <footer className="bg-gray-900 text-gray-300 pt-16 pb-12 border-t border-gray-800">
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-        <div className="grid grid-cols-1 md:grid-cols-4 gap-10 pb-12 border-b border-gray-800">
-          {/* Brand Col */}
-          <div className="space-y-4 md:col-span-1">
-            <Link href="/" className="flex items-center gap-3">
-              <div className="relative w-10 h-10 rounded-full overflow-hidden border border-emerald-500/30">
-                <Image
-                  src="/gozi-logo.png"
-                  alt="Gozi Logo"
-                  fill
-                  className="object-cover"
-                />
+    <footer className="bg-[#111A17] text-[#C8D0CC]">
+      <div className="max-w-6xl mx-auto px-5 sm:px-8 pt-16 pb-12">
+        <div className="grid grid-cols-1 md:grid-cols-12 gap-10 pb-12 border-b border-white/10">
+          <div className="md:col-span-4 space-y-4">
+            <Link href="/" className="inline-flex items-center gap-2.5">
+              <div className="relative w-9 h-9 rounded-full overflow-hidden ring-1 ring-white/15">
+                <Image src="/gozi-logo.png" alt="Gozi" fill sizes="36px" className="object-cover" />
               </div>
-              <span className="text-2xl font-black text-white tracking-tight">gozi</span>
+              <span className="text-[21px] font-extrabold tracking-[-0.03em] text-white">gozi</span>
             </Link>
-            <p className="text-sm text-gray-400 leading-relaxed">
-              Hetauda&apos;s lightning-fast 10–20 minute delivery platform. Groceries, fresh snacks, cold drinks, beverages & smokes, late-night combos, and personal care right to your doorstep.
+            <p className="text-[14px] leading-relaxed text-[#9AA5A0] max-w-xs">
+              A quick-commerce and food delivery app currently operating in Hetauda, Nepal — with more cities on the way.
             </p>
-            <div className="flex items-center gap-2 text-xs text-emerald-400 font-semibold bg-emerald-950/60 border border-emerald-800/40 px-3 py-1.5 rounded-lg w-fit">
-              <ShieldCheck size={14} />
-              <span>100% Quality Inspected</span>
-            </div>
+            <p className="text-[12px] font-medium text-[#7FC4B4]">
+              Cash on Delivery &middot; NPR (Rs.)
+            </p>
           </div>
 
-          {/* Quick Links */}
-          <div>
-            <h4 className="text-sm font-bold text-white uppercase tracking-wider mb-4">Quick Links</h4>
-            <ul className="space-y-2.5 text-sm">
+          <div className="md:col-span-2 space-y-3">
+            <h4 className="text-[12px] font-semibold uppercase tracking-[0.08em] text-white">
+              Company
+            </h4>
+            <ul className="space-y-2.5 text-[14px]">
               <li>
-                <Link href="/" className="hover:text-emerald-400 transition-colors">Home</Link>
+                <Link href="/" className="hover:text-white transition-colors">Home</Link>
               </li>
               <li>
-                <Link href="/about" className="hover:text-emerald-400 transition-colors">About Gozi</Link>
+                <Link href="/about" className="hover:text-white transition-colors">About Us</Link>
               </li>
               <li>
-                <a href="#categories" className="hover:text-emerald-400 transition-colors">What We Deliver</a>
+                <Link href="/partner" className="hover:text-white transition-colors">Register Shop</Link>
               </li>
               <li>
-                <a href="#how-it-works" className="hover:text-emerald-400 transition-colors">How It Works</a>
+                <Link href="/rider" className="hover:text-white transition-colors">Become a Rider</Link>
               </li>
             </ul>
           </div>
 
-          {/* Policies */}
-          <div>
-            <h4 className="text-sm font-bold text-white uppercase tracking-wider mb-4">Policies & Terms</h4>
-            <ul className="space-y-2.5 text-sm">
+          <div className="md:col-span-3 space-y-3">
+            <h4 className="text-[12px] font-semibold uppercase tracking-[0.08em] text-white">
+              Policies
+            </h4>
+            <ul className="space-y-2.5 text-[14px]">
               <li>
-                <Link href="/refund-policy" className="hover:text-emerald-400 transition-colors">Refund & Cancellation Policy</Link>
+                <Link href="/delivery-policy" className="hover:text-white transition-colors">
+                  Delivery Policy
+                </Link>
               </li>
               <li>
-                <Link href="/privacy-policy" className="hover:text-emerald-400 transition-colors">Privacy Policy</Link>
+                <Link href="/refund-policy" className="hover:text-white transition-colors">
+                  Return &amp; Refund Policy
+                </Link>
               </li>
               <li>
-                <Link href="/terms" className="hover:text-emerald-400 transition-colors">Terms & Conditions</Link>
+                <Link href="/privacy-policy" className="hover:text-white transition-colors">
+                  Privacy Policy
+                </Link>
+              </li>
+              <li>
+                <Link href="/terms" className="hover:text-white transition-colors">
+                  Terms &amp; Conditions
+                </Link>
               </li>
             </ul>
           </div>
 
-          {/* Contact & Location */}
-          <div className="space-y-3">
-            <h4 className="text-sm font-bold text-white uppercase tracking-wider mb-4">Hetauda Store Hub</h4>
-            <div className="flex items-start gap-3 text-sm text-gray-300">
-              <MapPin size={18} className="text-emerald-500 shrink-0 mt-0.5" />
-              <span>School Road, Ward 4, Hetauda, Makwanpur, Bagmati Province, Nepal</span>
-            </div>
-            <div className="flex items-center gap-3 text-sm text-gray-300">
-              <Phone size={18} className="text-emerald-500 shrink-0" />
-              <span>+977 9812345678 / +977 057-520000</span>
-            </div>
-            <div className="flex items-center gap-3 text-sm text-gray-300">
-              <Mail size={18} className="text-emerald-500 shrink-0" />
-              <span>support@gozi.app</span>
-            </div>
-            <div className="flex items-center gap-3 text-sm text-gray-300">
-              <Clock size={18} className="text-emerald-500 shrink-0" />
-              <span>Open Daily: 6:00 AM – 1:00 AM</span>
+          <div className="md:col-span-3 space-y-3">
+            <h4 className="text-[12px] font-semibold uppercase tracking-[0.08em] text-white">
+              Hetauda Office
+            </h4>
+            <div className="space-y-2 text-[14px] text-[#9AA5A0]">
+              <p>{SITE_CONFIG.address}</p>
+              <p>
+                <a href={`tel:${SITE_CONFIG.phonePrimary.replace(/\s+/g, '')}`} className="hover:text-white transition-colors">
+                  {SITE_CONFIG.phonePrimary}
+                </a>
+                {' / '}
+                {SITE_CONFIG.phoneSecondary}
+              </p>
+              <p>
+                <a href={`mailto:${SITE_CONFIG.email}`} className="hover:text-white transition-colors">
+                  {SITE_CONFIG.email}
+                </a>
+              </p>
+              <p className="text-[13px] text-[#7F8B86]">{SITE_CONFIG.hours}</p>
             </div>
           </div>
         </div>
 
-        {/* Bottom Bar with subtle Admin link */}
-        <div className="pt-8 flex flex-col sm:flex-row items-center justify-between gap-4 text-xs text-gray-500">
-          <p>© {new Date().getFullYear()} Gozi Quick Commerce. All rights reserved. Made for Hetauda, Nepal.</p>
-          <div className="flex items-center gap-6">
-            <span>Prices in NPR (Rs.) • Cash on Delivery</span>
-            <Link 
-              href="/admin" 
-              className="inline-flex items-center gap-1.5 text-gray-500 hover:text-emerald-400 transition-colors py-1 px-2.5 rounded-md hover:bg-gray-800"
-            >
-              <Lock size={12} />
-              <span>Admin Portal</span>
-            </Link>
-          </div>
+        <div className="pt-7 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 text-[13px] text-[#7F8B86]">
+          <p>&copy; {new Date().getFullYear()} Gozi. All rights reserved. Operating in Hetauda, Nepal.</p>
+          <Link href="/admin" className="hover:text-white transition-colors">
+            Team Portal
+          </Link>
         </div>
       </div>
     </footer>

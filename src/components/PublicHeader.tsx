@@ -1,64 +1,115 @@
-import React from 'react';
+'use client';
+
+import React, { useState } from 'react';
 import Link from 'next/link';
 import Image from 'next/image';
-import { Download } from 'lucide-react';
+import { usePathname } from 'next/navigation';
+import { Menu, X } from 'lucide-react';
+import { SITE_CONFIG } from '@/lib/siteConfig';
+
+const NAV_LINKS = [
+  { href: '/', label: 'Home' },
+  { href: '/about', label: 'About' },
+  { href: '/partner', label: 'Register Shop' },
+  { href: '/rider', label: 'Become a Rider' },
+  { href: '/delivery-policy', label: 'Delivery' },
+];
 
 export const PublicHeader: React.FC = () => {
+  const pathname = usePathname();
+  const [open, setOpen] = useState(false);
+
   return (
-    <header className="sticky top-0 z-50 bg-white/95 backdrop-blur-md border-b border-gray-100">
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-20 flex items-center justify-between">
-        {/* Logo */}
-        <Link href="/" className="flex items-center gap-3 group">
-          <div className="relative w-11 h-11 rounded-full overflow-hidden shadow-sm border border-emerald-100 group-hover:scale-105 transition-transform">
+    <header className="sticky top-0 z-50 bg-white/95 backdrop-blur border-b border-[#E5E7E4]">
+      <div className="max-w-6xl mx-auto px-5 sm:px-8 h-[72px] flex items-center justify-between gap-4">
+        <Link href="/" className="flex items-center gap-2.5 shrink-0" onClick={() => setOpen(false)}>
+          <div className="relative w-9 h-9 rounded-full overflow-hidden ring-1 ring-black/5">
             <Image
               src="/gozi-logo.png"
-              alt="Gozi Logo"
+              alt="Gozi"
               fill
+              sizes="36px"
               className="object-cover"
               priority
             />
           </div>
-          <div className="flex flex-col">
-            <span className="text-2xl font-black text-gray-900 tracking-tight flex items-center gap-1">
+          <div className="flex flex-col leading-none">
+            <span className="text-[20px] font-extrabold tracking-[-0.03em] text-[#141816]">
               gozi
-              <span className="w-2 h-2 rounded-full bg-emerald-600 inline-block"></span>
             </span>
-            <span className="text-[10px] font-bold text-emerald-700 tracking-wider uppercase -mt-1">
-              Hetauda, Nepal
+            <span className="text-[11px] font-medium text-[#545E59] mt-0.5">
+              {SITE_CONFIG.currentCity}, Nepal
             </span>
           </div>
         </Link>
 
-        {/* Navigation Links */}
-        <nav className="hidden md:flex items-center gap-8">
-          <Link href="/" className="text-sm font-semibold text-gray-700 hover:text-emerald-600 transition-colors">
-            Home
-          </Link>
-          <Link href="/about" className="text-sm font-semibold text-gray-700 hover:text-emerald-600 transition-colors">
-            About
-          </Link>
-          <Link href="/refund-policy" className="text-sm font-semibold text-gray-700 hover:text-emerald-600 transition-colors">
-            Refunds
-          </Link>
-          <Link href="/privacy-policy" className="text-sm font-semibold text-gray-700 hover:text-emerald-600 transition-colors">
-            Privacy
-          </Link>
-          <Link href="/terms" className="text-sm font-semibold text-gray-700 hover:text-emerald-600 transition-colors">
-            Terms
-          </Link>
+        <nav className="hidden md:flex items-center gap-7" aria-label="Primary">
+          {NAV_LINKS.map((item) => {
+            const active = pathname === item.href;
+            return (
+              <Link
+                key={item.href}
+                href={item.href}
+                className={`text-[14px] font-medium transition-colors ${
+                  active
+                    ? 'text-[#1D7F6B] font-semibold'
+                    : 'text-[#545E59] hover:text-[#141816]'
+                }`}
+              >
+                {item.label}
+              </Link>
+            );
+          })}
         </nav>
 
-        {/* CTA Button */}
-        <div className="flex items-center gap-3">
+        <div className="hidden md:flex items-center gap-3">
           <a
-            href="#download-app"
-            className="inline-flex items-center gap-2 px-5 py-2.5 rounded-full bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-bold shadow-sm shadow-emerald-600/30 hover:shadow-md transition-all active:scale-95"
+            href={SITE_CONFIG.androidApkUrl}
+            className="inline-flex items-center justify-center px-5 py-2.5 rounded-full bg-[#141816] hover:bg-[#1D7F6B] text-white text-[13px] font-semibold transition-colors"
           >
-            <Download size={16} />
-            <span>Download App</span>
+            Download App
           </a>
         </div>
+
+        <button
+          type="button"
+          onClick={() => setOpen((v) => !v)}
+          className="md:hidden inline-flex items-center justify-center w-10 h-10 rounded-full border border-[#E5E7E4] text-[#141816]"
+          aria-label={open ? 'Close menu' : 'Open menu'}
+          aria-expanded={open}
+        >
+          {open ? <X size={18} /> : <Menu size={18} />}
+        </button>
       </div>
+
+      {open && (
+        <div className="md:hidden border-t border-[#E5E7E4] bg-white">
+          <nav className="max-w-6xl mx-auto px-5 py-4 flex flex-col gap-1" aria-label="Mobile">
+            {NAV_LINKS.map((item) => {
+              const active = pathname === item.href;
+              return (
+                <Link
+                  key={item.href}
+                  href={item.href}
+                  onClick={() => setOpen(false)}
+                  className={`px-3 py-2.5 rounded-lg text-[15px] font-medium ${
+                    active ? 'bg-[#EDF6F3] text-[#1D7F6B] font-semibold' : 'text-[#141816]'
+                  }`}
+                >
+                  {item.label}
+                </Link>
+              );
+            })}
+            <a
+              href={SITE_CONFIG.androidApkUrl}
+              onClick={() => setOpen(false)}
+              className="mt-3 inline-flex items-center justify-center px-5 py-3 rounded-full bg-[#141816] text-white text-[14px] font-semibold"
+            >
+              Download Android App
+            </a>
+          </nav>
+        </div>
+      )}
     </header>
   );
 };

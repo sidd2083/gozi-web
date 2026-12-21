@@ -4,12 +4,12 @@
 
 :root {
   --background: #ffffff;
-  --foreground: #141816;
-  --surface: #f6f6f3;
-  --border: #e5e7e4;
-  --gozi-teal: #1d7f6b;
-  --gozi-teal-dark: #166656;
-  --gozi-orange: #e8611a;
+  --foreground: #0f172a;
+  --surface: #f5f9f8;
+  --border: #e2e8e6;
+  --gozi-teal: #27a98c;
+  --gozi-teal-dark: #157a64;
+  --gozi-orange: #f26a1b;
 }
 
 html {
@@ -25,16 +25,17 @@ body {
   background-color: var(--background);
   font-family: var(--font-sans), "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
   text-rendering: optimizeLegibility;
+  overflow-x: hidden;
 }
 
 /* Keep crisp readability across admin & public form fields */
 input, select, textarea {
-  color: #141816;
+  color: #0f172a;
   background-color: #ffffff;
 }
 
 input::placeholder, textarea::placeholder {
-  color: #6b7470;
+  color: #64748b;
   opacity: 1;
 }
 
@@ -47,6 +48,118 @@ table td {
 }
 
 ::selection {
-  background-color: #d7ede7;
-  color: #0e3f35;
+  background-color: #c9f0e6;
+  color: #0c4236;
+}
+
+/* === Smooth GPU-accelerated motion === */
+@keyframes goziMarqueeLeft {
+  0% { transform: translate3d(0, 0, 0); }
+  100% { transform: translate3d(-50%, 0, 0); }
+}
+
+@keyframes goziMarqueeRight {
+  0% { transform: translate3d(-50%, 0, 0); }
+  100% { transform: translate3d(0, 0, 0); }
+}
+
+@keyframes goziRiderCruise {
+  0% { transform: translate3d(-24%, 0, 0); }
+  100% { transform: translate3d(112vw, 0, 0); }
+}
+
+@keyframes goziScooterBob {
+  0%, 100% { transform: translateY(0px) rotate(0deg); }
+  50% { transform: translateY(-4px) rotate(-0.6deg); }
+}
+
+@keyframes goziFloatSlow {
+  0%, 100% { transform: translateY(0px); }
+  50% { transform: translateY(-8px); }
+}
+
+@keyframes goziRoadDash {
+  0% { background-position: 0 0; }
+  100% { background-position: -64px 0; }
+}
+
+@keyframes goziPulseRing {
+  0% { transform: scale(0.95); opacity: 0.7; }
+  70% { transform: scale(1.65); opacity: 0; }
+  100% { transform: scale(1.65); opacity: 0; }
+}
+
+.gozi-marquee-left {
+  display: flex;
+  width: max-content;
+  animation: goziMarqueeLeft 38s linear infinite;
+  will-change: transform;
+}
+
+.gozi-marquee-right {
+  display: flex;
+  width: max-content;
+  animation: goziMarqueeRight 42s linear infinite;
+  will-change: transform;
+}
+
+.gozi-marquee-wrap:hover .gozi-marquee-left,
+.gozi-marquee-wrap:hover .gozi-marquee-right {
+  animation-play-state: paused;
+}
+
+.gozi-rider-lane {
+  animation: goziRiderCruise 14s linear infinite;
+  will-change: transform;
+}
+
+.gozi-scooter-bob {
+  animation: goziScooterBob 0.9s ease-in-out infinite;
+}
+
+.gozi-float-slow {
+  animation: goziFloatSlow 4.5s ease-in-out infinite;
+}
+
+.gozi-road-dashes {
+  background-image: repeating-linear-gradient(
+    90deg,
+    #cbd5e1 0px,
+    #cbd5e1 28px,
+    transparent 28px,
+    transparent 64px
+  );
+  background-size: 64px 3px;
+  background-repeat: repeat-x;
+  animation: goziRoadDash 0.85s linear infinite;
+}
+
+.gozi-pulse-ring {
+  animation: goziPulseRing 2s ease-out infinite;
+}
+
+.gozi-no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.gozi-no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+/* Soft paper grid texture for hero backdrop (subtle, not noisy) */
+.gozi-dot-grid {
+  background-image: radial-gradient(rgba(39, 169, 140, 0.14) 1px, transparent 1px);
+  background-size: 22px 22px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .gozi-marquee-left,
+  .gozi-marquee-right,
+  .gozi-rider-lane,
+  .gozi-scooter-bob,
+  .gozi-float-slow,
+  .gozi-road-dashes,
+  .gozi-pulse-ring {
+    animation: none !important;
+  }
 }

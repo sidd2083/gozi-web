@@ -1,0 +1,1059 @@
+{
+  "catalogVersion": 188,
+  "exportedAt": "2026-12-21T18:13:40.754Z",
+  "stats": {
+    "sectionCount": 9,
+    "categoryCount": 33,
+    "productCount": 64
+  },
+  "sections": [
+    {
+      "id": "IFIam2fqXDYiiLTagORI",
+      "name": "Grocery & Kitchen",
+      "displayOrder": 1
+    },
+    {
+      "id": "TJU0Fe09GXpbI64arMj0",
+      "name": "Snacks & Drinks",
+      "displayOrder": 2
+    },
+    {
+      "id": "LnXJThwjqcxJ9nUiwSpH",
+      "name": "Beauty & Personal Care",
+      "displayOrder": 3
+    },
+    {
+      "id": "2uy1kOzFLnXSttu2KI9Z",
+      "name": "Household Essentials & Stationery",
+      "displayOrder": 4
+    },
+    {
+      "id": "MHsO435YJhm7ax3NqH1a",
+      "name": "Liquors & Smokes",
+      "displayOrder": 5
+    },
+    {
+      "id": "gpQyEGj1JYWhI5zn0xL3",
+      "name": "Electronic & Accessories",
+      "displayOrder": 6
+    },
+    {
+      "id": "FwIzSBmzU0VQzhJ8B6Zo",
+      "name": "Frozen Items",
+      "displayOrder": 7
+    },
+    {
+      "id": "v6jx4cuKvZ6i1w5yRCbL",
+      "name": "Late Night Combos",
+      "displayOrder": 8
+    },
+    {
+      "id": "YHzBHwCKSJzZm7QG3AL7",
+      "name": "Trending Products",
+      "displayOrder": 9
+    }
+  ],
+  "categories": [
+    {
+      "id": "2u3Zj5sMvp3Lh8ujK6Yv",
+      "name": "Veg & Fruits",
+      "sectionName": "Grocery & Kitchen",
+      "displayOrder": 1,
+      "imageUrl": "/catalog/cat_2u3Zj5sMvp3Lh8ujK6Yv.webp"
+    },
+    {
+      "id": "HuGP2CTMvjMCCL4geCqE",
+      "name": "Home & Lifestyle",
+      "sectionName": "Household Essentials & Stationery",
+      "displayOrder": 1,
+      "imageUrl": "/catalog/cat_HuGP2CTMvjMCCL4geCqE.webp"
+    },
+    {
+      "id": "Rqso8nUCfFhWdd1o7VLp",
+      "name": "Bath & Body",
+      "sectionName": "Beauty & Personal Care",
+      "displayOrder": 1,
+      "imageUrl": "/catalog/cat_Rqso8nUCfFhWdd1o7VLp.webp"
+    },
+    {
+      "id": "XZAngB5SluUyIYdXs6Yo",
+      "name": "Home Appliances",
+      "sectionName": "Electronic & Accessories",
+      "displayOrder": 1,
+      "imageUrl": "/catalog/cat_XZAngB5SluUyIYdXs6Yo.webp"
+    },
+    {
+      "id": "Zo76Qbhgy4z3Pv2O1XDQ",
+      "name": "Chips & Namkeen",
+      "sectionName": "Snacks & Drinks",
+      "displayOrder": 1,
+      "imageUrl": "/catalog/cat_Zo76Qbhgy4z3Pv2O1XDQ.webp"
+    },
+    {
+      "id": "k704Dd4uCMKeakDe26Ib",
+      "name": "Smokes",
+      "sectionName": "Liquors & Smokes",
+      "displayOrder": 1,
+      "imageUrl": "/catalog/cat_k704Dd4uCMKeakDe26Ib.webp"
+    },
+    {
+      "id": "4uKZZpZ9gKySOWa5YPvY",
+      "name": "Atta, Rice & Dal",
+      "sectionName": "Grocery & Kitchen",
+      "displayOrder": 2,
+      "imageUrl": "/catalog/cat_4uKZZpZ9gKySOWa5YPvY.webp"
+    },
+    {
+      "id": "HXhHDZVcqyNZ5HrBy6u6",
+      "name": "Mobile & Accessories",
+      "sectionName": "Electronic & Accessories",
+      "displayOrder": 2,
+      "imageUrl": "/catalog/cat_HXhHDZVcqyNZ5HrBy6u6.webp"
+    },
+    {
+      "id": "SUbWeXazo4XzuDjmv0bR",
+      "name": "Sweets & Chocolates",
+      "sectionName": "Snacks & Drinks",
+      "displayOrder": 2,
+      "imageUrl": "/catalog/cat_SUbWeXazo4XzuDjmv0bR.webp"
+    },
+    {
+      "id": "V970JujdtU3oRDdKTeuh",
+      "name": "Hair",
+      "sectionName": "Beauty & Personal Care",
+      "displayOrder": 2,
+      "imageUrl": "/catalog/cat_V970JujdtU3oRDdKTeuh.webp"
+    },
+    {
+      "id": "aGg98xcNGHzdedJxtfhh",
+      "name": "Liquors",
+      "sectionName": "Liquors & Smokes",
+      "displayOrder": 2,
+      "imageUrl": "/catalog/cat_aGg98xcNGHzdedJxtfhh.webp"
+    },
+    {
+      "id": "wtFg1iLSc6J9EgWJwz0v",
+      "name": "Cleaners & Repellents",
+      "sectionName": "Household Essentials & Stationery",
+      "displayOrder": 2,
+      "imageUrl": "/catalog/cat_wtFg1iLSc6J9EgWJwz0v.webp"
+    },
+    {
+      "id": "KrAKYVHlZaSVhZZvoZSm",
+      "name": "Computer Appliances",
+      "sectionName": "Electronic & Accessories",
+      "displayOrder": 3,
+      "imageUrl": "/catalog/cat_KrAKYVHlZaSVhZZvoZSm.webp"
+    },
+    {
+      "id": "SoZIzYyagyhSe0DadJ8d",
+      "name": "Oil, Ghee & Masala",
+      "sectionName": "Grocery & Kitchen",
+      "displayOrder": 3,
+      "imageUrl": "/catalog/cat_SoZIzYyagyhSe0DadJ8d.webp"
+    },
+    {
+      "id": "SqaUDrjjLVJViPrIrvTv",
+      "name": "Drinks & Juices",
+      "sectionName": "Snacks & Drinks",
+      "displayOrder": 3,
+      "imageUrl": "/catalog/cat_SqaUDrjjLVJViPrIrvTv.webp"
+    },
+    {
+      "id": "qtUcC9MdFXrK3InFhDls",
+      "name": "Stationery Items",
+      "sectionName": "Household Essentials & Stationery",
+      "displayOrder": 3,
+      "imageUrl": "/catalog/cat_qtUcC9MdFXrK3InFhDls.webp"
+    },
+    {
+      "id": "r2wBCDS0IWDhqG9BkKeS",
+      "name": "Skin & Face",
+      "sectionName": "Beauty & Personal Care",
+      "displayOrder": 3,
+      "imageUrl": "/catalog/cat_r2wBCDS0IWDhqG9BkKeS.webp"
+    },
+    {
+      "id": "Fnf4CpgYy2RLQEClNBwx",
+      "name": "Games & Sports",
+      "sectionName": "Household Essentials & Stationery",
+      "displayOrder": 4,
+      "imageUrl": "/catalog/cat_Fnf4CpgYy2RLQEClNBwx.webp"
+    },
+    {
+      "id": "MnlM8S8dTudZpsj4qoB2",
+      "name": "Tea, Coffee & Milk Drinks",
+      "sectionName": "Snacks & Drinks",
+      "displayOrder": 4,
+      "imageUrl": "/catalog/cat_MnlM8S8dTudZpsj4qoB2.webp"
+    },
+    {
+      "id": "PuyUCJYrPZ4W8lGvSaJW",
+      "name": "Beauty & Cosmetics",
+      "sectionName": "Beauty & Personal Care",
+      "displayOrder": 4,
+      "imageUrl": "/catalog/cat_PuyUCJYrPZ4W8lGvSaJW.webp"
+    },
+    {
+      "id": "XnmK956ZU3qQcZmuSWHh",
+      "name": "Dairy, Bread & Eggs",
+      "sectionName": "Grocery & Kitchen",
+      "displayOrder": 4,
+      "imageUrl": "/catalog/cat_XnmK956ZU3qQcZmuSWHh.webp"
+    },
+    {
+      "id": "AMNQdmOVJpkPnyEM5MFh",
+      "name": "Bakery & Biscuits",
+      "sectionName": "Grocery & Kitchen",
+      "displayOrder": 5,
+      "imageUrl": "/catalog/cat_AMNQdmOVJpkPnyEM5MFh.webp"
+    },
+    {
+      "id": "DqutNSk6BMPfWKFeWymX",
+      "name": "Feminine Hygiene",
+      "sectionName": "Beauty & Personal Care",
+      "displayOrder": 5,
+      "imageUrl": "/catalog/cat_DqutNSk6BMPfWKFeWymX.webp"
+    },
+    {
+      "id": "S0CxpYKhltwFJ9aNPOaL",
+      "name": "Instant Food",
+      "sectionName": "Snacks & Drinks",
+      "displayOrder": 5,
+      "imageUrl": "/catalog/cat_S0CxpYKhltwFJ9aNPOaL.webp"
+    },
+    {
+      "id": "aKRrtQccibA7q8LFUeRg",
+      "name": "Celebrations",
+      "sectionName": "Household Essentials & Stationery",
+      "displayOrder": 5,
+      "imageUrl": "/catalog/cat_aKRrtQccibA7q8LFUeRg.webp"
+    },
+    {
+      "id": "StR2bucOTbYPMsU7jgnR",
+      "name": "Sauces & Jams",
+      "sectionName": "Snacks & Drinks",
+      "displayOrder": 6,
+      "imageUrl": "/catalog/cat_StR2bucOTbYPMsU7jgnR.webp"
+    },
+    {
+      "id": "fZ1TuxlDe9bTE3lU471j",
+      "name": "Baby Care",
+      "sectionName": "Beauty & Personal Care",
+      "displayOrder": 6,
+      "imageUrl": "/catalog/cat_fZ1TuxlDe9bTE3lU471j.webp"
+    },
+    {
+      "id": "vI5EPFG4bKtSdhKSoWQX",
+      "name": "Dry Fruits & Cereals",
+      "sectionName": "Grocery & Kitchen",
+      "displayOrder": 6,
+      "imageUrl": "/catalog/cat_vI5EPFG4bKtSdhKSoWQX.webp"
+    },
+    {
+      "id": "BiWhwYrOtLNREYGbpGBI",
+      "name": "Ice Cream & Desserts",
+      "sectionName": "Snacks & Drinks",
+      "displayOrder": 7,
+      "imageUrl": "/catalog/cat_BiWhwYrOtLNREYGbpGBI.webp"
+    },
+    {
+      "id": "BvNPIn3w0k32NO5hBC2N",
+      "name": "Chicken, Meat & Fish",
+      "sectionName": "Grocery & Kitchen",
+      "displayOrder": 7,
+      "imageUrl": "/catalog/cat_BvNPIn3w0k32NO5hBC2N.webp"
+    },
+    {
+      "id": "uODRb5b2BY3V44Bp3V3d",
+      "name": "Sexual Wellness",
+      "sectionName": "Beauty & Personal Care",
+      "displayOrder": 7,
+      "imageUrl": "/catalog/cat_uODRb5b2BY3V44Bp3V3d.webp"
+    },
+    {
+      "id": "1G6SkT5FOYRudLejLgfL",
+      "name": "Kitchenware & Appliances",
+      "sectionName": "Grocery & Kitchen",
+      "displayOrder": 8,
+      "imageUrl": "/catalog/cat_1G6SkT5FOYRudLejLgfL.webp"
+    },
+    {
+      "id": "mA6gnCUqPNMuI34iejEd",
+      "name": "Toffee & Candies",
+      "sectionName": "Snacks & Drinks",
+      "displayOrder": 8,
+      "imageUrl": "/catalog/cat_mA6gnCUqPNMuI34iejEd.webp"
+    }
+  ],
+  "products": [
+    {
+      "id": "V1c2WpFiRC6qOYHSl6ST",
+      "name": "Xtreme Energy Drink",
+      "unit": "330ml",
+      "categoryId": "SqaUDrjjLVJViPrIrvTv",
+      "categoryName": "Drinks & Juices",
+      "sectionName": "Snacks & Drinks",
+      "mrp": 165,
+      "sellingPrice": 140,
+      "discountPercent": 15,
+      "imageUrl": "/catalog/prod_V1c2WpFiRC6qOYHSl6ST.webp"
+    },
+    {
+      "id": "1iZKoHHR4FeUFbxqBaCY",
+      "name": "Current Achari Sticks",
+      "unit": "80g",
+      "categoryId": "Zo76Qbhgy4z3Pv2O1XDQ",
+      "categoryName": "Chips & Namkeen",
+      "sectionName": "Snacks & Drinks",
+      "mrp": 50,
+      "sellingPrice": 50,
+      "discountPercent": 0,
+      "imageUrl": "/catalog/prod_1iZKoHHR4FeUFbxqBaCY.webp"
+    },
+    {
+      "id": "ADVJDPmfiu2aG17xKuKT",
+      "name": "Lay's American Style Cream & Onion Potato Chips",
+      "unit": "41g",
+      "categoryId": "Zo76Qbhgy4z3Pv2O1XDQ",
+      "categoryName": "Chips & Namkeen",
+      "sectionName": "Snacks & Drinks",
+      "mrp": 50,
+      "sellingPrice": 50,
+      "discountPercent": 0,
+      "imageUrl": "/catalog/prod_ADVJDPmfiu2aG17xKuKT.webp"
+    },
+    {
+      "id": "VbeMn2iqD84qGiMaR8kx",
+      "name": "Current Hot n Spicy Sticks",
+      "unit": "80g",
+      "categoryId": "Zo76Qbhgy4z3Pv2O1XDQ",
+      "categoryName": "Chips & Namkeen",
+      "sectionName": "Snacks & Drinks",
+      "mrp": 50,
+      "sellingPrice": 50,
+      "discountPercent": 0,
+      "imageUrl": "/catalog/prod_VbeMn2iqD84qGiMaR8kx.webp"
+    },
+    {
+      "id": "xxvYsqFvC0ouXF0miR4k",
+      "name": "Haldiram Plain Bhujia -",
+      "unit": "180g",
+      "categoryId": "Zo76Qbhgy4z3Pv2O1XDQ",
+      "categoryName": "Chips & Namkeen",
+      "sectionName": "Snacks & Drinks",
+      "mrp": 150,
+      "sellingPrice": 150,
+      "discountPercent": 0,
+      "imageUrl": "/catalog/prod_xxvYsqFvC0ouXF0miR4k.webp"
+    },
+    {
+      "id": "0D1Au6DDNHfy0TcmAbhe",
+      "name": "HS Apple Tea Drink - 400g",
+      "unit": "400g",
+      "categoryId": "MnlM8S8dTudZpsj4qoB2",
+      "categoryName": "Tea, Coffee & Milk Drinks",
+      "sectionName": "Snacks & Drinks",
+      "mrp": 650,
+      "sellingPrice": 650,
+      "discountPercent": 0,
+      "imageUrl": "/catalog/prod_0D1Au6DDNHfy0TcmAbhe.webp"
+    },
+    {
+      "id": "1Zdfl3DTdrtnaeuuspdx",
+      "name": "Mountain Java Coffee Beans Arabica Speciality - 1kg",
+      "unit": "1 kg",
+      "categoryId": "MnlM8S8dTudZpsj4qoB2",
+      "categoryName": "Tea, Coffee & Milk Drinks",
+      "sectionName": "Snacks & Drinks",
+      "mrp": 2500,
+      "sellingPrice": 2500,
+      "discountPercent": 0,
+      "imageUrl": "/catalog/prod_1Zdfl3DTdrtnaeuuspdx.webp"
+    },
+    {
+      "id": "25Kho9M9ON2zAyg4EW01",
+      "name": "Rakura Super Herbs Blissful Organic Hibiscus Grean Tea (20Tea Bag) - 30g",
+      "unit": "30g",
+      "categoryId": "MnlM8S8dTudZpsj4qoB2",
+      "categoryName": "Tea, Coffee & Milk Drinks",
+      "sectionName": "Snacks & Drinks",
+      "mrp": 280,
+      "sellingPrice": 280,
+      "discountPercent": 0,
+      "imageUrl": "/catalog/prod_25Kho9M9ON2zAyg4EW01.webp"
+    },
+    {
+      "id": "2hQLJOHMSOwTn0kJmup5",
+      "name": "Real Fruit Power Pineapple Juice",
+      "unit": "1L",
+      "categoryId": "SqaUDrjjLVJViPrIrvTv",
+      "categoryName": "Drinks & Juices",
+      "sectionName": "Snacks & Drinks",
+      "mrp": 300,
+      "sellingPrice": 290,
+      "discountPercent": 3,
+      "imageUrl": "/catalog/prod_2hQLJOHMSOwTn0kJmup5.webp"
+    },
+    {
+      "id": "32amFv0174EGDSiapTef",
+      "name": "Current Cheese Balls",
+      "unit": "60g",
+      "categoryId": "Zo76Qbhgy4z3Pv2O1XDQ",
+      "categoryName": "Chips & Namkeen",
+      "sectionName": "Snacks & Drinks",
+      "mrp": 50,
+      "sellingPrice": 50,
+      "discountPercent": 0,
+      "imageUrl": "/catalog/prod_32amFv0174EGDSiapTef.webp"
+    },
+    {
+      "id": "3r90G1BV8DLigVAXWxym",
+      "name": "Rakura Organic Jasmine Himalayan Green Tea (25Tea Bag) - 37.5g",
+      "unit": "37.5g",
+      "categoryId": "MnlM8S8dTudZpsj4qoB2",
+      "categoryName": "Tea, Coffee & Milk Drinks",
+      "sectionName": "Snacks & Drinks",
+      "mrp": 280,
+      "sellingPrice": 280,
+      "discountPercent": 0,
+      "imageUrl": "/catalog/prod_3r90G1BV8DLigVAXWxym.webp"
+    },
+    {
+      "id": "47mpvHsqTROYAtmoFqaN",
+      "name": "Tokla Gold Tea - 1kg",
+      "unit": "1 kg",
+      "categoryId": "MnlM8S8dTudZpsj4qoB2",
+      "categoryName": "Tea, Coffee & Milk Drinks",
+      "sectionName": "Snacks & Drinks",
+      "mrp": 565,
+      "sellingPrice": 565,
+      "discountPercent": 0,
+      "imageUrl": "/catalog/prod_47mpvHsqTROYAtmoFqaN.webp"
+    },
+    {
+      "id": "5e9YsP9gsabUxKD2lH9M",
+      "name": "Current Spicy Cheese Balls",
+      "unit": "60g",
+      "categoryId": "Zo76Qbhgy4z3Pv2O1XDQ",
+      "categoryName": "Chips & Namkeen",
+      "sectionName": "Snacks & Drinks",
+      "mrp": 100,
+      "sellingPrice": 90,
+      "discountPercent": 10,
+      "imageUrl": "/catalog/prod_5e9YsP9gsabUxKD2lH9M.webp"
+    },
+    {
+      "id": "9C2BzUu8J4EORQDIVIPi",
+      "name": "Dabur Glucose-D Energy Drink Mix",
+      "unit": "500g",
+      "categoryId": "SqaUDrjjLVJViPrIrvTv",
+      "categoryName": "Drinks & Juices",
+      "sectionName": "Snacks & Drinks",
+      "mrp": 230,
+      "sellingPrice": 220,
+      "discountPercent": 4,
+      "imageUrl": "/catalog/prod_9C2BzUu8J4EORQDIVIPi.webp"
+    },
+    {
+      "id": "AimXXNo42hJMElZX9cuU",
+      "name": "Lay's Spanish Tomato Tango Potato Chips",
+      "unit": "41g",
+      "categoryId": "Zo76Qbhgy4z3Pv2O1XDQ",
+      "categoryName": "Chips & Namkeen",
+      "sectionName": "Snacks & Drinks",
+      "mrp": 50,
+      "sellingPrice": 50,
+      "discountPercent": 0,
+      "imageUrl": "/catalog/prod_AimXXNo42hJMElZX9cuU.webp"
+    },
+    {
+      "id": "AjvEXOggVWhJoiyqbVDP",
+      "name": "Horlicks Classic Malt Drink Mix - 500g",
+      "unit": "500g",
+      "categoryId": "MnlM8S8dTudZpsj4qoB2",
+      "categoryName": "Tea, Coffee & Milk Drinks",
+      "sectionName": "Snacks & Drinks",
+      "mrp": 345,
+      "sellingPrice": 345,
+      "discountPercent": 0,
+      "imageUrl": "/catalog/prod_AjvEXOggVWhJoiyqbVDP.webp"
+    },
+    {
+      "id": "C0U4R9teIHpmmrFPKscB",
+      "name": "Tokla Swadilo Tea - 1kg",
+      "unit": "1 kg",
+      "categoryId": "MnlM8S8dTudZpsj4qoB2",
+      "categoryName": "Tea, Coffee & Milk Drinks",
+      "sectionName": "Snacks & Drinks",
+      "mrp": 545,
+      "sellingPrice": 545,
+      "discountPercent": 0,
+      "imageUrl": "/catalog/prod_C0U4R9teIHpmmrFPKscB.webp"
+    },
+    {
+      "id": "CZg3uOTjULH1lrLwSCB7",
+      "name": "Rakura Organic Chamomile Himalayan Green Tea (25Tea Bag) - 37.5g",
+      "unit": "37.5g",
+      "categoryId": "MnlM8S8dTudZpsj4qoB2",
+      "categoryName": "Tea, Coffee & Milk Drinks",
+      "sectionName": "Snacks & Drinks",
+      "mrp": 275,
+      "sellingPrice": 275,
+      "discountPercent": 0,
+      "imageUrl": "/catalog/prod_CZg3uOTjULH1lrLwSCB7.webp"
+    },
+    {
+      "id": "Cqp5FscyO4GhUUjfblwv",
+      "name": "Tokla Asli Masala Tea - 500g",
+      "unit": "500g",
+      "categoryId": "MnlM8S8dTudZpsj4qoB2",
+      "categoryName": "Tea, Coffee & Milk Drinks",
+      "sectionName": "Snacks & Drinks",
+      "mrp": 295,
+      "sellingPrice": 295,
+      "discountPercent": 0,
+      "imageUrl": "/catalog/prod_Cqp5FscyO4GhUUjfblwv.webp"
+    },
+    {
+      "id": "D9KBxE31rF5SCWD3yIzF",
+      "name": "Sprite",
+      "unit": "2.25L",
+      "categoryId": "SqaUDrjjLVJViPrIrvTv",
+      "categoryName": "Drinks & Juices",
+      "sectionName": "Snacks & Drinks",
+      "mrp": 270,
+      "sellingPrice": 270,
+      "discountPercent": 0,
+      "imageUrl": "/catalog/prod_D9KBxE31rF5SCWD3yIzF.webp"
+    },
+    {
+      "id": "Dc7DLB8634zQts48tSDY",
+      "name": "Frooti Mango Drink",
+      "unit": "200ml",
+      "categoryId": "SqaUDrjjLVJViPrIrvTv",
+      "categoryName": "Drinks & Juices",
+      "sectionName": "Snacks & Drinks",
+      "mrp": 30,
+      "sellingPrice": 30,
+      "discountPercent": 0,
+      "imageUrl": "/catalog/prod_Dc7DLB8634zQts48tSDY.webp"
+    },
+    {
+      "id": "GSEE6Bx51h2CI33mawOr",
+      "name": "Sai Kripa Gold Masala Tea Bag - 1kg",
+      "unit": "1 kg",
+      "categoryId": "MnlM8S8dTudZpsj4qoB2",
+      "categoryName": "Tea, Coffee & Milk Drinks",
+      "sectionName": "Snacks & Drinks",
+      "mrp": 630,
+      "sellingPrice": 630,
+      "discountPercent": 0,
+      "imageUrl": "/catalog/prod_GSEE6Bx51h2CI33mawOr.webp"
+    },
+    {
+      "id": "IVxXVcILZogpKpUnY2Xu",
+      "name": "Tokla Asli Masala Tea - 1kg",
+      "unit": "1 kg",
+      "categoryId": "MnlM8S8dTudZpsj4qoB2",
+      "categoryName": "Tea, Coffee & Milk Drinks",
+      "sectionName": "Snacks & Drinks",
+      "mrp": 585,
+      "sellingPrice": 585,
+      "discountPercent": 0,
+      "imageUrl": "/catalog/prod_IVxXVcILZogpKpUnY2Xu.webp"
+    },
+    {
+      "id": "L9nFtbxSZlyqv1LzV2fw",
+      "name": "Real Fruit Power Mango Juice",
+      "unit": "1L",
+      "categoryId": "SqaUDrjjLVJViPrIrvTv",
+      "categoryName": "Drinks & Juices",
+      "sectionName": "Snacks & Drinks",
+      "mrp": 300,
+      "sellingPrice": 290,
+      "discountPercent": 3,
+      "imageUrl": "/catalog/prod_L9nFtbxSZlyqv1LzV2fw.webp"
+    },
+    {
+      "id": "LayIS083pSt6npsGzRid",
+      "name": "Horlicks Nutrition Drink Jar - 1kg",
+      "unit": "1 kg",
+      "categoryId": "MnlM8S8dTudZpsj4qoB2",
+      "categoryName": "Tea, Coffee & Milk Drinks",
+      "sectionName": "Snacks & Drinks",
+      "mrp": 860,
+      "sellingPrice": 860,
+      "discountPercent": 0,
+      "imageUrl": "/catalog/prod_LayIS083pSt6npsGzRid.webp"
+    },
+    {
+      "id": "MlgiwxQIRNwG3UNysRMr",
+      "name": "Rakura Organic Pepprermint Himalayan Green Tea (25Tea Bag) - 37.5g",
+      "unit": "37.5g",
+      "categoryId": "MnlM8S8dTudZpsj4qoB2",
+      "categoryName": "Tea, Coffee & Milk Drinks",
+      "sectionName": "Snacks & Drinks",
+      "mrp": 260,
+      "sellingPrice": 260,
+      "discountPercent": 0,
+      "imageUrl": "/catalog/prod_MlgiwxQIRNwG3UNysRMr.webp"
+    },
+    {
+      "id": "Nqgz6mOpeZFoW3Z680kQ",
+      "name": "Tokla Gold Tea - 500g",
+      "unit": "500g",
+      "categoryId": "MnlM8S8dTudZpsj4qoB2",
+      "categoryName": "Tea, Coffee & Milk Drinks",
+      "sectionName": "Snacks & Drinks",
+      "mrp": 285,
+      "sellingPrice": 285,
+      "discountPercent": 0,
+      "imageUrl": "/catalog/prod_Nqgz6mOpeZFoW3Z680kQ.webp"
+    },
+    {
+      "id": "NwuSS9hMwr4kzuD9iGqJ",
+      "name": "Sip & Seal Matcha Powder - 100g",
+      "unit": "100g",
+      "categoryId": "MnlM8S8dTudZpsj4qoB2",
+      "categoryName": "Tea, Coffee & Milk Drinks",
+      "sectionName": "Snacks & Drinks",
+      "mrp": 1450,
+      "sellingPrice": 1450,
+      "discountPercent": 0,
+      "imageUrl": "/catalog/prod_NwuSS9hMwr4kzuD9iGqJ.webp"
+    },
+    {
+      "id": "Q1L9Sh8xgtFUjYvYOhfV",
+      "name": "Red Bull Energy Drink",
+      "unit": "250ml",
+      "categoryId": "SqaUDrjjLVJViPrIrvTv",
+      "categoryName": "Drinks & Juices",
+      "sectionName": "Snacks & Drinks",
+      "mrp": 125,
+      "sellingPrice": 120,
+      "discountPercent": 4,
+      "imageUrl": "/catalog/prod_Q1L9Sh8xgtFUjYvYOhfV.webp"
+    },
+    {
+      "id": "QUuLK88fNjZmoHvKIqkt",
+      "name": "Premia Drinking Chocolate - 500g",
+      "unit": "500g",
+      "categoryId": "MnlM8S8dTudZpsj4qoB2",
+      "categoryName": "Tea, Coffee & Milk Drinks",
+      "sectionName": "Snacks & Drinks",
+      "mrp": 450,
+      "sellingPrice": 450,
+      "discountPercent": 0,
+      "imageUrl": "/catalog/prod_QUuLK88fNjZmoHvKIqkt.webp"
+    },
+    {
+      "id": "QlOG46yRIe1SxfDGt4Ie",
+      "name": "Nescafe Gold Premium Freeze Dried Instant Coffee - 50g",
+      "unit": "50g",
+      "categoryId": "MnlM8S8dTudZpsj4qoB2",
+      "categoryName": "Tea, Coffee & Milk Drinks",
+      "sectionName": "Snacks & Drinks",
+      "mrp": 1010,
+      "sellingPrice": 1010,
+      "discountPercent": 0,
+      "imageUrl": "/catalog/prod_QlOG46yRIe1SxfDGt4Ie.webp"
+    },
+    {
+      "id": "SC8me253HBTk8RPsQKEa",
+      "name": "Nescafe Gold Premium Freeze Dried Instant Coffee Refill Pack - 160g",
+      "unit": "160g",
+      "categoryId": "MnlM8S8dTudZpsj4qoB2",
+      "categoryName": "Tea, Coffee & Milk Drinks",
+      "sectionName": "Snacks & Drinks",
+      "mrp": 1880,
+      "sellingPrice": 1880,
+      "discountPercent": 0,
+      "imageUrl": "/catalog/prod_SC8me253HBTk8RPsQKEa.webp"
+    },
+    {
+      "id": "TMPk7ZklKpVDIbGgmcZt",
+      "name": "Real Fruit Power Orange Juice",
+      "unit": "1L",
+      "categoryId": "SqaUDrjjLVJViPrIrvTv",
+      "categoryName": "Drinks & Juices",
+      "sectionName": "Snacks & Drinks",
+      "mrp": 300,
+      "sellingPrice": 290,
+      "discountPercent": 3,
+      "imageUrl": "/catalog/prod_TMPk7ZklKpVDIbGgmcZt.webp"
+    },
+    {
+      "id": "UnJPPwcdskuzPo0y1dY7",
+      "name": "Haldiram Khatta Meetha Namkeen",
+      "unit": "180g",
+      "categoryId": "Zo76Qbhgy4z3Pv2O1XDQ",
+      "categoryName": "Chips & Namkeen",
+      "sectionName": "Snacks & Drinks",
+      "mrp": 135,
+      "sellingPrice": 135,
+      "discountPercent": 0,
+      "imageUrl": "/catalog/prod_UnJPPwcdskuzPo0y1dY7.webp"
+    },
+    {
+      "id": "VXToNO1qxQncjupgMAJg",
+      "name": "Appy Apple Juice Drink",
+      "unit": "200ml",
+      "categoryId": "SqaUDrjjLVJViPrIrvTv",
+      "categoryName": "Drinks & Juices",
+      "sectionName": "Snacks & Drinks",
+      "mrp": 30,
+      "sellingPrice": 30,
+      "discountPercent": 0,
+      "imageUrl": "/catalog/prod_VXToNO1qxQncjupgMAJg.webp"
+    },
+    {
+      "id": "VevZoBgDvhLj6dVtv7Ej",
+      "name": "Haldiram Navrattan",
+      "unit": "180g",
+      "categoryId": "Zo76Qbhgy4z3Pv2O1XDQ",
+      "categoryName": "Chips & Namkeen",
+      "sectionName": "Snacks & Drinks",
+      "mrp": 145,
+      "sellingPrice": 145,
+      "discountPercent": 0,
+      "imageUrl": "/catalog/prod_VevZoBgDvhLj6dVtv7Ej.webp"
+    },
+    {
+      "id": "VzVe2kn4M4IHw7eDAcpv",
+      "name": "Nestle Coffee Mate - 1kg",
+      "unit": "1kg",
+      "categoryId": "MnlM8S8dTudZpsj4qoB2",
+      "categoryName": "Tea, Coffee & Milk Drinks",
+      "sectionName": "Snacks & Drinks",
+      "mrp": 1140,
+      "sellingPrice": 1140,
+      "discountPercent": 0,
+      "imageUrl": "/catalog/prod_VzVe2kn4M4IHw7eDAcpv.webp"
+    },
+    {
+      "id": "WMNYVynvIs80Ek6AhSBH",
+      "name": "Bikaji Baat Cheet Moong and Urad Dal Papad",
+      "unit": "800g",
+      "categoryId": "Zo76Qbhgy4z3Pv2O1XDQ",
+      "categoryName": "Chips & Namkeen",
+      "sectionName": "Snacks & Drinks",
+      "mrp": 545,
+      "sellingPrice": 545,
+      "discountPercent": 0,
+      "imageUrl": "/catalog/prod_WMNYVynvIs80Ek6AhSBH.webp"
+    },
+    {
+      "id": "WoCGa501LGdcDHCfFvKj",
+      "name": "Current Potato Cracker",
+      "unit": "80g",
+      "categoryId": "Zo76Qbhgy4z3Pv2O1XDQ",
+      "categoryName": "Chips & Namkeen",
+      "sectionName": "Snacks & Drinks",
+      "mrp": 50,
+      "sellingPrice": 50,
+      "discountPercent": 0,
+      "imageUrl": "/catalog/prod_WoCGa501LGdcDHCfFvKj.webp"
+    },
+    {
+      "id": "XWNcnUg6ORSwPLXf8wTm",
+      "name": "Rakura Organic High Mountain Himalayan Black Green Tea (25Tea Bag) - 37.5g",
+      "unit": "37.5g",
+      "categoryId": "MnlM8S8dTudZpsj4qoB2",
+      "categoryName": "Tea, Coffee & Milk Drinks",
+      "sectionName": "Snacks & Drinks",
+      "mrp": 230,
+      "sellingPrice": 230,
+      "discountPercent": 0,
+      "imageUrl": "/catalog/prod_XWNcnUg6ORSwPLXf8wTm.webp"
+    },
+    {
+      "id": "YQFChSOSCpiZmNAWnxoh",
+      "name": "Nescafe 3in1 Creamy Delight (18gx25sticks) - 459g",
+      "unit": "490g",
+      "categoryId": "MnlM8S8dTudZpsj4qoB2",
+      "categoryName": "Tea, Coffee & Milk Drinks",
+      "sectionName": "Snacks & Drinks",
+      "mrp": 970,
+      "sellingPrice": 970,
+      "discountPercent": 0,
+      "imageUrl": "/catalog/prod_YQFChSOSCpiZmNAWnxoh.webp"
+    },
+    {
+      "id": "YlESgw4ukAFIJmPsf8T0",
+      "name": "Sai Kripa Gold Masala Tea-500g",
+      "unit": "500g",
+      "categoryId": "MnlM8S8dTudZpsj4qoB2",
+      "categoryName": "Tea, Coffee & Milk Drinks",
+      "sectionName": "Snacks & Drinks",
+      "mrp": 320,
+      "sellingPrice": 320,
+      "discountPercent": 0,
+      "imageUrl": "/catalog/prod_YlESgw4ukAFIJmPsf8T0.webp"
+    },
+    {
+      "id": "ZR6oKaouO0b2ohRZT5lS",
+      "name": "Tokla Fresh Green Tea - 100g",
+      "unit": "100g",
+      "categoryId": "MnlM8S8dTudZpsj4qoB2",
+      "categoryName": "Tea, Coffee & Milk Drinks",
+      "sectionName": "Snacks & Drinks",
+      "mrp": 200,
+      "sellingPrice": 200,
+      "discountPercent": 0,
+      "imageUrl": "/catalog/prod_ZR6oKaouO0b2ohRZT5lS.webp"
+    },
+    {
+      "id": "aPVQ2M6z39cjGkQwDqTr",
+      "name": "Rakura Himalayan Black & Natural Peach Green Tea (25Tea Bag) - 37.5g",
+      "unit": "500g",
+      "categoryId": "MnlM8S8dTudZpsj4qoB2",
+      "categoryName": "Tea, Coffee & Milk Drinks",
+      "sectionName": "Snacks & Drinks",
+      "mrp": 280,
+      "sellingPrice": 280,
+      "discountPercent": 0,
+      "imageUrl": "/catalog/prod_aPVQ2M6z39cjGkQwDqTr.webp"
+    },
+    {
+      "id": "cSnNuxUk3ETJGHXXVfH2",
+      "name": "Spartan Spicy Instant Fish",
+      "unit": "30g",
+      "categoryId": "Zo76Qbhgy4z3Pv2O1XDQ",
+      "categoryName": "Chips & Namkeen",
+      "sectionName": "Snacks & Drinks",
+      "mrp": 65,
+      "sellingPrice": 65,
+      "discountPercent": 0,
+      "imageUrl": "/catalog/prod_cSnNuxUk3ETJGHXXVfH2.webp"
+    },
+    {
+      "id": "dVduMhvtpoux5ROMbKvm",
+      "name": "HS Peach Tea Drink - 400g",
+      "unit": "400g",
+      "categoryId": "MnlM8S8dTudZpsj4qoB2",
+      "categoryName": "Tea, Coffee & Milk Drinks",
+      "sectionName": "Snacks & Drinks",
+      "mrp": 650,
+      "sellingPrice": 650,
+      "discountPercent": 0,
+      "imageUrl": "/catalog/prod_dVduMhvtpoux5ROMbKvm.webp"
+    },
+    {
+      "id": "eII7oO1tEQGcSnrr1VLI",
+      "name": "Junior Horlicks Vanilla Drink - 500g",
+      "unit": "500g",
+      "categoryId": "MnlM8S8dTudZpsj4qoB2",
+      "categoryName": "Tea, Coffee & Milk Drinks",
+      "sectionName": "Snacks & Drinks",
+      "mrp": 545,
+      "sellingPrice": 545,
+      "discountPercent": 0,
+      "imageUrl": "/catalog/prod_eII7oO1tEQGcSnrr1VLI.webp"
+    },
+    {
+      "id": "ezPqeba5lwzAr7qkH8bL",
+      "name": "Punjabi Tadka",
+      "unit": "200g",
+      "categoryId": "Zo76Qbhgy4z3Pv2O1XDQ",
+      "categoryName": "Chips & Namkeen",
+      "sectionName": "Snacks & Drinks",
+      "mrp": 150,
+      "sellingPrice": 150,
+      "discountPercent": 0,
+      "imageUrl": "/catalog/prod_ezPqeba5lwzAr7qkH8bL.webp"
+    },
+    {
+      "id": "fANQ4ltoz5ebQX7LcXEj",
+      "name": "Nescafe Classic Instant Coffee Stick Pouch Sachet (0.9gx144units) - 144pcs",
+      "unit": "144pcs",
+      "categoryId": "MnlM8S8dTudZpsj4qoB2",
+      "categoryName": "Tea, Coffee & Milk Drinks",
+      "sectionName": "Snacks & Drinks",
+      "mrp": 570,
+      "sellingPrice": 570,
+      "discountPercent": 0,
+      "imageUrl": "/catalog/prod_fANQ4ltoz5ebQX7LcXEj.webp"
+    },
+    {
+      "id": "g2AUxLtRkiVtyJoggOpS",
+      "name": "Tokla Asli Masala Tea - 200g",
+      "unit": "200g",
+      "categoryId": "MnlM8S8dTudZpsj4qoB2",
+      "categoryName": "Tea, Coffee & Milk Drinks",
+      "sectionName": "Snacks & Drinks",
+      "mrp": 115,
+      "sellingPrice": 115,
+      "discountPercent": 0,
+      "imageUrl": "/catalog/prod_g2AUxLtRkiVtyJoggOpS.webp"
+    },
+    {
+      "id": "gbj6M6KYvldUFWFW5giY",
+      "name": "Current Finger Millet Triangle Chips",
+      "unit": "75g",
+      "categoryId": "Zo76Qbhgy4z3Pv2O1XDQ",
+      "categoryName": "Chips & Namkeen",
+      "sectionName": "Snacks & Drinks",
+      "mrp": 50,
+      "sellingPrice": 50,
+      "discountPercent": 0,
+      "imageUrl": "/catalog/prod_gbj6M6KYvldUFWFW5giY.webp"
+    },
+    {
+      "id": "kupl2OFzZBf3WVqEQ3PP",
+      "name": "Real Burrst Mango Fruit Juice",
+      "unit": "200ml",
+      "categoryId": "SqaUDrjjLVJViPrIrvTv",
+      "categoryName": "Drinks & Juices",
+      "sectionName": "Snacks & Drinks",
+      "mrp": 30,
+      "sellingPrice": 30,
+      "discountPercent": 0,
+      "imageUrl": "/catalog/prod_kupl2OFzZBf3WVqEQ3PP.webp"
+    },
+    {
+      "id": "lFtxtAYzatdZ1o1l4QGI",
+      "name": "Lay's Chile Limon Flavour Potato Chips",
+      "unit": "74g",
+      "categoryId": "Zo76Qbhgy4z3Pv2O1XDQ",
+      "categoryName": "Chips & Namkeen",
+      "sectionName": "Snacks & Drinks",
+      "mrp": 80,
+      "sellingPrice": 80,
+      "discountPercent": 0,
+      "imageUrl": "/catalog/prod_lFtxtAYzatdZ1o1l4QGI.webp"
+    },
+    {
+      "id": "mr4Ovza7wmaQcxCcERvI",
+      "name": "Nescafe Classic Instant Coffee Powder - 400g",
+      "unit": "400g",
+      "categoryId": "MnlM8S8dTudZpsj4qoB2",
+      "categoryName": "Tea, Coffee & Milk Drinks",
+      "sectionName": "Snacks & Drinks",
+      "mrp": 2150,
+      "sellingPrice": 2150,
+      "discountPercent": 0,
+      "imageUrl": "/catalog/prod_mr4Ovza7wmaQcxCcERvI.webp"
+    },
+    {
+      "id": "nmtIOnuJgo6c8NC1ko8R",
+      "name": "Bikaji Baat Cheet Moong and Urad Dal Papad",
+      "unit": "300g",
+      "categoryId": "Zo76Qbhgy4z3Pv2O1XDQ",
+      "categoryName": "Chips & Namkeen",
+      "sectionName": "Snacks & Drinks",
+      "mrp": 215,
+      "sellingPrice": 215,
+      "discountPercent": 0,
+      "imageUrl": "/catalog/prod_nmtIOnuJgo6c8NC1ko8R.webp"
+    },
+    {
+      "id": "pJEhyo6Ujmj07Yyy4QQx",
+      "name": "HS Lemon Tea Drink - 400g",
+      "unit": "400g",
+      "categoryId": "MnlM8S8dTudZpsj4qoB2",
+      "categoryName": "Tea, Coffee & Milk Drinks",
+      "sectionName": "Snacks & Drinks",
+      "mrp": 650,
+      "sellingPrice": 650,
+      "discountPercent": 0,
+      "imageUrl": "/catalog/prod_pJEhyo6Ujmj07Yyy4QQx.webp"
+    },
+    {
+      "id": "pMOSYXn6plOi1FDoXAjK",
+      "name": "Current Hot 'n' Lemon Sticks",
+      "unit": "80g",
+      "categoryId": "Zo76Qbhgy4z3Pv2O1XDQ",
+      "categoryName": "Chips & Namkeen",
+      "sectionName": "Snacks & Drinks",
+      "mrp": 50,
+      "sellingPrice": 50,
+      "discountPercent": 0,
+      "imageUrl": "/catalog/prod_pMOSYXn6plOi1FDoXAjK.webp"
+    },
+    {
+      "id": "phM5msLk1TNZMEC9H0QR",
+      "name": "Spartan Original Prawn Cracker",
+      "unit": "120g",
+      "categoryId": "Zo76Qbhgy4z3Pv2O1XDQ",
+      "categoryName": "Chips & Namkeen",
+      "sectionName": "Snacks & Drinks",
+      "mrp": 40,
+      "sellingPrice": 40,
+      "discountPercent": 0,
+      "imageUrl": "/catalog/prod_phM5msLk1TNZMEC9H0QR.webp"
+    },
+    {
+      "id": "pw9etuUM6C1SeJTCcfU3",
+      "name": "Rakura Himalayan Classic Green Tea (25Tea Bag) - 37.5g",
+      "unit": "37.5",
+      "categoryId": "MnlM8S8dTudZpsj4qoB2",
+      "categoryName": "Tea, Coffee & Milk Drinks",
+      "sectionName": "Snacks & Drinks",
+      "mrp": 190,
+      "sellingPrice": 190,
+      "discountPercent": 0,
+      "imageUrl": "/catalog/prod_pw9etuUM6C1SeJTCcfU3.webp"
+    },
+    {
+      "id": "q5QRZsTen3qPnRtljfG4",
+      "name": "Lay's India's Magic Masala Potato Chips",
+      "unit": "41g",
+      "categoryId": "Zo76Qbhgy4z3Pv2O1XDQ",
+      "categoryName": "Chips & Namkeen",
+      "sectionName": "Snacks & Drinks",
+      "mrp": 50,
+      "sellingPrice": 50,
+      "discountPercent": 0,
+      "imageUrl": "/catalog/prod_q5QRZsTen3qPnRtljfG4.webp"
+    },
+    {
+      "id": "rkK7XK163EBot4Y4wDG1",
+      "name": "Pringles Sour Cream & Onion Potato Chips",
+      "unit": "102g",
+      "categoryId": "Zo76Qbhgy4z3Pv2O1XDQ",
+      "categoryName": "Chips & Namkeen",
+      "sectionName": "Snacks & Drinks",
+      "mrp": 290,
+      "sellingPrice": 290,
+      "discountPercent": 0,
+      "imageUrl": "/catalog/prod_rkK7XK163EBot4Y4wDG1.webp"
+    },
+    {
+      "id": "t1c8pEb4jIGNgRfaC5jP",
+      "name": "Haldiram’s Moong Dal",
+      "unit": "180g",
+      "categoryId": "Zo76Qbhgy4z3Pv2O1XDQ",
+      "categoryName": "Chips & Namkeen",
+      "sectionName": "Snacks & Drinks",
+      "mrp": 150,
+      "sellingPrice": 150,
+      "discountPercent": 0,
+      "imageUrl": "/catalog/prod_t1c8pEb4jIGNgRfaC5jP.webp"
+    },
+    {
+      "id": "tsgVtT4RB3mtyb17W4f2",
+      "name": "Tokla Swadilo Tea - 500g",
+      "unit": "500g",
+      "categoryId": "MnlM8S8dTudZpsj4qoB2",
+      "categoryName": "Tea, Coffee & Milk Drinks",
+      "sectionName": "Snacks & Drinks",
+      "mrp": 275,
+      "sellingPrice": 275,
+      "discountPercent": 0,
+      "imageUrl": "/catalog/prod_tsgVtT4RB3mtyb17W4f2.webp"
+    },
+    {
+      "id": "yO6Czl4i4ATeoe2Dx1VT",
+      "name": "Tokla Tea Bags - 50pcs",
+      "unit": "50pcs",
+      "categoryId": "MnlM8S8dTudZpsj4qoB2",
+      "categoryName": "Tea, Coffee & Milk Drinks",
+      "sectionName": "Snacks & Drinks",
+      "mrp": 85,
+      "sellingPrice": 85,
+      "discountPercent": 0,
+      "imageUrl": "/catalog/prod_yO6Czl4i4ATeoe2Dx1VT.webp"
+    }
+  ]
+}

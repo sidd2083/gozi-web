@@ -853,7 +853,7 @@ export async function assignRiderWithEligibilityTx(params: {
       tokens: [assignResult.riderToken],
       title: `New Delivery Assigned: #${assignResult.orderNumber}`,
       body: `Pickup at ${assignResult.firstShop}. Open Gozi Rider and tap READY.`,
-      channelId: 'gozi_rider_orders_alarm_v2',
+      channelId: 'gozi_rider_orders_alarm_v3',
       priority: 'high',
       data: { orderId: params.orderId, assignmentId: assignResult.assignmentId, type: 'RIDER_ASSIGNED' },
     });
@@ -1333,7 +1333,7 @@ export async function transitionRiderAssignmentTx(params: {
                 params.nextStatus === 'PICKED_UP'
                   ? `${a.riderName} picked up your order and is heading to your doorstep.`
                   : 'Your Gozi order has been delivered! Enjoy fresh groceries.',
-              channelId: 'default',
+              channelId: 'gozi_customer_orders_v3',
               priority: 'high',
               data: { orderId: ord.id, status: params.nextStatus },
             });

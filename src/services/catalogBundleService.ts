@@ -1,45 +1,51 @@
-import { collection, doc, getDoc, getDocs, increment, setDoc, updateDoc } from 'firebase/firestore';
+import { collection, deleteDoc, doc, getDoc, getDocs, setDoc, updateDoc } from 'firebase/firestore';
 import { db } from '@/lib/firebase';
 import { Product, StoreSection } from '@/types';
 
-const MAX_CHUNK_JSON_BYTES = 260_000;
+const MAX_CHUNK_JSON_BYTES = 700_000;
 
-/**
- * Publishes sharded catalog snapshots (`settings/catalogMeta` + `settings/catalogChunk_N`)
- * and increments `settings/appConfig.catalogVersion`.
- *
- * Consumer & Partner apps fetch `settings/catalogMeta` (~8-15 KB, text-only catalog)
- * FIRST so all categories and products appear immediately (< 100ms), then fetch
- * image chunks in parallel and cache each chunk independently under Android SQLite limits.
- */
-export async function bumpCatalogVersionAndPublishBundle(): Promise<void> {
-  const nowIso = new Date().toISOString();
-  try {
-    await setDoc(
-      doc(db, 'settings', 'appConfig'),
-      { catalogVersion: increment(1), updatedAt: nowIso },
-      { merge: true }
-    );
-  } catch {
-    await updateDoc(doc(db, 'settings', 'appConfig'), {
-      catalogVersion: increment(1),
-      updatedAt: nowIso,
-    }).catch(() => {});
+function fastHashString(str: string): string {
+  // Fast deterministic FNV-1a 64-bit-ish hex string (browser-safe, zero deps)
+  let h1 = 0x811c9dc5;
+  let h2 = 0x01000193;
+  for (let i = 0; i < str.length; i++) {
+    const ch = str.charCodeAt(i);
+    h1 ^= ch;
+    h1 = Math.imul(h1, 0x01000193);
+    h2 ^= ch + (i & 0xff);
+    h2 = Math.imul(h2, 0x85ebca6b);
   }
-
-  await publishCatalogBundleOnly();
+  return (h1 >>> 0).toString(16).padStart(8, '0') + (h2 >>> 0).toString(16).padStart(8, '0').slice(0, 4);
 }
 
-export async function publishCatalogBundleOnly(): Promise<void> {
+/**
+ * ATOMIC sharded catalog publish:
+ * 1. Builds text-only `settings/catalogMeta` + packed image chunks (`settings/catalogChunk_N`, <=700KB each)
+ *    with deterministic `chunkHashes` so mobile clients only re-download chunks that actually changed.
+ * 2. Writes all chunks -> writes `settings/catalogMeta` -> ONLY THEN bumps `settings/appConfig.catalogVersion`.
+ *    This guarantees clients never see a newer `appConfig.catalogVersion` pointing at stale/incomplete shards!
+ */
+export async function bumpCatalogVersionAndPublishBundle(): Promise<void> {
+  await publishCatalogBundleOnly({ bumpVersion: true });
+}
+
+export async function publishCatalogBundleOnly(opts?: { bumpVersion?: boolean }): Promise<void> {
+  const bumpVersion = opts?.bumpVersion ?? false;
   try {
-    const [cfgSnap, secsSnap, catsSnap, prodsSnap] = await Promise.all([
+    const [cfgSnap, metaSnap, secsSnap, catsSnap, prodsSnap] = await Promise.all([
       getDoc(doc(db, 'settings', 'appConfig')),
+      getDoc(doc(db, 'settings', 'catalogMeta')).catch(() => null),
       getDocs(collection(db, 'sections')),
       getDocs(collection(db, 'categories')),
       getDocs(collection(db, 'products')),
     ]);
 
-    const version = Number(cfgSnap.data()?.catalogVersion || 1);
+    const currentCfgVer = Number(cfgSnap.data()?.catalogVersion || 0);
+    const currentMetaVer = Number(metaSnap?.exists() ? metaSnap.data()?.catalogVersion || 0 : 0);
+    const prevChunkCount = Number(metaSnap?.exists() ? metaSnap.data()?.chunkCount || 0 : 0);
+    const version = bumpVersion
+      ? Math.max(currentCfgVer, currentMetaVer) + 1
+      : Math.max(currentCfgVer, currentMetaVer, 1);
     const nowIso = new Date().toISOString();
 
     const sections = secsSnap.docs
@@ -132,9 +138,10 @@ export async function publishCatalogBundleOnly(): Promise<void> {
       .filter((p) => !p.isHidden)
       .sort((a, b) => ((b as any).feedPriority ?? 50) - ((a as any).feedPriority ?? 50));
 
-    // Pack base64 image entries into <= 260 KB Firestore chunks
+    // Pack base64 image entries deterministically into <= 700 KB Firestore chunks with per-chunk hashes
     const chunks: Array<{
       catalogVersion: number;
+      hash: string;
       catImages: Record<string, string>;
       prodImages: Record<string, string[]>;
       updatedAt: string;
@@ -146,8 +153,10 @@ export async function publishCatalogBundleOnly(): Promise<void> {
 
     const flushChunk = () => {
       if (Object.keys(curCat).length === 0 && Object.keys(curProd).length === 0) return;
+      const hash = fastHashString(JSON.stringify({ catImages: curCat, prodImages: curProd }));
       chunks.push({
         catalogVersion: version,
+        hash,
         catImages: curCat,
         prodImages: curProd,
         updatedAt: nowIso,
@@ -157,8 +166,9 @@ export async function publishCatalogBundleOnly(): Promise<void> {
       curBytes = 80;
     };
 
-    for (const [id, dataUrl] of Object.entries(catImagesFull)) {
-      const entrySize = id.length + dataUrl.length + 12;
+    for (const id of Object.keys(catImagesFull).sort()) {
+      const dataUrl = catImagesFull[id];
+      const entrySize = id.length + dataUrl.length + 16;
       if (curBytes > 80 && curBytes + entrySize > MAX_CHUNK_JSON_BYTES) {
         flushChunk();
       }
@@ -166,8 +176,9 @@ export async function publishCatalogBundleOnly(): Promise<void> {
       curBytes += entrySize;
     }
 
-    for (const [id, arr] of Object.entries(prodImagesFull)) {
-      const entrySize = id.length + JSON.stringify(arr).length + 12;
+    for (const id of Object.keys(prodImagesFull).sort()) {
+      const arr = prodImagesFull[id];
+      const entrySize = id.length + JSON.stringify(arr).length + 16;
       if (curBytes > 80 && curBytes + entrySize > MAX_CHUNK_JSON_BYTES) {
         flushChunk();
       }
@@ -176,24 +187,57 @@ export async function publishCatalogBundleOnly(): Promise<void> {
     }
     flushChunk();
 
-    // Write image chunks first so catalogMeta's chunkCount always resolves cleanly
-    await Promise.all(
-      chunks.map((chunkPayload, idx) =>
-        setDoc(doc(db, 'settings', `catalogChunk_${idx}`), chunkPayload)
-      )
-    );
+    const chunkHashes = chunks.map((c) => c.hash);
 
+    // Step 1: Write image chunks in small batches of 3 (avoids browser stall on slow networks)
+    for (let i = 0; i < chunks.length; i += 3) {
+      const batch = chunks.slice(i, i + 3);
+      await Promise.all(
+        batch.map((chunkPayload, offset) =>
+          setDoc(doc(db, 'settings', `catalogChunk_${i + offset}`), chunkPayload)
+        )
+      );
+    }
+
+    // Step 2: Write catalogMeta with matching version & chunkHashes
     const metaPayload = {
       catalogVersion: version,
       chunkCount: chunks.length,
+      chunkHashes,
       sections,
       categories,
       products,
       updatedAt: nowIso,
     };
 
-    if (JSON.stringify(metaPayload).length < 900_000) {
-      await setDoc(doc(db, 'settings', 'catalogMeta'), metaPayload);
+    if (JSON.stringify(metaPayload).length >= 900_000) {
+      throw new Error('catalogMeta exceeded safe 900 KB Firestore limit');
+    }
+    await setDoc(doc(db, 'settings', 'catalogMeta'), metaPayload);
+
+    // Step 3: ONLY AFTER chunks + catalogMeta succeed, publish appConfig.catalogVersion atomically!
+    if (bumpVersion || currentCfgVer !== version) {
+      try {
+        await setDoc(
+          doc(db, 'settings', 'appConfig'),
+          { catalogVersion: version, updatedAt: nowIso },
+          { merge: true }
+        );
+      } catch {
+        await updateDoc(doc(db, 'settings', 'appConfig'), {
+          catalogVersion: version,
+          updatedAt: nowIso,
+        });
+      }
+    }
+
+    // Step 4: Clean up obsolete trailing chunks from prior larger publishes
+    if (prevChunkCount > chunks.length) {
+      await Promise.all(
+        Array.from({ length: prevChunkCount - chunks.length }, (_, k) =>
+          deleteDoc(doc(db, 'settings', `catalogChunk_${chunks.length + k}`)).catch(() => {})
+        )
+      );
     }
   } catch (err) {
     console.warn('[CatalogBundle] Failed to publish catalog shards:', err);

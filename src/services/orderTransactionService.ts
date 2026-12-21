@@ -377,7 +377,7 @@ export async function assignRiderTx(
       tokens: [pushToken],
       title: `New Delivery Assigned: #${pushOrderNum}`,
       body: 'Admin assigned a delivery to you. Open Gozi Rider and tap READY.',
-      channelId: 'gozi_rider_orders_alarm_v2',
+      channelId: 'gozi_rider_orders_alarm_v3',
       priority: 'high',
       data: { orderId, type: 'RIDER_ASSIGNED' },
     }).catch(() => {});
@@ -391,7 +391,7 @@ export async function assignRiderTx(
             tokens: [tok],
             title: `Rider Assigned: #${pushOrderNum}`,
             body: 'A Gozi delivery partner is heading to pick up your order.',
-            channelId: 'default',
+            channelId: 'gozi_customer_orders_v3',
             priority: 'high',
             data: { orderId, type: 'RIDER_ASSIGNED' },
           });

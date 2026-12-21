@@ -56,52 +56,78 @@ export const NotificationsModule: React.FC = () => {
     setErrorMsg('');
 
     try {
-      const tokens: string[] = [];
-      if (target === 'CUSTOMERS' || target === 'ALL') {
-        const uSnap = await getDocs(collection(db, 'users'));
-        uSnap.forEach((d) => {
+      const collectTokens = (docs: any[]) => {
+        const out: string[] = [];
+        for (const d of docs) {
           const data = d.data() as any;
           const tok = data.expoPushToken || data.fcmToken;
-          if (typeof tok === 'string' && (tok.startsWith('ExponentPushToken[') || tok.startsWith('ExpoPushToken['))) {
-            tokens.push(tok);
+          if (
+            typeof tok === 'string' &&
+            (tok.startsWith('ExponentPushToken[') || tok.startsWith('ExpoPushToken['))
+          ) {
+            out.push(tok);
           }
+        }
+        return Array.from(new Set(out));
+      };
+
+      const wantCustomers = target === 'CUSTOMERS' || target === 'ALL';
+      const wantRiders = target === 'RIDERS' || target === 'ALL';
+      const wantShops = target === 'SHOPS' || target === 'ALL';
+
+      const [uSnap, rSnap, sSnap] = await Promise.all([
+        wantCustomers ? getDocs(collection(db, 'users')) : Promise.resolve(null),
+        wantRiders ? getDocs(collection(db, 'riders')) : Promise.resolve(null),
+        wantShops ? getDocs(collection(db, 'shops')) : Promise.resolve(null),
+      ]);
+
+      const audiences: Array<{ label: string; tokens: string[]; channelId: string; sound?: string }> = [];
+      if (uSnap) {
+        audiences.push({
+          label: 'Customers',
+          tokens: collectTokens(uSnap.docs),
+          channelId: 'gozi_customer_orders_v3',
+          sound: 'default',
         });
       }
-      if (target === 'RIDERS' || target === 'ALL') {
-        const rSnap = await getDocs(collection(db, 'riders'));
-        rSnap.forEach((d) => {
-          const data = d.data() as any;
-          const tok = data.expoPushToken || data.fcmToken;
-          if (typeof tok === 'string' && (tok.startsWith('ExponentPushToken[') || tok.startsWith('ExpoPushToken['))) {
-            tokens.push(tok);
-          }
+      if (rSnap) {
+        audiences.push({
+          label: 'Riders',
+          tokens: collectTokens(rSnap.docs),
+          channelId: 'gozi_rider_orders_alarm_v3',
+          sound: priority === 'LOUD_ALARM' ? 'order_alarm.wav' : 'default',
         });
       }
-      if (target === 'SHOPS' || target === 'ALL') {
-        const sSnap = await getDocs(collection(db, 'shops'));
-        sSnap.forEach((d) => {
-          const data = d.data() as any;
-          const tok = data.expoPushToken || data.fcmToken;
-          if (typeof tok === 'string' && (tok.startsWith('ExponentPushToken[') || tok.startsWith('ExpoPushToken['))) {
-            tokens.push(tok);
-          }
+      if (sSnap) {
+        audiences.push({
+          label: 'Shops',
+          tokens: collectTokens(sSnap.docs),
+          channelId: 'gozi_shop_orders_alarm_v3',
+          sound: priority === 'LOUD_ALARM' ? 'order_alarm.wav' : 'default',
         });
       }
 
-      const uniqueTokens = Array.from(new Set(tokens));
-      const pushRes = await sendExpoPushDetailed({
-        tokens: uniqueTokens,
-        title: title.trim(),
-        body: body.trim(),
-        priority: priority === 'LOUD_ALARM' ? 'high' : 'normal',
-        channelId:
-          target === 'SHOPS'
-            ? 'gozi_shop_orders_alarm_v3'
-            : target === 'RIDERS'
-              ? 'gozi_rider_orders_alarm_v3'
-              : 'default',
-      });
-      const sent = pushRes.sent;
+      // Send each audience separately so each app receives its exact Android notification channel & experience batch
+      const results = await Promise.all(
+        audiences.map(async (aud) => {
+          if (aud.tokens.length === 0) return { label: aud.label, total: 0, sent: 0, errors: [] as string[] };
+          const res = await sendExpoPushDetailed({
+            tokens: aud.tokens,
+            title: title.trim(),
+            body: body.trim(),
+            priority: priority === 'LOUD_ALARM' ? 'high' : 'normal',
+            channelId: aud.channelId,
+            sound: aud.sound,
+            data: { type: 'ADMIN_BROADCAST', target: aud.label.toUpperCase() },
+          });
+          return { label: aud.label, total: aud.tokens.length, sent: res.sent, errors: res.errors };
+        })
+      );
+
+      const totalTokens = results.reduce((sum, r) => sum + r.total, 0);
+      const sent = results.reduce((sum, r) => sum + r.sent, 0);
+      const allErrors = results.flatMap((r) => r.errors.map((err) => `${r.label}: ${err}`));
+      const breakdown = results.map((r) => `${r.label} ${r.sent}/${r.total}`).join(' • ');
 
       const nowIso = new Date().toISOString();
       const ref = doc(collection(db, 'notifications'));
@@ -116,14 +142,14 @@ export const NotificationsModule: React.FC = () => {
         createdAt: nowIso,
       });
 
-      if (uniqueTokens.length === 0) {
+      if (totalTokens === 0) {
         setStatusMsg(`Announcement saved. 0 devices have registered push tokens for ${target} yet (open the mobile app & allow notifications first).`);
-      } else if (pushRes.errors.length > 0 && sent === 0) {
-        setStatusMsg(`Push failed for ${target}: ${pushRes.errors.slice(0, 2).join(' | ')}`);
-      } else if (pushRes.errors.length > 0 && sent === 0) {
-        setErrorMsg(`Saved in-app, but Expo Push failed (${pushRes.errors[0]}). Upload Firebase FCM V1 key in EAS Credentials for closed-app delivery.`);
+      } else if (allErrors.length > 0 && sent === 0) {
+        setErrorMsg(`Saved in-app, but Expo Push failed (${allErrors.slice(0, 2).join(' | ')}). Ensure Firebase FCM V1 key is uploaded in EAS Credentials.`);
+      } else if (allErrors.length > 0) {
+        setStatusMsg(`Dispatched ${sent}/${totalTokens} (${breakdown}). Some tickets failed: ${allErrors[0]}`);
       } else {
-        setStatusMsg(`Push notification dispatched to ${sent}/${uniqueTokens.length} registered device(s).`);
+        setStatusMsg(`Push notification dispatched to ${sent}/${totalTokens} device(s) (${breakdown}).`);
       }
       setTitle('');
       setBody('');

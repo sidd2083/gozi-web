@@ -171,8 +171,8 @@ export async function uploadImageDirect(
   onProgress?.(5);
 
   const isCategory = folder === 'categories';
-  // Keep compact originals (< 75 KB); compress larger files so Firestore catalog chunks stay tiny & fast on Android
-  const shouldKeepOriginal = file.size <= 75 * 1024;
+  // Keep compact originals (<= 45 KB); compress larger files cleanly so Firestore catalog stays super fast on Android
+  const shouldKeepOriginal = file.size <= 45 * 1024;
   const [cloudinaryCfg, compressed] = await Promise.all([
     getCachedCloudinaryConfig(),
     shouldKeepOriginal
@@ -183,9 +183,9 @@ export async function uploadImageDirect(
         })
       : compressImageClientSide(
           file,
-          isCategory ? 600 : 720,
-          isCategory ? 600 : 720,
-          isCategory ? 0.82 : 0.78
+          isCategory ? 400 : 520,
+          isCategory ? 400 : 520,
+          0.78
         ),
   ]);
   onProgress?.(35);

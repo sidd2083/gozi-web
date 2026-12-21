@@ -30,7 +30,7 @@ import {
   arrayUnion
 } from 'firebase/firestore';
 import { db } from '@/lib/firebase';
-import { Product, StoreSection, Category } from '@/types';
+import { Product, ProductVariant, StoreSection, Category } from '@/types';
 import { uploadImageDirect } from '@/services/uploadService';
 import { getNextProductNumber } from '@/services/counterService';
 import { bumpCatalogVersionAndPublishBundle } from '@/services/catalogBundleService';
@@ -72,6 +72,7 @@ export const ProductsModule: React.FC = () => {
   const [isSeeding, setIsSeeding] = useState(false);
   const [formError, setFormError] = useState('');
   const [newSubCatDraft, setNewSubCatDraft] = useState('');
+  const [variantsInput, setVariantsInput] = useState<ProductVariant[]>([]);
 
   const SIZE_PRESETS = [
     '100g', '250g', '500g', '1 kg', '2 kg', '5 kg',
@@ -415,6 +416,7 @@ export const ProductsModule: React.FC = () => {
     setIsFrozenInput(false);
     setFeedPriorityInput(50);
     setImageUrls([]);
+    setVariantsInput([]);
     setShowProductModal(true);
   };
 
@@ -438,6 +440,7 @@ export const ProductsModule: React.FC = () => {
     setIsFrozenInput(!!p.isFrozen);
     setFeedPriorityInput(p.feedPriority || 50);
     setImageUrls(p.images || []);
+    setVariantsInput(Array.isArray(p.variants) ? p.variants.map((v) => ({ ...v })) : []);
     setShowProductModal(true);
   };
 
@@ -486,6 +489,22 @@ export const ProductsModule: React.FC = () => {
 
       const parsedStock = stockQtyInput.trim() !== '' ? parseInt(stockQtyInput, 10) : null;
       const inStock = parsedStock !== null ? parsedStock > 0 : true;
+      const cleanedVariants: ProductVariant[] = variantsInput
+        .filter((v) => String(v.label || '').trim().length > 0 && Number(v.sellingPrice) > 0)
+        .map((v, idx) => {
+          const mrpVal = Number(v.mrp) > 0 ? Number(v.mrp) : Number(v.sellingPrice);
+          const sellVal = Number(v.sellingPrice);
+          return {
+            id: v.id || `var-${Date.now()}-${idx + 1}`,
+            label: String(v.label).trim(),
+            unit: String(v.unit || v.label).trim(),
+            mrp: mrpVal,
+            sellingPrice: sellVal,
+            costPrice: Number(v.costPrice) || 0,
+            discountPercent: mrpVal > sellVal ? Math.round(((mrpVal - sellVal) / mrpVal) * 100) : 0,
+            inStock: v.inStock !== false,
+          };
+        });
 
       if (editingProduct) {
         await updateDoc(doc(db, 'products', editingProduct.id), {
@@ -502,6 +521,7 @@ export const ProductsModule: React.FC = () => {
           sellingPrice: Number(sellingPriceInput),
           costPrice: Number(costPriceInput),
           discountPercent: mrpInput > 0 ? Math.round(((mrpInput - sellingPriceInput) / mrpInput) * 100) : 0,
+          variants: cleanedVariants,
           stockQuantity: parsedStock,
           inStock,
           isTrending: isTrendingInput,
@@ -530,6 +550,7 @@ export const ProductsModule: React.FC = () => {
           sellingPrice: Number(sellingPriceInput),
           costPrice: Number(costPriceInput),
           discountPercent: mrpInput > 0 ? Math.round(((mrpInput - sellingPriceInput) / mrpInput) * 100) : 0,
+          variants: cleanedVariants,
           stockQuantity: parsedStock,
           inStock,
           isTrending: isTrendingInput,
@@ -772,7 +793,12 @@ export const ProductsModule: React.FC = () => {
                         >
                           {p.name}
                         </p>
-                        <p className="text-[11px] text-gray-500 font-medium">{p.unit}</p>
+                        <p className="text-[11px] text-gray-500 font-medium">
+                          {p.unit}
+                          {Array.isArray(p.variants) && p.variants.length > 0
+                            ? ` • ${p.variants.length} varieties`
+                            : ''}
+                        </p>
 
                         <div className="flex items-center gap-1.5 mt-1">
                           {p.isTrending && (
@@ -1185,6 +1211,120 @@ export const ProductsModule: React.FC = () => {
                   placeholder="For profit"
                 />
               </div>
+            </div>
+
+            {/* Optional Varieties / Sizes Section */}
+            <div className="bg-emerald-50/40 border border-emerald-200/80 rounded-2xl p-3 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <label className="text-[11px] font-bold text-emerald-900 uppercase block">
+                    Product Varieties / Different Sizes (Optional)
+                  </label>
+                  <span className="text-[10px] text-emerald-700 font-medium">
+                    Add other sizes, weights, or flavors (e.g. 1 kg, Spicy, Family Pack). Default price above stays the first option.
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setVariantsInput((prev) => [
+                      ...prev,
+                      {
+                        id: `var-${Date.now()}-${prev.length + 1}`,
+                        label: '',
+                        mrp: Number(mrpInput) || 0,
+                        sellingPrice: Number(sellingPriceInput) || 0,
+                        costPrice: Number(costPriceInput) || 0,
+                        inStock: true,
+                      },
+                    ])
+                  }
+                  className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold rounded-xl shrink-0"
+                >
+                  + Add Variety
+                </button>
+              </div>
+
+              {variantsInput.length > 0 && (
+                <div className="space-y-2">
+                  {variantsInput.map((v, idx) => (
+                    <div
+                      key={v.id || idx}
+                      className="grid grid-cols-12 gap-2 items-center bg-white p-2 rounded-xl border border-emerald-100"
+                    >
+                      <div className="col-span-4">
+                        <label className="text-[9px] font-bold text-gray-500 uppercase">Size / Variety *</label>
+                        <input
+                          type="text"
+                          placeholder="e.g. 1 kg / Spicy"
+                          value={v.label}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setVariantsInput((prev) =>
+                              prev.map((row, i) => (i === idx ? { ...row, label: val, unit: val } : row))
+                            );
+                          }}
+                          className="w-full mt-0.5 p-1.5 bg-gray-50 border border-gray-200 rounded-lg text-xs font-semibold"
+                        />
+                      </div>
+                      <div className="col-span-2">
+                        <label className="text-[9px] font-bold text-gray-500 uppercase">MRP</label>
+                        <input
+                          type="number"
+                          value={v.mrp}
+                          onChange={(e) => {
+                            const val = Number(e.target.value);
+                            setVariantsInput((prev) =>
+                              prev.map((row, i) => (i === idx ? { ...row, mrp: val } : row))
+                            );
+                          }}
+                          className="w-full mt-0.5 p-1.5 bg-gray-50 border border-gray-200 rounded-lg text-xs font-bold"
+                        />
+                      </div>
+                      <div className="col-span-3">
+                        <label className="text-[9px] font-bold text-emerald-800 uppercase">Sell Rs. *</label>
+                        <input
+                          type="number"
+                          value={v.sellingPrice}
+                          onChange={(e) => {
+                            const val = Number(e.target.value);
+                            setVariantsInput((prev) =>
+                              prev.map((row, i) => (i === idx ? { ...row, sellingPrice: val } : row))
+                            );
+                          }}
+                          className="w-full mt-0.5 p-1.5 bg-white border border-emerald-300 rounded-lg text-xs font-black text-emerald-800"
+                        />
+                      </div>
+                      <div className="col-span-2 flex flex-col items-center">
+                        <label className="text-[9px] font-bold text-gray-500 uppercase">Stock</label>
+                        <input
+                          type="checkbox"
+                          checked={v.inStock !== false}
+                          onChange={(e) => {
+                            const chk = e.target.checked;
+                            setVariantsInput((prev) =>
+                              prev.map((row, i) => (i === idx ? { ...row, inStock: chk } : row))
+                            );
+                          }}
+                          className="mt-2 rounded text-emerald-600"
+                        />
+                      </div>
+                      <div className="col-span-1 flex justify-end pt-3">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setVariantsInput((prev) => prev.filter((_, i) => i !== idx))
+                          }
+                          className="p-1 text-red-500 hover:bg-red-50 rounded-lg"
+                          title="Remove variety"
+                        >
+                          <Trash2 size={13} />
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
 
             {/* Optional Stock Quantity Tracking */}

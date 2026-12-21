@@ -101,6 +101,24 @@ export async function publishCatalogBundleOnly(): Promise<void> {
           sellingPrice: Number(raw.sellingPrice) || 0,
           costPrice: Number(raw.costPrice) || 0,
           discountPercent: Number(raw.discountPercent) || 0,
+          variants: Array.isArray(raw.variants)
+            ? raw.variants
+                .filter((v: any) => v && String(v.label || '').trim().length > 0)
+                .map((v: any, idx: number) => ({
+                  id: String(v.id || `var-${idx + 1}`),
+                  label: String(v.label || '').trim(),
+                  unit: String(v.unit || v.label || '').trim(),
+                  mrp: Number(v.mrp) || Number(v.sellingPrice) || 0,
+                  sellingPrice: Number(v.sellingPrice) || 0,
+                  costPrice: Number(v.costPrice) || 0,
+                  discountPercent:
+                    Number(v.mrp) > Number(v.sellingPrice) && Number(v.sellingPrice) > 0
+                      ? Math.round(((Number(v.mrp) - Number(v.sellingPrice)) / Number(v.mrp)) * 100)
+                      : 0,
+                  inStock: v.inStock !== false,
+                  imageUrl: typeof v.imageUrl === 'string' && !v.imageUrl.startsWith('data:') ? v.imageUrl : undefined,
+                }))
+            : undefined,
           images: hasDataUri ? [] : imgs,
           inStock: raw.inStock !== false,
           isHidden: Boolean(raw.isHidden),

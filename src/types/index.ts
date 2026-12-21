@@ -81,8 +81,22 @@ export interface AssignmentAttempt {
   respondedAt?: string;
 }
 
+export interface ProductVariant {
+  id: string;
+  label: string; // e.g. "500g", "1 kg", "Chocolate", "Large"
+  unit?: string; // Optional pack size/unit label e.g. "500 ml"
+  mrp: number;
+  sellingPrice: number;
+  costPrice?: number;
+  discountPercent?: number;
+  inStock?: boolean;
+  imageUrl?: string;
+}
+
 export interface OrderItem {
   productId: string; // e.g. "P-1001" or doc id
+  variantId?: string;
+  variantLabel?: string;
   name: string;
   unit: string;
   price: number; // Selling Price (Rs.)
@@ -233,6 +247,7 @@ export interface Product {
   sellingPrice: number; // Selling Price in Rs.
   costPrice?: number; // Cost Price in Rs. (for profit calculations)
   discountPercent?: number;
+  variants?: ProductVariant[]; // Optional sizes / flavors / varieties
   images: string[];
   inStock: boolean;
   stockQuantity?: number | null; // null = unlimited/manual, number = auto-decrement

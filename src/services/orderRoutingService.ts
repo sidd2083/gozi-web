@@ -152,7 +152,16 @@ export function shopCarriesProduct(
 
 export interface ClusterStopPlan {
   shop: Shop;
-  items: Array<{ product: Product; qty: number; unitPrice: number }>;
+  items: Array<{
+    product: Product;
+    qty: number;
+    unitPrice: number;
+    displayName?: string;
+    displayUnit?: string;
+    costPriceOverride?: number;
+    variantId?: string;
+    variantLabel?: string;
+  }>;
   distToCustomerKm: number;
 }
 
@@ -163,7 +172,16 @@ export interface ClusterStopPlan {
  */
 export function selectOptimalShopCluster(params: {
   openShops: Shop[];
-  cartItems: Array<{ product: Product; qty: number }>;
+  cartItems: Array<{
+    product: Product;
+    qty: number;
+    displayName?: string;
+    displayUnit?: string;
+    unitPriceOverride?: number;
+    costPriceOverride?: number;
+    variantId?: string;
+    variantLabel?: string;
+  }>;
   customerLat: number;
   customerLng: number;
   routingConfig?: Partial<NonNullable<AppConfig['routingConfig']>>;
@@ -223,7 +241,15 @@ export function selectOptimalShopCluster(params: {
           items: params.cartItems.map((ci) => ({
             product: ci.product,
             qty: ci.qty,
-            unitPrice: getShopUnitPrice(best.shop, ci.product),
+            unitPrice:
+              typeof ci.unitPriceOverride === 'number' && ci.unitPriceOverride > 0
+                ? ci.unitPriceOverride
+                : getShopUnitPrice(best.shop, ci.product),
+            displayName: ci.displayName,
+            displayUnit: ci.displayUnit,
+            costPriceOverride: ci.costPriceOverride,
+            variantId: ci.variantId,
+            variantLabel: ci.variantLabel,
           })),
         },
       ],
@@ -268,9 +294,22 @@ export function selectOptimalShopCluster(params: {
     chosenShops.forEach((shop, idx) => {
       const ci = params.cartItems[idx];
       const existing = map.get(shop.id);
-      const unitPrice = getShopUnitPrice(shop, ci.product);
+      const unitPrice =
+        typeof ci.unitPriceOverride === 'number' && ci.unitPriceOverride > 0
+          ? ci.unitPriceOverride
+          : getShopUnitPrice(shop, ci.product);
+      const itemEntry = {
+        product: ci.product,
+        qty: ci.qty,
+        unitPrice,
+        displayName: ci.displayName,
+        displayUnit: ci.displayUnit,
+        costPriceOverride: ci.costPriceOverride,
+        variantId: ci.variantId,
+        variantLabel: ci.variantLabel,
+      };
       if (existing) {
-        existing.items.push({ product: ci.product, qty: ci.qty, unitPrice });
+        existing.items.push(itemEntry);
       } else {
         map.set(shop.id, {
           shop,
@@ -280,7 +319,7 @@ export function selectOptimalShopCluster(params: {
             Number(shop.latitude),
             Number(shop.longitude)
           ),
-          items: [{ product: ci.product, qty: ci.qty, unitPrice }],
+          items: [itemEntry],
         });
       }
     });
@@ -2022,13 +2061,34 @@ export async function adminApproveAndRouteOrderTx(
       }
     });
 
-    const cartItems: Array<{ product: Product; qty: number }> = [];
+    const cartItems: Array<{
+      product: Product;
+      qty: number;
+      displayName?: string;
+      displayUnit?: string;
+      unitPriceOverride?: number;
+      costPriceOverride?: number;
+      variantId?: string;
+      variantLabel?: string;
+    }> = [];
     for (const item of order.items || []) {
       const prod = liveProdMap.get(item.productId);
       if (!prod) {
         throw new Error(`Product "${item.name}" no longer exists in catalog.`);
       }
-      cartItems.push({ product: prod, qty: toSafePositiveInt(item.qty, 1) });
+      const matchedVar = item.variantId && Array.isArray(prod.variants)
+        ? prod.variants.find((v) => v.id === item.variantId)
+        : undefined;
+      cartItems.push({
+        product: prod,
+        qty: toSafePositiveInt(item.qty, 1),
+        displayName: matchedVar ? `${prod.name} (${matchedVar.label})` : prod.name,
+        displayUnit: matchedVar ? matchedVar.unit || matchedVar.label : prod.unit,
+        unitPriceOverride: matchedVar && matchedVar.sellingPrice > 0 ? matchedVar.sellingPrice : undefined,
+        costPriceOverride: matchedVar && matchedVar.costPrice ? matchedVar.costPrice : undefined,
+        variantId: matchedVar?.id || item.variantId,
+        variantLabel: matchedVar?.label || item.variantLabel,
+      });
     }
 
     const custLat = toSafeNumber(order.deliveryAddress?.lat, 27.4287);
@@ -2117,12 +2177,20 @@ export async function adminApproveAndRouteOrderTx(
       tx.update(doc(db, 'shops', shop.id), { shopStock: nextStock, updatedAt: now });
 
       const subItems: SubOrderItem[] = stop.items.map((it) => {
+        const resolvedName = it.displayName || it.product.name;
+        const resolvedUnit = it.displayUnit || it.product.unit;
+        const resolvedCost = toSafeNumber(
+          it.costPriceOverride ?? it.product.costPrice,
+          it.unitPrice * 0.8
+        );
         verifiedItems.push({
           productId: it.product.id,
-          name: it.product.name,
-          unit: it.product.unit,
+          variantId: it.variantId,
+          variantLabel: it.variantLabel,
+          name: resolvedName,
+          unit: resolvedUnit,
           price: it.unitPrice,
-          costPrice: toSafeNumber(it.product.costPrice, it.unitPrice * 0.8),
+          costPrice: resolvedCost,
           qty: it.qty,
           imageUrl: it.product.images?.[0] || '',
           categoryId: it.product.categoryId,
@@ -2132,9 +2200,9 @@ export async function adminApproveAndRouteOrderTx(
         });
         return {
           productId: it.product.id,
-          name: it.product.name,
+          name: resolvedName,
           imageUrl: it.product.images?.[0] || '',
-          unit: it.product.unit,
+          unit: resolvedUnit,
           qty: it.qty,
           unitPrice: it.unitPrice,
           subtotal: it.unitPrice * it.qty,
@@ -2823,9 +2891,22 @@ export async function approveOrderAndDiscoverShopsTx(
     const cartItems = order.items
       .map((it) => {
         const prod = masterProducts.get(it.productId);
-        return prod ? { product: prod, qty: toSafePositiveInt(it.qty, 1) } : null;
+        if (!prod) return null;
+        const matchedVar = it.variantId && Array.isArray(prod.variants)
+          ? prod.variants.find((v) => v.id === it.variantId)
+          : undefined;
+        return {
+          product: prod,
+          qty: toSafePositiveInt(it.qty, 1),
+          displayName: matchedVar ? `${prod.name} (${matchedVar.label})` : prod.name,
+          displayUnit: matchedVar ? matchedVar.unit || matchedVar.label : prod.unit,
+          unitPriceOverride: matchedVar && matchedVar.sellingPrice > 0 ? matchedVar.sellingPrice : undefined,
+          costPriceOverride: matchedVar && matchedVar.costPrice ? matchedVar.costPrice : undefined,
+          variantId: matchedVar?.id || it.variantId,
+          variantLabel: matchedVar?.label || it.variantLabel,
+        };
       })
-      .filter((x): x is { product: Product; qty: number } => Boolean(x));
+      .filter((x): x is NonNullable<typeof x> => Boolean(x));
 
     const cluster = selectOptimalShopCluster({
       openShops: allShops,
@@ -2858,12 +2939,12 @@ export async function approveOrderAndDiscoverShopsTx(
       const pickupOtp = parentPickupOtp;
       const mappedItems: SubOrderItem[] = stop.items.map((it) => ({
         productId: it.product.id,
-        name: it.product.name,
+        name: it.displayName || it.product.name,
         imageUrl: it.product.images?.[0] || '',
-        unit: it.product.unit || '1 pc',
+        unit: it.displayUnit || it.product.unit || '1 pc',
         qty: it.qty,
         unitPrice: it.unitPrice,
-        costPrice: it.product.costPrice,
+        costPrice: it.costPriceOverride ?? it.product.costPrice,
         subtotal: it.unitPrice * it.qty,
         categoryId: it.product.categoryId,
       }));

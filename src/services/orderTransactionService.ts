@@ -12,7 +12,10 @@ import { db } from '@/lib/firebase';
 import { calculateDistanceKm, toSafeNumber, toSafePositiveInt } from '@/lib/numberUtils';
 import { stripUndefinedDeep } from '@/lib/orderStateMachine';
 import { writeAuditLogTx } from '@/services/orderRoutingService';
-import { sendExpoPush } from '@/services/pushService';
+import {
+  dispatchCustomerOrderEvent,
+  dispatchIdempotentNotification,
+} from '@/services/idempotentPushService';
 import {
   calculateAlgorithmicRiderPayout,
   computeNextRiderGoalUpdate,
@@ -197,6 +200,8 @@ export async function assignRiderTx(
   actorEmail = 'admin'
 ): Promise<void> {
   let pushToken = '';
+  let pushRiderId = riderId;
+  let pushAssignmentId = '';
   let pushOrderNum = orderId;
   let customerUserId = '';
 
@@ -368,37 +373,39 @@ export async function assignRiderTx(
     });
 
     pushToken = String((rider as any).expoPushToken || rider.fcmToken || '');
+    pushRiderId = riderSnap.id;
+    pushAssignmentId = assignRef.id;
     pushOrderNum = order.orderNumber || orderId;
     customerUserId = order.userId || '';
   });
 
-  if (pushToken) {
-    void sendExpoPush({
-      tokens: [pushToken],
+  void Promise.all([
+    dispatchIdempotentNotification({
+      eventId: `RIDER_ASSIGNED_${pushAssignmentId || orderId}_${pushRiderId}`,
+      orderId,
+      orderNumber: pushOrderNum,
+      recipientId: pushRiderId,
+      recipientRole: 'RIDER',
+      type: 'RIDER_ASSIGNED',
+      token: pushToken,
       title: `New Delivery Assigned: #${pushOrderNum}`,
       body: 'Admin assigned a delivery to you. Open Gozi Rider and tap READY.',
       channelId: 'gozi_rider_orders_alarm_v3',
+      sound: 'order_alarm.wav',
       priority: 'high',
+      data: { orderId, assignmentId: pushAssignmentId, type: 'RIDER_ASSIGNED' },
+    }),
+    dispatchCustomerOrderEvent({
+      eventId: `CUST_RIDER_ASSIGNED_${orderId}_${customerUserId}`,
+      orderId,
+      orderNumber: pushOrderNum,
+      customerUserId,
+      type: 'RIDER_ASSIGNED',
+      title: `Rider Assigned: #${pushOrderNum}`,
+      body: 'A Gozi delivery partner is heading to pick up your order.',
       data: { orderId, type: 'RIDER_ASSIGNED' },
-    }).catch(() => {});
-  }
-  if (customerUserId) {
-    void getDocs(query(collection(db, 'users'), where('id', '==', customerUserId), limit(1)))
-      .then((snap) => {
-        const tok = String((snap.docs[0]?.data() as any)?.expoPushToken || '');
-        if (tok) {
-          void sendExpoPush({
-            tokens: [tok],
-            title: `Rider Assigned: #${pushOrderNum}`,
-            body: 'A Gozi delivery partner is heading to pick up your order.',
-            channelId: 'gozi_customer_orders_v3',
-            priority: 'high',
-            data: { orderId, type: 'RIDER_ASSIGNED' },
-          });
-        }
-      })
-      .catch(() => {});
-  }
+    }),
+  ]);
 }
 
 /**

@@ -13,7 +13,10 @@ import {
   where,
 } from 'firebase/firestore';
 import { db } from '@/lib/firebase';
-import { sendExpoPush } from '@/services/pushService';
+import {
+  dispatchCustomerOrderEvent,
+  dispatchIdempotentNotification,
+} from '@/services/idempotentPushService';
 
 function toSafeNumber(val: unknown, fallback = 0): number {
   const n = Number(val);
@@ -840,6 +843,7 @@ export async function assignRiderWithEligibilityTx(params: {
       return {
         assigned: true,
         assignmentId: assignment.id,
+        riderId: chosen.rider.id,
         riderName: chosen.rider.name,
         riderToken: (chosen.rider as any).expoPushToken || chosen.rider.fcmToken || '',
         orderNumber: order.orderNumber || order.id,
@@ -848,14 +852,25 @@ export async function assignRiderWithEligibilityTx(params: {
     }
   );
 
-  if (assignResult.assigned && 'riderToken' in assignResult && assignResult.riderToken) {
-    void sendExpoPush({
-      tokens: [assignResult.riderToken],
+  if (assignResult.assigned && 'assignmentId' in assignResult && assignResult.riderId) {
+    void dispatchIdempotentNotification({
+      eventId: `RIDER_ASSIGNED_${assignResult.assignmentId}_${assignResult.riderId}`,
+      orderId: params.orderId,
+      orderNumber: assignResult.orderNumber,
+      recipientId: assignResult.riderId,
+      recipientRole: 'RIDER',
+      type: 'RIDER_ASSIGNED',
+      token: assignResult.riderToken,
       title: `New Delivery Assigned: #${assignResult.orderNumber}`,
       body: `Pickup at ${assignResult.firstShop}. Open Gozi Rider and tap READY.`,
       channelId: 'gozi_rider_orders_alarm_v3',
+      sound: 'order_alarm.wav',
       priority: 'high',
-      data: { orderId: params.orderId, assignmentId: assignResult.assignmentId, type: 'RIDER_ASSIGNED' },
+      data: {
+        orderId: params.orderId,
+        assignmentId: assignResult.assignmentId,
+        type: 'RIDER_ASSIGNED',
+      },
     });
   }
 
@@ -1320,24 +1335,22 @@ export async function transitionRiderAssignmentTx(params: {
         const ordSnap = await getDoc(doc(db, 'orders', a.orderId));
         const ord = ordSnap.data() as Order | undefined;
         if (ord?.userId) {
-          const usrSnap = await getDoc(doc(db, 'users', ord.userId));
-          const usrTok = String((usrSnap.data() as any)?.expoPushToken || '');
-          if (usrTok) {
-            void sendExpoPush({
-              tokens: [usrTok],
-              title:
-                params.nextStatus === 'PICKED_UP'
-                  ? `Out for Delivery: #${ord.orderNumber}`
-                  : `Delivered: #${ord.orderNumber}`,
-              body:
-                params.nextStatus === 'PICKED_UP'
-                  ? `${a.riderName} picked up your order and is heading to your doorstep.`
-                  : 'Your Gozi order has been delivered! Enjoy fresh groceries.',
-              channelId: 'gozi_customer_orders_v3',
-              priority: 'high',
-              data: { orderId: ord.id, status: params.nextStatus },
-            });
-          }
+          void dispatchCustomerOrderEvent({
+            eventId: `CUST_${params.nextStatus}_${ord.id}_${ord.userId}`,
+            orderId: ord.id,
+            orderNumber: ord.orderNumber,
+            customerUserId: ord.userId,
+            type: params.nextStatus,
+            title:
+              params.nextStatus === 'PICKED_UP'
+                ? `Out for Delivery: #${ord.orderNumber}`
+                : `Delivered: #${ord.orderNumber}`,
+            body:
+              params.nextStatus === 'PICKED_UP'
+                ? `${a.riderName} picked up your order and is heading to your doorstep.`
+                : 'Your Gozi order has been delivered! Enjoy fresh groceries.',
+            data: { orderId: ord.id, status: params.nextStatus },
+          });
         }
       }
     } catch {

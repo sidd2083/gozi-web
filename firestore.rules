@@ -20,6 +20,7 @@ rules_version = '2';
 // - orderOtps/{otpDocId}: { orderId, subOrderId, pickupOtp, deliveryOtp, ... }
 // - systemBackups/{backupId}: { id, createdAt, data, ... }
 // - notifications/{notifId}: { id, title, body, target, priority, sentCount, sentBy, createdAt }
+// - notificationEvents/{eventId}: { eventId, orderId, orderNumber, recipientId, recipientRole, type, title, body, channelId, status, attempts, sentCount, error, createdAt, updatedAt }
 // ===============================================================
 
 service cloud.firestore {
@@ -150,6 +151,7 @@ service cloud.firestore {
                  'temporaryClosedReason',
                  'temporaryClosedUntil',
                  'shopStock',
+                 'fcmToken',
                  'expoPushToken',
                  'pushTokenUpdatedAt',
                  'updatedAt'
@@ -159,6 +161,7 @@ service cloud.firestore {
              (!('isTemporarilyClosed' in data) || data.isTemporarilyClosed is bool) &&
              isValidOptionalString(data, 'temporaryClosedReason', 0, 200) &&
              isValidOptionalString(data, 'updatedAt', 1, 64) &&
+             (!('fcmToken' in data) || data.fcmToken == null || validStringLength(data.fcmToken, 0, 512)) &&
              (!('expoPushToken' in data) || data.expoPushToken == null || validStringLength(data.expoPushToken, 0, 512)) &&
              isValidOptionalStringOrNull(data, 'pushTokenUpdatedAt', 0, 64) &&
              (!('shopStock' in data) || data.shopStock is map);
@@ -505,6 +508,35 @@ service cloud.firestore {
              validStringLength(data.createdAt, 1, 64);
     }
 
+    function isValidNotificationEvent(data, eventId) {
+      return hasRequiredFields(data, [
+               'eventId', 'orderId', 'recipientId', 'recipientRole',
+               'type', 'status', 'createdAt'
+             ]) &&
+             hasOnlyAllowedFields(data, [
+               'eventId', 'orderId', 'orderNumber', 'recipientId',
+               'recipientRole', 'type', 'title', 'body', 'channelId',
+               'status', 'attempts', 'sentCount', 'error',
+               'createdAt', 'updatedAt'
+             ]) &&
+             data.eventId == eventId &&
+             validStringLength(data.eventId, 1, 180) &&
+             validStringLength(data.orderId, 1, 128) &&
+             isValidOptionalStringOrNull(data, 'orderNumber', 0, 64) &&
+             validStringLength(data.recipientId, 1, 128) &&
+             data.recipientRole in ['CUSTOMER', 'SHOP', 'RIDER', 'ADMIN'] &&
+             validStringLength(data.type, 1, 64) &&
+             isValidOptionalStringOrNull(data, 'title', 0, 200) &&
+             isValidOptionalStringOrNull(data, 'body', 0, 500) &&
+             isValidOptionalStringOrNull(data, 'channelId', 0, 128) &&
+             data.status in ['PROCESSING', 'SENT', 'SKIPPED_NO_TOKEN', 'FAILED'] &&
+             (!('attempts' in data) || (data.attempts is number && data.attempts >= 0 && data.attempts <= 1000)) &&
+             (!('sentCount' in data) || (data.sentCount is number && data.sentCount >= 0 && data.sentCount <= 100000)) &&
+             isValidOptionalStringOrNull(data, 'error', 0, 2000) &&
+             (data.createdAt is timestamp || validStringLength(data.createdAt, 1, 64)) &&
+             isValidOptionalTimestampOrStringOrNull(data, 'updatedAt', 1, 64);
+    }
+
     // ===============================================================
     // Core Collections
     // ===============================================================
@@ -787,6 +819,29 @@ service cloud.firestore {
                        isValidNotificationLog(request.resource.data, notifId) &&
                        areImmutableFieldsUnchanged(['id', 'createdAt']);
       allow delete: if isAdminUser();
+    }
+
+    // 29. Notification Events & Audit Collection (Idempotent push delivery tracking)
+    match /notificationEvents/{eventId} {
+      allow get: if isAdminUser() || isShopUser() || isRiderUser();
+      allow list: if isAdminUser();
+      allow create: if (isAdminUser() || isShopUser() || isRiderUser()) &&
+                       isValidNotificationEvent(request.resource.data, eventId);
+      allow update: if (isAdminUser() || isShopUser() || isRiderUser()) &&
+                       isValidNotificationEvent(request.resource.data, eventId) &&
+                       areImmutableFieldsUnchanged([
+                         'eventId',
+                         'orderId',
+                         'orderNumber',
+                         'recipientId',
+                         'recipientRole',
+                         'type',
+                         'title',
+                         'body',
+                         'channelId',
+                         'createdAt'
+                       ]);
+      allow delete: if false;
     }
 
     match /{document=**} {

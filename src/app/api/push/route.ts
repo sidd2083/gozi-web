@@ -1,6 +1,26 @@
 import { NextRequest, NextResponse } from 'next/server';
 
 const EXPO_PUSH_ENDPOINT = 'https://api.expo.dev/v2/push/send';
+const RECENT_EVENT_IDS = new Map<string, number>();
+const EVENT_DEDUPE_TTL_MS = 10 * 60 * 1000;
+
+function claimServerEventId(eventId: unknown): boolean {
+  if (typeof eventId !== 'string' || !eventId.trim()) return true;
+  const now = Date.now();
+  // Prune occasionally to keep memory bounded
+  if (RECENT_EVENT_IDS.size > 2000) {
+    for (const [k, ts] of RECENT_EVENT_IDS.entries()) {
+      if (now - ts > EVENT_DEDUPE_TTL_MS) RECENT_EVENT_IDS.delete(k);
+    }
+  }
+  const key = eventId.trim();
+  const prev = RECENT_EVENT_IDS.get(key);
+  if (prev && now - prev < EVENT_DEDUPE_TTL_MS) {
+    return false;
+  }
+  RECENT_EVENT_IDS.set(key, now);
+  return true;
+}
 
 async function sendChunkToExpo(chunk: any[]) {
   const controller = new AbortController();
@@ -64,11 +84,13 @@ export async function POST(req: NextRequest) {
     const valid = messages.filter(
       (m: any) =>
         typeof m?.to === 'string' &&
-        (m.to.startsWith('ExponentPushToken[') || m.to.startsWith('ExpoPushToken['))
+        (m.to.startsWith('ExponentPushToken[') || m.to.startsWith('ExpoPushToken[')) &&
+        claimServerEventId(m?.data?.eventId)
     );
 
+    const skippedDuplicates = messages.length - valid.length;
     if (valid.length === 0) {
-      return NextResponse.json({ ok: true, sent: 0, errors: [] });
+      return NextResponse.json({ ok: true, sent: 0, skippedDuplicates, errors: [] });
     }
 
     let sent = 0;

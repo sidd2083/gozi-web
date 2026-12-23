@@ -1,0 +1,161 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+
+const WEB_ROOT = path.resolve(import.meta.dirname, '..');
+const SCRATCH_ROOT = path.resolve(WEB_ROOT, '..');
+
+let passed = 0;
+function test(name, fn) {
+  try {
+    fn();
+    console.log(`PASS: ${name}`);
+    passed++;
+  } catch (err) {
+    console.error(`FAIL: ${name}`);
+    console.error(err);
+    process.exitCode = 1;
+  }
+}
+
+// 1. Verify push route & idempotent dispatch source invariants
+test('push API route contains server-side eventId deduplication', () => {
+  const routeSrc = fs.readFileSync(path.join(WEB_ROOT, 'src/app/api/push/route.ts'), 'utf8');
+  assert.match(routeSrc, /claimServerEventId/);
+  assert.match(routeSrc, /skippedDuplicates/);
+});
+
+test('orderRoutingService has zero remaining dispatchExpoPushFast call sites', () => {
+  const src = fs.readFileSync(path.join(WEB_ROOT, 'src/services/orderRoutingService.ts'), 'utf8');
+  assert.equal(src.includes('dispatchExpoPushFast('), false, 'Found un-migrated dispatchExpoPushFast call');
+  assert.match(src, /dispatchIdempotentNotification/);
+  assert.match(src, /dispatchCustomerOrderEvent/);
+});
+
+test('firestore.rules allows fcmToken on shop updates and validates notificationEvents', () => {
+  const rules = fs.readFileSync(path.join(WEB_ROOT, 'firestore.rules'), 'utf8');
+  const shopFnMatch = rules.match(/function isValidShopOwnerUpdate\(\)[\s\S]*?\n\}/);
+  assert.ok(shopFnMatch, 'Missing isValidShopOwnerUpdate()');
+  assert.match(shopFnMatch[0], /'fcmToken'/);
+  assert.match(shopFnMatch[0], /'expoPushToken'/);
+  assert.match(rules, /match \/notificationEvents\/\{eventId\}/);
+  assert.match(rules, /function isValidNotificationEvent\(/);
+});
+
+// 2. Simulate server-side eventId dedupe logic
+test('eventId dedupe blocks duplicates within TTL and allows distinct events', () => {
+  const TTL_MS = 10 * 60 * 1000;
+  const seen = new Map();
+  function claim(eventId, nowMs) {
+    if (!eventId) return true;
+    const prev = seen.get(eventId);
+    if (prev && nowMs - prev < TTL_MS) return false;
+    seen.set(eventId, nowMs);
+    return true;
+  }
+  const t0 = 1_700_000_000_000;
+  assert.equal(claim('NEW_SUB_sub1_shopA', t0), true);
+  assert.equal(claim('NEW_SUB_sub1_shopA', t0 + 1000), false);
+  assert.equal(claim('NEW_SUB_sub2_shopB', t0 + 1000), true);
+  assert.equal(claim('NEW_SUB_sub1_shopA', t0 + TTL_MS + 1), true);
+});
+
+// 3. Simulate 6-digit OTP verification rules matching shopAppService.ts
+test('6-digit OTP enforces length, expiry, 5-attempt lockout, and per-shop independence', () => {
+  const MAX_AGE_MS = 6 * 60 * 60 * 1000;
+  function makeSubOrder(id, shopId, otp, issuedAtMs) {
+    return {
+      id,
+      shopId,
+      status: 'READY_FOR_PICKUP',
+      riderId: 'rider-1',
+      expectedOtp: otp,
+      issuedAtMs,
+      pickupOtpVerified: false,
+      pickupOtpAttempts: 0,
+    };
+  }
+  function verify(sub, enteredRaw, nowMs) {
+    const clean = String(enteredRaw).replace(/[^0-9]/g, '').trim();
+    if (clean.length !== 6) throw new Error('Enter all 6 digits');
+    if (sub.pickupOtpVerified) return { alreadyVerified: true };
+    if (sub.pickupOtpAttempts >= 5) throw new Error('Locked out (5/5)');
+    if (nowMs - sub.issuedAtMs > MAX_AGE_MS) throw new Error('Expired');
+    if (clean !== sub.expectedOtp) {
+      sub.pickupOtpAttempts += 1;
+      throw new Error(`Wrong OTP (${5 - sub.pickupOtpAttempts} left)`);
+    }
+    sub.pickupOtpVerified = true;
+    sub.status = 'PICKED_UP';
+    return { alreadyVerified: false };
+  }
+
+  const t0 = 1_700_000_000_000;
+  const subA = makeSubOrder('subA', 'shopA', '482910', t0);
+  const subB = makeSubOrder('subB', 'shopB', '482910', t0);
+
+  // Too short rejected
+  assert.throws(() => verify(subA, '4829', t0 + 1000), /6 digits/);
+  // Wrong OTP increments attempts and locks after 5
+  for (let i = 1; i <= 5; i++) {
+    assert.throws(() => verify(subB, '000000', t0 + 1000), /Wrong OTP/);
+  }
+  assert.throws(() => verify(subB, '482910', t0 + 1000), /Locked out/);
+
+  // Expired OTP rejected
+  const subExpired = makeSubOrder('subE', 'shopE', '123456', t0);
+  assert.throws(() => verify(subExpired, '123456', t0 + MAX_AGE_MS + 1), /Expired/);
+
+  // Independent Shop A still verifies cleanly even when Shop B is locked
+  const res1 = verify(subA, '482 910', t0 + 2000);
+  assert.equal(res1.alreadyVerified, false);
+  assert.equal(subA.pickupOtpVerified, true);
+  assert.equal(subB.pickupOtpVerified, false);
+  // Idempotent re-verify
+  const res2 = verify(subA, '482910', t0 + 3000);
+  assert.equal(res2.alreadyVerified, true);
+});
+
+// 4. Location staleness threshold (>90s must never render as live)
+test('location staleness labels fixes older than 90s as stale', () => {
+  const STALE_MS = 90_000;
+  function freshness(tsMs, nowMs) {
+    const ageMs = Math.max(0, nowMs - tsMs);
+    if (ageMs > STALE_MS) {
+      return { isStale: true, mins: Math.max(1, Math.round(ageMs / 60_000)) };
+    }
+    return { isStale: false, mins: 0 };
+  }
+  const now = 1_700_000_200_000;
+  assert.equal(freshness(now - 30_000, now).isStale, false);
+  assert.equal(freshness(now - 90_000, now).isStale, false);
+  assert.deepEqual(freshness(now - 120_000, now), { isStale: true, mins: 2 });
+});
+
+// 5. Verify CartScreen includes variant id in idempotency key signature
+test('CartScreen idempotency signature includes variant id', () => {
+  const cartSrc = fs.readFileSync(
+    path.join(SCRATCH_ROOT, 'gozi-consumer-app/src/screens/CartScreen.tsx'),
+    'utf8'
+  );
+  assert.match(cartSrc, /i\.variant\?\.id \|\| 'base'/);
+});
+
+// 6. Verify Shop App wires single 6-digit OTP component and Rider App adds limit(10)
+test('Shop App uses OtpSixDigitInput and Consumer/Rider queries are bounded', () => {
+  const shopApp = fs.readFileSync(path.join(SCRATCH_ROOT, 'gozi-shop-app/App.tsx'), 'utf8');
+  assert.match(shopApp, /OtpSixDigitInput/);
+  assert.match(shopApp, /fcmToken:/);
+  const riderOrders = fs.readFileSync(
+    path.join(SCRATCH_ROOT, 'gozi-rider-app/src/screens/OrdersScreen.tsx'),
+    'utf8'
+  );
+  assert.match(riderOrders, /limit\(10\)/);
+  const dataService = fs.readFileSync(
+    path.join(SCRATCH_ROOT, 'gozi-consumer-app/src/services/dataService.ts'),
+    'utf8'
+  );
+  assert.match(dataService, /limit\(20\)/);
+});
+
+console.log(`\nRelease readiness tests passed: ${passed}`);

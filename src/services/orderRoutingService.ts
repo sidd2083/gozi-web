@@ -601,7 +601,7 @@ export async function rejectSubOrderTx(
   subOrderId: string,
   rejectReason: string,
   actorUid: string,
-  terminalStatus: 'REJECTED' | 'FAILED' = 'REJECTED'
+  terminalStatus: 'REJECTED' | 'FAILED' | 'TIMED_OUT' = 'REJECTED'
 ): Promise<{ reassignedToShopName?: string }> {
   if (!rejectReason.trim()) {
     throw new Error('A rejection reason is required.');
@@ -824,7 +824,7 @@ export async function rejectSubOrderTx(
         stockReserved: true,
         stockCommitted: false,
         acceptanceDeadlineAt: new Date(
-          Date.now() + (DEFAULT_ROUTING_CONFIG.shopAcceptanceTimeoutSeconds || 120) * 1000
+          Date.now() + Math.min(60, DEFAULT_ROUTING_CONFIG.shopAcceptanceTimeoutSeconds || 60) * 1000
         ).toISOString(),
         reassignmentHistory: [
           ...(sub.reassignmentHistory || []),
@@ -915,6 +915,7 @@ export async function rejectSubOrderTx(
         stripUndefinedDeep({
           status: 'needs_admin_intervention',
           fulfillmentStage: 'FAILED',
+          fallbackCategory: 'SHOP_FALLBACK',
           excludedShopIds: Array.from(priorExcluded),
           assignmentAttempts: nextAttempts,
           timeline: nextTimeline,
@@ -997,13 +998,93 @@ export async function processPendingSubOrderTimeoutsAndClosures(
         console.warn('Failed invalidating closed-shop pending sub-order:', sub.id, e);
       }
     } else if (isExpired) {
-      // Phase 3: 1-minute timeout -> DO NOT auto-send to another shop!
-      // Move to AWAITING_ADMIN_CONTACT so Admin can call the shop directly.
-      try {
-        await markSubOrderAwaitingAdminContactTx(sub.id, actorUid);
-        processed++;
-      } catch (e) {
-        console.warn('Failed marking sub-order awaiting admin contact:', sub.id, e);
+      // 1-Minute Auto-Fallback Cascade:
+      // Attempt 1 (Shop 1) -> auto-switch to 2nd closest eligible partner shop (same category/products).
+      // Attempt 2 (Shop 2) -> escalate to Admin Shop Fallback (needs_admin_intervention).
+      const attemptsSoFar = (Array.isArray(sub.reassignmentHistory) ? sub.reassignmentHistory.length : 0) + 1;
+      if (attemptsSoFar < 2) {
+        try {
+          await rejectSubOrderTx(
+            sub.id,
+            'Shop 1 did not accept within 1 minute (auto-switched to Shop 2)',
+            actorUid,
+            'TIMED_OUT'
+          );
+          processed++;
+        } catch (e) {
+          console.warn('Failed auto-switching timed-out Shop 1 sub-order:', sub.id, e);
+        }
+      } else {
+        try {
+          await runTransaction(db, async (tx) => {
+            const subRef = doc(db, 'subOrders', sub.id);
+            const subSnap = await tx.get(subRef);
+            if (!subSnap.exists()) return;
+            const liveSub = subSnap.data() as SubOrder;
+            if (liveSub.status !== 'PENDING_ACCEPTANCE') return;
+
+            const shopRef = doc(db, 'shops', liveSub.shopId);
+            const shopSnap = await tx.get(shopRef);
+            const parentRef = doc(db, 'orders', liveSub.parentOrderId);
+            const parentSnap = await tx.get(parentRef);
+            const nowIso = new Date().toISOString();
+
+            if (liveSub.stockReserved && shopSnap.exists()) {
+              const sData = shopSnap.data() as Shop;
+              const nextStock = { ...(sData.shopStock || {}) };
+              for (const item of liveSub.items || []) {
+                const entry = nextStock[item.productId];
+                if (entry) {
+                  nextStock[item.productId] = {
+                    ...entry,
+                    reservedCount: Math.max(
+                      0,
+                      toSafePositiveInt(entry.reservedCount, 0) - toSafePositiveInt(item.qty, 1)
+                    ),
+                    updatedAt: nowIso,
+                  };
+                }
+              }
+              tx.update(shopRef, { shopStock: nextStock, updatedAt: nowIso });
+            }
+
+            tx.update(subRef, {
+              status: 'TIMED_OUT',
+              stockReserved: false,
+              rejectReason: 'Shop 2 did not accept within 1 minute',
+              cancelledAt: nowIso,
+              updatedAt: nowIso,
+            });
+
+            if (parentSnap.exists()) {
+              const parent = parentSnap.data() as Order;
+              const timeline = Array.isArray(parent.timeline) ? [...parent.timeline] : [];
+              const msg = `Both Shop 1 and Shop 2 (${liveSub.shopName}) timed out after 1 minute. Manual Admin shop assignment required.`;
+              timeline.push({
+                status: 'needs_admin_intervention',
+                stage: 'FAILED',
+                title: 'Escalated to Admin Shop Fallback',
+                description: msg,
+                actor: actorUid,
+                at: nowIso,
+              });
+              tx.update(
+                parentRef,
+                stripUndefinedDeep({
+                  status: 'needs_admin_intervention',
+                  fulfillmentStage: 'FAILED',
+                  fallbackCategory: 'SHOP_FALLBACK',
+                  failureReason: msg,
+                  timeline,
+                  updatedAt: nowIso,
+                })
+              );
+            }
+          });
+          processed++;
+        } catch (e) {
+          console.warn('Failed escalating timed-out Shop 2 sub-order:', sub.id, e);
+        }
       }
     }
   }
@@ -1429,6 +1510,7 @@ export async function escalateOrderToManualFallbackTx(params: {
       stripUndefinedDeep({
         status: 'needs_admin_intervention',
         fulfillmentStage: 'FAILED',
+        fallbackCategory: 'SHOP_FALLBACK',
         failureReason: cleanReason,
         timeline: nextTimeline,
         updatedAt: now,
@@ -2614,7 +2696,7 @@ export async function assignRiderToClusterOrderTx(
 
     const assignmentRef = doc(collection(db, 'riderAssignments'));
     assignedAssignmentId = assignmentRef.id;
-    const ackTimeoutSec = toSafePositiveInt(riderCfg.assignmentAckTimeoutSeconds, 120);
+    const ackTimeoutSec = Math.min(60, toSafePositiveInt(riderCfg.assignmentAckTimeoutSeconds, 60));
     const ackDeadline = new Date(Date.now() + ackTimeoutSec * 1000).toISOString();
     const sharedPickupOtp =
       String(otpData.pickupOtp || '').trim() ||

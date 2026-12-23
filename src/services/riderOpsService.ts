@@ -649,7 +649,8 @@ export async function assignRiderWithEligibilityTx(params: {
   const subIds = subsSnap.docs.map((d) => d.id);
   const now = new Date();
   const nowIso = now.toISOString();
-  const ackDeadline = new Date(now.getTime() + config.assignmentAckTimeoutSeconds * 1000).toISOString();
+  const ackTimeoutSec = Math.min(60, Math.max(30, Number(config.assignmentAckTimeoutSeconds) || 60));
+  const ackDeadline = new Date(now.getTime() + ackTimeoutSec * 1000).toISOString();
 
   const assignResult = await runTransaction(db, async (tx) => {
     const orderRef = doc(db, 'orders', params.orderId);
@@ -882,11 +883,177 @@ export async function assignRiderWithEligibilityTx(params: {
 }
 
 /**
- * Legacy helper retained for backward compatibility; automatic assignment now uses status 'ASSIGNED'
- * with no countdown rejection loop.
+ * 1-Minute Rider Auto-Fallback Cascade:
+ * - Rider 1 gets 60s to tap READY. If missed -> auto-bypass to Rider 2 (excluding Rider 1).
+ * - Rider 2 gets 60s to tap READY. If missed (or no Rider 2 available) -> escalate to Admin
+ *   Rider Fallback (`fallbackCategory: 'RIDER_FALLBACK'`) for manual assignment.
  */
 export async function sweepExpiredRiderAssignments(): Promise<number> {
-  return 0;
+  const [assignedSnap, pendingAckSnap] = await Promise.all([
+    getDocs(query(collection(db, 'riderAssignments'), where('status', '==', 'ASSIGNED'))),
+    getDocs(query(collection(db, 'riderAssignments'), where('status', '==', 'PENDING_ACK'))),
+  ]);
+  const docs = [...assignedSnap.docs, ...pendingAckSnap.docs];
+  if (docs.length === 0) return 0;
+
+  const nowMs = Date.now();
+  const nowIso = new Date(nowMs).toISOString();
+  let processed = 0;
+
+  for (const d of docs) {
+    const a = { id: d.id, ...(d.data() as Omit<RiderAssignment, 'id'>) };
+    const deadlineIso = a.acknowledgementDeadlineAt;
+    const assignedAtMs = a.assignedAt ? new Date(a.assignedAt).getTime() : 0;
+    const deadlineMs = deadlineIso
+      ? new Date(deadlineIso).getTime()
+      : assignedAtMs > 0
+      ? assignedAtMs + 60_000
+      : 0;
+    if (!deadlineMs || deadlineMs > nowMs) continue;
+
+    let shouldTryNextRider = false;
+    let orderId = a.orderId;
+    let excludeRiderIds: string[] = [];
+    const attemptNum = Number(a.attemptNumber) || 1;
+
+    try {
+      const subsSnap = orderId
+        ? await getDocs(query(collection(db, 'subOrders'), where('parentOrderId', '==', orderId)))
+        : null;
+      const subIds = subsSnap ? subsSnap.docs.map((sd) => sd.id) : [];
+
+      await runTransaction(db, async (tx) => {
+        const aRef = doc(db, 'riderAssignments', a.id);
+        const riderRef = doc(db, 'riders', a.riderId);
+        const orderRef = doc(db, 'orders', orderId);
+        const [aSnap, rSnap, oSnap, ...subSnaps] = await Promise.all([
+          tx.get(aRef),
+          tx.get(riderRef),
+          tx.get(orderRef),
+          ...subIds.map((sid) => tx.get(doc(db, 'subOrders', sid))),
+        ]);
+        if (!aSnap.exists()) return;
+        const liveA = aSnap.data() as RiderAssignment;
+        if (liveA.status !== 'ASSIGNED' && liveA.status !== 'PENDING_ACK') return;
+
+        const activeSubs = subSnaps
+          .filter((s) => s.exists())
+          .map((s) => ({ id: s.id, ...(s.data() as any) }))
+          .filter((s) => !['REJECTED', 'CANCELLED', 'FAILED'].includes(s.status));
+
+        // Never auto-reassign once pickup verification has started!
+        if (activeSubs.some((s) => Boolean(s.pickupOtpVerified) || s.status === 'PICKED_UP')) {
+          return;
+        }
+
+        tx.update(aRef, {
+          status: 'MISSED',
+          missedReason: `Rider did not tap READY within 1 minute (attempt ${attemptNum})`,
+          updatedAt: nowIso,
+        });
+
+        if (rSnap.exists()) {
+          const rData = rSnap.data() as Rider;
+          if (rData.currentAssignmentId === a.id || rData.currentOrderId === orderId) {
+            tx.update(riderRef, {
+              status: 'online',
+              currentOrderId: null,
+              currentAssignmentId: null,
+              updatedAt: nowIso,
+            });
+          }
+        }
+
+        if (oSnap.exists()) {
+          const order = oSnap.data() as Order;
+          const prevExcluded = Array.isArray((order as any).excludedRiderIds)
+            ? (order as any).excludedRiderIds
+            : [];
+          excludeRiderIds = Array.from(new Set([...prevExcluded, a.riderId]));
+
+          const timeline = Array.isArray(order.timeline) ? [...order.timeline] : [];
+          if (attemptNum < 2) {
+            shouldTryNextRider = true;
+            timeline.push({
+              status: 'waiting_for_rider',
+              stage: 'WAITING_FOR_RIDER',
+              title: 'Rider 1 Timeout (1 min)',
+              description: `${a.riderName || 'Rider'} did not tap READY in 1 minute — switching to Rider 2.`,
+              actor: 'system',
+              at: nowIso,
+            });
+            tx.update(orderRef, {
+              status: 'waiting_for_rider',
+              fulfillmentStage: 'WAITING_FOR_RIDER',
+              riderId: null,
+              riderName: null,
+              riderPhone: null,
+              riderDetails: null,
+              excludedRiderIds: excludeRiderIds,
+              timeline,
+              updatedAt: nowIso,
+            });
+          } else {
+            const msg = `Rider 1 and Rider 2 (${a.riderName || 'Rider'}) did not tap READY within 1 minute. Manual Admin rider assignment required.`;
+            timeline.push({
+              status: 'waiting_for_rider',
+              stage: 'WAITING_FOR_RIDER',
+              title: 'Escalated to Admin Rider Fallback',
+              description: msg,
+              actor: 'system',
+              at: nowIso,
+            });
+            tx.update(orderRef, {
+              status: 'waiting_for_rider',
+              fulfillmentStage: 'WAITING_FOR_RIDER',
+              fallbackCategory: 'RIDER_FALLBACK',
+              failureReason: msg,
+              riderId: null,
+              riderName: null,
+              riderPhone: null,
+              riderDetails: null,
+              excludedRiderIds: excludeRiderIds,
+              timeline,
+              updatedAt: nowIso,
+            });
+          }
+
+          for (const s of activeSubs) {
+            tx.update(doc(db, 'subOrders', s.id), {
+              riderId: null,
+              riderName: null,
+              riderPhone: null,
+              status: s.status === 'ASSIGNED_TO_RIDER' ? 'PACKED' : s.status,
+              updatedAt: nowIso,
+            });
+          }
+        }
+      });
+
+      if (shouldTryNextRider && orderId) {
+        const nextRes = await assignRiderWithEligibilityTx({
+          orderId,
+          excludeRiderIds,
+          attemptNumber: 2,
+        }).catch(() => ({ assigned: false as const }));
+        if (!nextRes.assigned) {
+          // No second eligible rider online -> immediately land in Admin Rider Fallback
+          await updateDoc(doc(db, 'orders', orderId), {
+            status: 'waiting_for_rider',
+            fulfillmentStage: 'WAITING_FOR_RIDER',
+            fallbackCategory: 'RIDER_FALLBACK',
+            failureReason: `Rider 1 timed out after 1 minute and no second eligible rider was available. Manual Admin assignment required.`,
+            updatedAt: new Date().toISOString(),
+          }).catch(() => {});
+        }
+      }
+      processed++;
+    } catch (e) {
+      console.warn('Failed sweeping expired rider assignment:', a.id, e);
+    }
+  }
+
+  return processed;
 }
 
 /**

@@ -182,6 +182,8 @@ export interface Order {
   deliveryEtaMinutes?: number;
   specialInstructions?: string;
   failureReason?: string;
+  fallbackCategory?: 'SHOP_FALLBACK' | 'RIDER_FALLBACK' | null;
+  excludedRiderIds?: string[];
   idempotencyKey?: string;
   cancelReason?: string;
   customerDeliveryOtp?: string;
@@ -516,6 +518,7 @@ export type SubOrderStatus =
   | 'DELIVERED'
   | 'REJECTED'
   | 'CANCELLED'
+  | 'TIMED_OUT'
   | 'FAILED';
 
 export interface SubOrderItem {

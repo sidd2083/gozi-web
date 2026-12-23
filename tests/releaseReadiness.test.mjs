@@ -146,6 +146,7 @@ test('Shop App uses OtpSixDigitInput and Consumer/Rider queries are bounded', ()
   const shopApp = fs.readFileSync(path.join(SCRATCH_ROOT, 'gozi-shop-app/App.tsx'), 'utf8');
   assert.match(shopApp, /OtpSixDigitInput/);
   assert.match(shopApp, /fcmToken:/);
+  assert.match(shopApp, /dedupeByParentOrder/);
   const riderOrders = fs.readFileSync(
     path.join(SCRATCH_ROOT, 'gozi-rider-app/src/screens/OrdersScreen.tsx'),
     'utf8'
@@ -156,6 +157,58 @@ test('Shop App uses OtpSixDigitInput and Consumer/Rider queries are bounded', ()
     'utf8'
   );
   assert.match(dataService, /limit\(20\)/);
+});
+
+// 7. Verify live alerts do not double-fire OS local notifications on top of server Expo Push
+test('Shop and Rider alert helpers suppress duplicate local OS banner for live orders', () => {
+  const shopNotif = fs.readFileSync(
+    path.join(SCRATCH_ROOT, 'gozi-shop-app/src/services/notificationService.ts'),
+    'utf8'
+  );
+  assert.match(shopNotif, /showLocalBanner\s*=\s*false/);
+  assert.match(shopNotif, /if\s*\(!showLocalBanner\)\s*return/);
+
+  const riderNotif = fs.readFileSync(
+    path.join(SCRATCH_ROOT, 'gozi-rider-app/src/services/notificationService.ts'),
+    'utf8'
+  );
+  assert.match(riderNotif, /showLocalBanner\s*=\s*false/);
+  assert.match(riderNotif, /if\s*\(!showLocalBanner\)\s*return/);
+});
+
+// 8. Verify 1-minute Shop & Rider fallback cascade + Admin Fallback categories
+test('1-minute Shop & Rider fallback cascade and Admin 2-category fallback are wired', () => {
+  const routing = fs.readFileSync(path.join(WEB_ROOT, 'src/services/orderRoutingService.ts'), 'utf8');
+  assert.match(routing, /attemptsSoFar\s*<\s*2/);
+  assert.match(routing, /fallbackCategory:\s*'SHOP_FALLBACK'/);
+
+  const riderOps = fs.readFileSync(path.join(WEB_ROOT, 'src/services/riderOpsService.ts'), 'utf8');
+  assert.match(riderOps, /fallbackCategory:\s*'RIDER_FALLBACK'/);
+  assert.match(riderOps, /attemptNum\s*<\s*2/);
+
+  const liveOrders = fs.readFileSync(
+    path.join(WEB_ROOT, 'src/components/admin/LiveOrdersModule.tsx'),
+    'utf8'
+  );
+  assert.match(liveOrders, /sweepExpiredRiderAssignments/);
+  assert.match(liveOrders, /No Shop Accepted/);
+  assert.match(liveOrders, /No Rider Accepted/);
+});
+
+// 9. Verify Consumer App removes blocking "Checking active orders..." spinner and adds Offline UI
+test('Consumer App removes active-order spinner and renders OfflineOverlay', () => {
+  const activeCard = fs.readFileSync(
+    path.join(SCRATCH_ROOT, 'gozi-consumer-app/src/components/ActiveOrderCard.tsx'),
+    'utf8'
+  );
+  assert.equal(activeCard.includes('<ActivityIndicator'), false);
+  const home = fs.readFileSync(
+    path.join(SCRATCH_ROOT, 'gozi-consumer-app/src/screens/HomeScreen.tsx'),
+    'utf8'
+  );
+  assert.match(home, /OfflineOverlay/);
+  assert.match(home, /useNetworkStatus/);
+  assert.match(home, /SmartLoader/);
 });
 
 console.log(`\nRelease readiness tests passed: ${passed}`);

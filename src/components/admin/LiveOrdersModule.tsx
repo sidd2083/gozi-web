@@ -56,6 +56,7 @@ import {
   rejectOrderByAdminTx,
   riderPickupSubOrderTx,
 } from '@/services/orderRoutingService';
+import { sweepExpiredRiderAssignments } from '@/services/riderOpsService';
 import { calculateDistanceKm, toSafeNumber } from '@/lib/numberUtils';
 import {
   playFiveSecondBuzzAlert,
@@ -242,6 +243,7 @@ export const LiveOrdersModule: React.FC<LiveOrdersModuleProps> = ({
   const [categoryFilter, setCategoryFilter] = useState('all');
   const [paymentFilter, setPaymentFilter] = useState<'all' | 'pending' | 'collected'>('all');
   const [dateFilter, setDateFilter] = useState('');
+  const [fallbackFilter, setFallbackFilter] = useState<'all' | 'shop' | 'rider'>('all');
 
   // Modals & Actions
   const [selectedOrderId, setSelectedOrderId] = useState<string | null>(null);
@@ -431,22 +433,32 @@ export const LiveOrdersModule: React.FC<LiveOrdersModuleProps> = ({
     };
   }, []);
 
-  // Automatic periodic timeout & closed-shop sweep every 30s
+  // Automatic 1-minute cascade sweep for both Partner Shops & Riders every 15s
   useEffect(() => {
-    const timer = setInterval(() => {
-      processPendingSubOrderTimeoutsAndClosures(actorEmail).catch(() => {});
-    }, 30000);
+    const runSweep = () => {
+      void Promise.allSettled([
+        processPendingSubOrderTimeoutsAndClosures(actorEmail),
+        sweepExpiredRiderAssignments(),
+      ]);
+    };
+    const timer = setInterval(runSweep, 15000);
     return () => clearInterval(timer);
   }, [actorEmail]);
 
   const handleRunTimeoutSweep = async () => {
     setIsProcessing(true);
     try {
-      const count = await withLoading(() => processPendingSubOrderTimeoutsAndClosures(actorEmail));
+      const [shopCount, riderCount] = await withLoading(() =>
+        Promise.all([
+          processPendingSubOrderTimeoutsAndClosures(actorEmail),
+          sweepExpiredRiderAssignments(),
+        ])
+      );
+      const total = shopCount + riderCount;
       setSweepNotice(
-        count > 0
-          ? `Processed ${count} timed-out or closed-shop pending assignment(s).`
-          : 'All pending shop assignments are active and within timeout.'
+        total > 0
+          ? `Processed ${shopCount} shop timeout(s) and ${riderCount} rider timeout(s).`
+          : 'All pending shop & rider assignments are active and within 1-minute timeout.'
       );
       setTimeout(() => setSweepNotice(null), 4000);
     } finally {
@@ -465,19 +477,41 @@ export const LiveOrdersModule: React.FC<LiveOrdersModuleProps> = ({
     );
   }, [selectedOrderId, orders, todayDelivered, todayCancelled]);
 
-  const isManualFallbackOrder = (o: Order) => {
-    if (o.status === 'needs_admin_intervention') return true;
-    if ((o.status === 'waiting_for_rider' || o.status === 'queued_for_rider') && Boolean(o.failureReason)) {
-      return true;
+  const getFallbackCategory = (o: Order): 'SHOP_FALLBACK' | 'RIDER_FALLBACK' | null => {
+    if (o.fallbackCategory === 'RIDER_FALLBACK') return 'RIDER_FALLBACK';
+    if (o.fallbackCategory === 'SHOP_FALLBACK') return 'SHOP_FALLBACK';
+    if (
+      (o.status === 'waiting_for_rider' || o.status === 'queued_for_rider') &&
+      Boolean(o.failureReason)
+    ) {
+      return 'RIDER_FALLBACK';
     }
+    if (o.status === 'needs_admin_intervention') return 'SHOP_FALLBACK';
     const subs = subOrdersByParent[o.id] || [];
     if (subs.length > 0) {
-      const hasRejectedOrFailed = subs.some((s) => s.status === 'REJECTED' || s.status === 'FAILED');
-      const hasActive = subs.some((s) => !['REJECTED', 'FAILED', 'CANCELLED'].includes(s.status));
-      if (hasRejectedOrFailed && !hasActive) return true;
+      const hasRejectedOrFailed = subs.some(
+        (s) => s.status === 'REJECTED' || s.status === 'FAILED' || s.status === 'TIMED_OUT'
+      );
+      const hasActive = subs.some(
+        (s) => !['REJECTED', 'FAILED', 'CANCELLED', 'TIMED_OUT'].includes(s.status)
+      );
+      if (hasRejectedOrFailed && !hasActive) return 'SHOP_FALLBACK';
     }
-    return false;
+    return null;
   };
+
+  const isManualFallbackOrder = (o: Order) => getFallbackCategory(o) !== null;
+
+  const fallbackCounts = useMemo(() => {
+    let shop = 0;
+    let rider = 0;
+    for (const o of orders) {
+      const cat = getFallbackCategory(o);
+      if (cat === 'SHOP_FALLBACK') shop++;
+      else if (cat === 'RIDER_FALLBACK') rider++;
+    }
+    return { shop, rider, total: shop + rider };
+  }, [orders, subOrdersByParent]);
 
   // Operational metrics
   const opsMetrics = useMemo(() => {
@@ -574,7 +608,13 @@ export const LiveOrdersModule: React.FC<LiveOrdersModuleProps> = ({
         ].includes(o.status)
       );
     } else if (activeTab === 'intervention') {
-      baseList = orders.filter((o) => isManualFallbackOrder(o));
+      baseList = orders.filter((o) => {
+        const cat = getFallbackCategory(o);
+        if (!cat) return false;
+        if (fallbackFilter === 'shop') return cat === 'SHOP_FALLBACK';
+        if (fallbackFilter === 'rider') return cat === 'RIDER_FALLBACK';
+        return true;
+      });
     } else if (activeTab === 'delivered') {
       baseList = todayDelivered;
     } else if (activeTab === 'cancelled') {
@@ -619,6 +659,7 @@ export const LiveOrdersModule: React.FC<LiveOrdersModuleProps> = ({
     });
   }, [
     activeTab,
+    fallbackFilter,
     orders,
     todayDelivered,
     todayCancelled,
@@ -968,7 +1009,7 @@ export const LiveOrdersModule: React.FC<LiveOrdersModuleProps> = ({
             { key: 'all', label: 'All Active', count: tabCounts.all },
             { key: 'with_shops', label: 'With Shops (Accept / Pack)', count: tabCounts.with_shops },
             { key: 'with_rider', label: 'With Rider (Delivery)', count: tabCounts.with_rider },
-            { key: 'intervention', label: 'Rejected / Manual Fallback', count: tabCounts.intervention },
+            { key: 'intervention', label: 'Fallback (Shop / Rider)', count: tabCounts.intervention },
             { key: 'delivered', label: 'Delivered Today', count: tabCounts.delivered },
             ...(tabCounts.cancelled > 0
               ? [{ key: 'cancelled' as LiveTabKey, label: 'Cancelled Today', count: tabCounts.cancelled }]
@@ -999,6 +1040,44 @@ export const LiveOrdersModule: React.FC<LiveOrdersModuleProps> = ({
           </button>
         ))}
       </div>
+
+      {/* Dedicated 2-Category Admin Fallback Filter (No Shop Accepted / No Rider Accepted) */}
+      {activeTab === 'intervention' && (
+        <div className="bg-red-50 border border-red-200 rounded-2xl p-3.5 flex flex-wrap items-center justify-between gap-2.5">
+          <div>
+            <p className="text-xs font-black text-red-900 uppercase tracking-wide">
+              Manual Fallback Queue
+            </p>
+            <p className="text-[11px] font-medium text-red-700">
+              Shop 1 &amp; Shop 2 (or Rider 1 &amp; Rider 2) each get 1 minute before escalating here.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            {(
+              [
+                { key: 'all', label: `All (${fallbackCounts.total})` },
+                { key: 'shop', label: `No Shop Accepted (${fallbackCounts.shop})` },
+                { key: 'rider', label: `No Rider Accepted (${fallbackCounts.rider})` },
+              ] as const
+            ).map((f) => (
+              <button
+                key={f.key}
+                type="button"
+                onClick={() => setFallbackFilter(f.key)}
+                className={`px-3 py-1.5 rounded-xl text-xs font-bold transition ${
+                  fallbackFilter === f.key
+                    ? f.key === 'rider'
+                      ? 'bg-purple-700 text-white'
+                      : 'bg-red-700 text-white'
+                    : 'bg-white text-slate-700 border border-red-200 hover:bg-red-100'
+                }`}
+              >
+                {f.label}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
 
       {/* Clean Search + Collapsible Advanced Filters */}
       <div className="bg-white p-3.5 rounded-2xl border border-gray-200 space-y-3">
@@ -1250,6 +1329,19 @@ export const LiveOrdersModule: React.FC<LiveOrdersModuleProps> = ({
 
                   {(order.status === 'needs_admin_intervention' || isManualFallbackOrder(order)) && (
                     <div className="space-y-1.5">
+                      <div className="flex items-center gap-1.5">
+                        <span
+                          className={`text-[10px] font-black uppercase px-2 py-0.5 rounded-full ${
+                            getFallbackCategory(order) === 'RIDER_FALLBACK'
+                              ? 'bg-purple-100 text-purple-800'
+                              : 'bg-red-100 text-red-800'
+                          }`}
+                        >
+                          {getFallbackCategory(order) === 'RIDER_FALLBACK'
+                            ? 'Rider Fallback'
+                            : 'Shop Fallback'}
+                        </span>
+                      </div>
                       {order.failureReason && (
                         <p className="text-[11px] font-semibold text-red-700 bg-red-50 border border-red-200 rounded-xl px-2.5 py-1.5">
                           {order.failureReason}

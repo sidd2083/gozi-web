@@ -100,4 +100,26 @@ test('Admin, Shop, and Rider apps all integrate Food Delivery without replacing 
   assert.match(riderApp, /RiderFoodTasksPanel/);
 });
 
+test('Dedicated Gozi Food sub-app isolates navigation, deduplicates Firestore reads, and caches crisp images', () => {
+  const consumerApp = fs.readFileSync(path.join(SCRATCH_ROOT, 'gozi-consumer-app/App.tsx'), 'utf8');
+  assert.match(consumerApp, /activeTab !== 'food'/);
+
+  const foodShell = fs.readFileSync(path.join(SCRATCH_ROOT, 'gozi-consumer-app/src/screens/FoodScreen.tsx'), 'utf8');
+  assert.match(foodShell, /FoodBottomNav/);
+  assert.match(foodShell, /FoodHomeView/);
+  assert.match(foodShell, /FoodSearchView/);
+  assert.match(foodShell, /FoodRestaurantView/);
+  assert.match(foodShell, /FoodCartView/);
+  assert.match(foodShell, /FoodOrdersView/);
+
+  const foodData = fs.readFileSync(path.join(SCRATCH_ROOT, 'gozi-consumer-app/src/services/foodDataService.ts'), 'utf8');
+  assert.match(foodData, /activeFoodLoadPromise/);
+  assert.match(foodData, /FOOD_CACHE_TTL_MS = 10 \* 60 \* 1000/);
+
+  const foodHome = fs.readFileSync(path.join(SCRATCH_ROOT, 'gozi-consumer-app/src/food/screens/FoodHomeView.tsx'), 'utf8');
+  assert.match(foodHome, /cachePolicy="memory-disk"/);
+  assert.match(foodHome, /priority="high"/);
+  assert.match(foodHome, /initialNumToRender=\{10\}/);
+});
+
 console.log(`\nFood Delivery E2E invariant tests passed: ${passed}`);

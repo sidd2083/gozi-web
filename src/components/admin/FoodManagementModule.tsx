@@ -22,6 +22,11 @@ import {
   Power,
   Search,
   Database,
+  KeyRound,
+  MapPin,
+  Copy,
+  Eye,
+  EyeOff,
 } from 'lucide-react';
 import {
   collection,
@@ -44,6 +49,13 @@ import {
   sweepExpiredFoodOrders,
   updateFoodPrepStatusTx,
 } from '@/services/foodService';
+import {
+  createRestaurantAuthUserOnly,
+  generateTempPassword,
+  linkRestaurantAccountRecords,
+  normalizeLoginId,
+} from '@/services/restaurantAuthService';
+import { ShopMapPicker } from './ShopMapPicker';
 import { getFoodStatusLabel } from '@/lib/foodStateMachine';
 import { stripUndefinedDeep } from '@/lib/orderStateMachine';
 import { Rider } from '@/types';
@@ -106,6 +118,14 @@ export const FoodManagementModule: React.FC<FoodManagementModuleProps> = ({ ride
 
   // Restaurant form state
   const [editingRest, setEditingRest] = useState<Partial<Restaurant> | null>(null);
+  const [restLoginId, setRestLoginId] = useState('');
+  const [restPassword, setRestPassword] = useState('');
+  const [showRestPassword, setShowRestPassword] = useState(true);
+  const [provisionedCreds, setProvisionedCreds] = useState<{
+    name: string;
+    loginId: string;
+    password: string;
+  } | null>(null);
   // Menu item form state
   const [editingItem, setEditingItem] = useState<Partial<FoodItem> | null>(null);
   // Category form
@@ -260,6 +280,24 @@ export const FoodManagementModule: React.FC<FoodManagementModuleProps> = ({ ride
     }
   };
 
+  const openRestaurantEditor = (rest: Partial<Restaurant> | null) => {
+    if (!rest) {
+      setEditingRest(null);
+      setRestLoginId('');
+      setRestPassword('');
+      return;
+    }
+    setEditingRest(rest);
+    const suggested =
+      rest.loginId ||
+      (rest.name
+        ? rest.name.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '').slice(0, 20)
+        : `rest_${Math.floor(1000 + Math.random() * 9000)}`);
+    setRestLoginId(suggested);
+    setRestPassword(rest.authUid ? '' : generateTempPassword());
+    setShowRestPassword(true);
+  };
+
   const handleSaveRestaurant = async () => {
     if (!editingRest?.name?.trim()) {
       showToast('err', 'Restaurant name is required.');
@@ -273,6 +311,23 @@ export const FoodManagementModule: React.FC<FoodManagementModuleProps> = ({ ride
         .replace(/(^-|-$)/g, '');
       const id = editingRest.id || `rest_${slug}_${Date.now().toString(36)}`;
       const now = new Date().toISOString();
+      const hasCoords = editingRest.lat != null && String(editingRest.lat) !== '' && editingRest.lng != null && String(editingRest.lng) !== '';
+
+      // If creating login ID + password (for a new restaurant OR an existing unlinked/replacement restaurant)
+      let newlyCreatedAuth: { uid: string; email: string; loginId: string; plainPass: string } | null = null;
+      const cleanLogin = normalizeLoginId(restLoginId);
+      const wantsNewAuth = Boolean(cleanLogin.length >= 3 && restPassword.length >= 6);
+      if (!editingRest.authUid && restPassword && restPassword.length < 6) {
+        showToast('err', 'Password must be at least 6 characters.');
+        setBusyMsg(null);
+        return;
+      }
+      if (wantsNewAuth) {
+        setBusyMsg('Creating Partner App login account...');
+        const created = await createRestaurantAuthUserOnly(cleanLogin, restPassword);
+        newlyCreatedAuth = { ...created, plainPass: restPassword };
+      }
+
       const docData: Partial<Restaurant> = {
         id,
         name: editingRest.name.trim(),
@@ -285,8 +340,8 @@ export const FoodManagementModule: React.FC<FoodManagementModuleProps> = ({ ride
           : (editingRest.cuisines || []),
         address: editingRest.address || '',
         city: editingRest.city || 'Hetauda',
-        lat: editingRest.lat != null && String(editingRest.lat) !== '' ? Number(editingRest.lat) : null,
-        lng: editingRest.lng != null && String(editingRest.lng) !== '' ? Number(editingRest.lng) : null,
+        lat: hasCoords ? Number(editingRest.lat) : null,
+        lng: hasCoords ? Number(editingRest.lng) : null,
         phone: editingRest.phone || '',
         openingTime: editingRest.openingTime || '',
         closingTime: editingRest.closingTime || '',
@@ -306,7 +361,7 @@ export const FoodManagementModule: React.FC<FoodManagementModuleProps> = ({ ride
         isPopular: Boolean(editingRest.isPopular),
         isRecommended: Boolean(editingRest.isRecommended),
         imageRightsStatus: editingRest.imageRightsStatus || 'PARTNER_PROVIDED',
-        locationVerifiedByAdmin: Boolean(editingRest.lat && editingRest.lng),
+        locationVerifiedByAdmin: hasCoords,
         grossSales: editingRest.grossSales ?? 0,
         completedOrders: editingRest.completedOrders ?? 0,
         pendingPayout: editingRest.pendingPayout ?? 0,
@@ -315,9 +370,30 @@ export const FoodManagementModule: React.FC<FoodManagementModuleProps> = ({ ride
         updatedAt: now,
       };
       await setDoc(doc(db, 'restaurants', id), stripUndefinedDeep(docData), { merge: true });
-      await rebuildFoodMeta();
-      setEditingRest(null);
-      showToast('ok', `Saved ${docData.name} and updated live Food cache.`);
+
+      if (newlyCreatedAuth) {
+        await linkRestaurantAccountRecords({
+          uid: newlyCreatedAuth.uid,
+          restaurantId: id,
+          loginId: newlyCreatedAuth.loginId,
+          email: newlyCreatedAuth.email,
+          isActive: docData.isActive !== false,
+        });
+        setProvisionedCreds({
+          name: docData.name || '',
+          loginId: newlyCreatedAuth.loginId,
+          password: newlyCreatedAuth.plainPass,
+        });
+      }
+
+      await rebuildFoodMeta(id);
+      openRestaurantEditor(null);
+      showToast(
+        'ok',
+        newlyCreatedAuth
+          ? `Saved ${docData.name} & created Partner Login (${newlyCreatedAuth.loginId})!`
+          : `Saved ${docData.name} and updated live location/cache.`
+      );
     } catch (e: any) {
       showToast('err', e?.message || 'Failed to save restaurant.');
     } finally {
@@ -497,7 +573,15 @@ export const FoodManagementModule: React.FC<FoodManagementModuleProps> = ({ ride
             <div className="bg-white p-4 rounded-2xl border border-gray-200">
               <div className="text-[11px] font-bold text-gray-500 uppercase">Restaurants</div>
               <div className="text-2xl font-black text-gray-900 mt-1">{restaurants.length}</div>
-              <div className="text-xs text-emerald-600 font-semibold mt-0.5">{kpis.openCount} open now</div>
+              <div className="text-xs text-emerald-600 font-semibold mt-0.5">
+                {kpis.openCount} open · {restaurants.filter((r) => Boolean(r.loginId)).length} with login
+              </div>
+              <button
+                onClick={() => setSubTab('restaurants')}
+                className="mt-2 text-[11px] font-bold text-orange-600 hover:underline"
+              >
+                Manage ID, Pass &amp; Pin →
+              </button>
             </div>
             <div className="bg-white p-4 rounded-2xl border border-gray-200">
               <div className="text-[11px] font-bold text-gray-500 uppercase">Menu Dishes</div>
@@ -560,11 +644,13 @@ export const FoodManagementModule: React.FC<FoodManagementModuleProps> = ({ ride
             </div>
             <button
               onClick={() =>
-                setEditingRest({
+                openRestaurantEditor({
                   name: '',
                   cuisines: [],
                   city: 'Hetauda',
                   address: '',
+                  lat: 27.4287,
+                  lng: 85.0331,
                   isOpen: true,
                   isActive: true,
                   isVisible: true,
@@ -583,10 +669,128 @@ export const FoodManagementModule: React.FC<FoodManagementModuleProps> = ({ ride
             </button>
           </div>
 
+          {provisionedCreds && (
+            <div className="bg-emerald-50 border border-emerald-300 rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <div className="text-xs font-black text-emerald-900 flex items-center gap-1.5">
+                  <KeyRound size={14} /> Partner App Login Created for {provisionedCreds.name}
+                </div>
+                <div className="text-xs text-emerald-800 mt-1 font-mono">
+                  Login ID: <strong>{provisionedCreds.loginId}</strong> &nbsp;|&nbsp; Password: <strong>{provisionedCreds.password}</strong>
+                </div>
+                <div className="text-[11px] text-emerald-700 mt-0.5">
+                  Copy and share this ID &amp; password now — passwords are never stored in plain text.
+                </div>
+              </div>
+              <div className="flex gap-2">
+                <button
+                  onClick={() => {
+                    navigator.clipboard?.writeText(
+                      `Gozi Partner Login (${provisionedCreds.name})\nID: ${provisionedCreds.loginId}\nPassword: ${provisionedCreds.password}`
+                    );
+                    showToast('ok', 'Copied credentials to clipboard.');
+                  }}
+                  className="px-3 py-1.5 rounded-xl bg-emerald-600 text-white text-xs font-bold flex items-center gap-1"
+                >
+                  <Copy size={13} /> Copy
+                </button>
+                <button
+                  onClick={() => setProvisionedCreds(null)}
+                  className="px-2.5 py-1.5 rounded-xl border border-emerald-300 text-emerald-900 text-xs font-bold"
+                >
+                  Dismiss
+                </button>
+              </div>
+            </div>
+          )}
+
           {editingRest && (
-            <div className="bg-white p-5 rounded-2xl border border-orange-200 shadow-sm space-y-3">
-              <div className="text-sm font-black text-gray-900">
-                {editingRest.id ? `Edit ${editingRest.name}` : 'Add Partner Restaurant'}
+            <div className="bg-white p-5 rounded-2xl border border-orange-200 shadow-sm space-y-4">
+              <div className="flex items-center justify-between">
+                <div className="text-sm font-black text-gray-900">
+                  {editingRest.id ? `Edit ${editingRest.name}` : 'Add Partner Restaurant'}
+                </div>
+                <button
+                  onClick={() => openRestaurantEditor(null)}
+                  className="text-xs font-bold text-gray-500 hover:text-gray-800"
+                >
+                  Close ×
+                </button>
+              </div>
+
+              {/* Partner App Login ID & Password */}
+              <div className="p-4 rounded-xl bg-emerald-50/70 border border-emerald-200 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="text-xs font-black text-emerald-900 flex items-center gap-1.5">
+                    <KeyRound size={14} /> Partner App Login Credentials (ID &amp; Password)
+                  </div>
+                  {editingRest.loginId ? (
+                    <span className="px-2 py-0.5 rounded-full bg-emerald-200 text-emerald-900 text-[10px] font-bold">
+                      Linked: {editingRest.loginId}
+                    </span>
+                  ) : (
+                    <span className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 text-[10px] font-bold">
+                      Not created yet
+                    </span>
+                  )}
+                </div>
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
+                  <input
+                    value={restLoginId}
+                    onChange={(e) => setRestLoginId(e.target.value)}
+                    placeholder="Login ID (e.g. everest_biryani)"
+                    className="px-3 py-2 rounded-xl border border-emerald-200 bg-white text-xs font-mono"
+                  />
+                  <div className="relative flex items-center">
+                    <input
+                      type={showRestPassword ? 'text' : 'password'}
+                      value={restPassword}
+                      onChange={(e) => setRestPassword(e.target.value)}
+                      placeholder={editingRest.authUid ? 'New password (optional)' : 'Password (min 6 chars)'}
+                      className="w-full px-3 pr-9 py-2 rounded-xl border border-emerald-200 bg-white text-xs font-mono"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowRestPassword((v) => !v)}
+                      className="absolute right-2.5 text-gray-500"
+                    >
+                      {showRestPassword ? <EyeOff size={14} /> : <Eye size={14} />}
+                    </button>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setRestPassword(generateTempPassword())}
+                    className="px-3 py-2 rounded-xl bg-white border border-emerald-300 text-emerald-800 text-xs font-bold hover:bg-emerald-100"
+                  >
+                    Generate Password
+                  </button>
+                </div>
+                <div className="text-[11px] text-emerald-800">
+                  Owner signs into the <strong>Gozi Partner App</strong> with this exact Login ID &amp; Password to receive and manage only this restaurant&apos;s orders.
+                </div>
+              </div>
+
+              {/* Exact Location Map Picker */}
+              <div className="p-4 rounded-xl bg-gray-50 border border-gray-200 space-y-2.5">
+                <div className="text-xs font-black text-gray-900 flex items-center gap-1.5">
+                  <MapPin size={14} className="text-orange-500" /> Exact Restaurant Location (for Rider Delivery Pin)
+                </div>
+                <ShopMapPicker
+                  latitude={Number(editingRest.lat) || 27.4287}
+                  longitude={Number(editingRest.lng) || 85.0331}
+                  onChange={(lat, lng, resolvedAddr) => {
+                    setEditingRest((prev) =>
+                      prev
+                        ? {
+                            ...prev,
+                            lat,
+                            lng,
+                            ...(resolvedAddr && !prev.address ? { address: resolvedAddr } : {}),
+                          }
+                        : prev
+                    );
+                  }}
+                />
               </div>
               <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
                 <input
@@ -717,7 +921,7 @@ export const FoodManagementModule: React.FC<FoodManagementModuleProps> = ({ ride
               </div>
               <div className="flex gap-2 justify-end">
                 <button
-                  onClick={() => setEditingRest(null)}
+                  onClick={() => openRestaurantEditor(null)}
                   className="px-3 py-2 rounded-xl border border-gray-200 text-xs font-bold"
                 >
                   Cancel
@@ -726,7 +930,7 @@ export const FoodManagementModule: React.FC<FoodManagementModuleProps> = ({ ride
                   onClick={handleSaveRestaurant}
                   className="px-4 py-2 rounded-xl bg-emerald-600 text-white text-xs font-bold"
                 >
-                  Save Restaurant
+                  Save Restaurant &amp; Location
                 </button>
               </div>
             </div>
@@ -769,9 +973,28 @@ export const FoodManagementModule: React.FC<FoodManagementModuleProps> = ({ ride
                       </td>
                       <td className="p-3 text-gray-600">
                         <div>{r.address || 'Address pending'}</div>
-                        <div className="text-[10px] text-gray-400">
-                          {r.openingTime && r.closingTime ? `${r.openingTime} - ${r.closingTime}` : 'Hours unavailable'}
-                          {r.locationVerifiedByAdmin ? ' · Pin verified' : ' · Pin pending'}
+                        <div className="text-[10px] flex flex-wrap items-center gap-1.5 mt-0.5">
+                          <span className="text-gray-400">
+                            {r.openingTime && r.closingTime ? `${r.openingTime} - ${r.closingTime}` : 'Hours unavailable'}
+                          </span>
+                          <span
+                            className={`px-1.5 py-0.5 rounded font-bold ${
+                              r.lat && r.lng
+                                ? 'bg-emerald-50 text-emerald-700'
+                                : 'bg-amber-50 text-amber-700'
+                            }`}
+                          >
+                            {r.lat && r.lng ? `Pin ${Number(r.lat).toFixed(4)}, ${Number(r.lng).toFixed(4)}` : 'Set Pin'}
+                          </span>
+                          <span
+                            className={`px-1.5 py-0.5 rounded font-bold ${
+                              r.loginId
+                                ? 'bg-sky-50 text-sky-700 font-mono'
+                                : 'bg-gray-100 text-gray-500'
+                            }`}
+                          >
+                            {r.loginId ? `ID: ${r.loginId}` : 'No Login'}
+                          </span>
                         </div>
                       </td>
                       <td className="p-3 font-bold text-gray-800">{dishCount} dishes</td>
@@ -791,6 +1014,12 @@ export const FoodManagementModule: React.FC<FoodManagementModuleProps> = ({ ride
                       </td>
                       <td className="p-3 text-right space-x-1.5 whitespace-nowrap">
                         <button
+                          onClick={() => openRestaurantEditor(r)}
+                          className="px-2.5 py-1 rounded-lg bg-emerald-50 text-emerald-800 border border-emerald-200 font-bold text-[11px]"
+                        >
+                          Login &amp; Pin
+                        </button>
+                        <button
                           onClick={() => {
                             setSelectedRestId(r.id);
                             setSubTab('menus');
@@ -800,7 +1029,7 @@ export const FoodManagementModule: React.FC<FoodManagementModuleProps> = ({ ride
                           Menu
                         </button>
                         <button
-                          onClick={() => setEditingRest(r)}
+                          onClick={() => openRestaurantEditor(r)}
                           className="p-1.5 rounded-lg bg-gray-100 text-gray-700"
                           title="Edit"
                         >

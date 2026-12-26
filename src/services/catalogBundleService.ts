@@ -53,12 +53,32 @@ export async function publishCatalogBundleOnly(opts?: { bumpVersion?: boolean })
       .filter((s) => s.isActive !== false)
       .sort((a, b) => (a.displayOrder ?? 999) - (b.displayOrder ?? 999));
 
+    const prevMetaData = metaSnap?.exists() ? (metaSnap.data() as any) : null;
+    const prevCatUrlById = new Map<string, string>();
+    if (Array.isArray(prevMetaData?.categories)) {
+      prevMetaData.categories.forEach((c: any) => {
+        if (c?.id && typeof c.imageUrl === 'string' && /^https?:\/\//i.test(c.imageUrl)) {
+          prevCatUrlById.set(c.id, c.imageUrl);
+        }
+      });
+    }
+    const prevProdUrlsById = new Map<string, string[]>();
+    if (Array.isArray(prevMetaData?.products)) {
+      prevMetaData.products.forEach((p: any) => {
+        if (p?.id && Array.isArray(p.images) && p.images.some((u: any) => typeof u === 'string' && /^https?:\/\//i.test(u))) {
+          prevProdUrlsById.set(p.id, p.images.filter((u: any) => typeof u === 'string' && /^https?:\/\//i.test(u)));
+        }
+      });
+    }
+
     const catImagesFull: Record<string, string> = {};
     const categories = catsSnap.docs
       .map((d) => {
         const raw = d.data() as any;
         const img = typeof raw.imageUrl === 'string' ? raw.imageUrl : '';
-        if (img && img.startsWith('data:')) {
+        const prevCdn = prevCatUrlById.get(d.id) || '';
+        const useCdn = /^https?:\/\//i.test(img) ? img : prevCdn;
+        if (!useCdn && img && img.startsWith('data:')) {
           catImagesFull[d.id] = img;
         }
         return {
@@ -68,8 +88,8 @@ export async function publishCatalogBundleOnly(opts?: { bumpVersion?: boolean })
           sectionId: raw.sectionId || '',
           sectionName: raw.sectionName || raw.department || 'Grocery & Kitchen',
           department: raw.department || raw.sectionName || 'Grocery & Kitchen',
-          // Keep https URLs inline; inline base64 images are stored in catalogChunk_*
-          imageUrl: img.startsWith('data:') ? '' : img,
+          // Preserve HTTPS/jsDelivr CDN URLs; inline base64 images are stored in catalogChunk_* only if no CDN URL exists
+          imageUrl: useCdn || '',
           subCategories: Array.isArray(raw.subCategories) ? raw.subCategories : [],
           displayOrder: raw.displayOrder ?? raw.priorityOrder ?? 0,
           isActive: raw.isActive !== false,
@@ -88,8 +108,11 @@ export async function publishCatalogBundleOnly(opts?: { bumpVersion?: boolean })
             : raw.imageUrl
               ? [raw.imageUrl]
               : [];
+        const httpImgs = imgs.filter((u: any) => typeof u === 'string' && /^https?:\/\//i.test(u));
+        const prevCdnImgs = prevProdUrlsById.get(d.id) || [];
         const hasDataUri = imgs.some((u: any) => typeof u === 'string' && u.startsWith('data:'));
-        if (hasDataUri) {
+        const resolvedHttp = httpImgs.length > 0 ? httpImgs : prevCdnImgs;
+        if (resolvedHttp.length === 0 && hasDataUri) {
           prodImagesFull[d.id] = imgs.filter((u: any) => typeof u === 'string' && u.length > 0);
         }
         return {
@@ -125,7 +148,7 @@ export async function publishCatalogBundleOnly(opts?: { bumpVersion?: boolean })
                   imageUrl: typeof v.imageUrl === 'string' && !v.imageUrl.startsWith('data:') ? v.imageUrl : undefined,
                 }))
             : undefined,
-          images: hasDataUri ? [] : imgs,
+          images: resolvedHttp.length > 0 ? resolvedHttp : (hasDataUri ? [] : imgs),
           inStock: raw.inStock !== false,
           isHidden: Boolean(raw.isHidden),
           isTrending: Boolean(raw.isTrending),
@@ -240,6 +263,7 @@ export async function publishCatalogBundleOnly(opts?: { bumpVersion?: boolean })
       );
     }
   } catch (err) {
-    console.warn('[CatalogBundle] Failed to publish catalog shards:', err);
+    console.error('[CatalogBundle] Failed to publish catalog shards:', err);
+    throw err;
   }
 }

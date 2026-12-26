@@ -116,7 +116,7 @@ test('Dedicated Gozi Food v3 uses 1-read discovery, 1-read complete menus, lazy 
   assert.match(foodData, /settings', 'foodDiscovery'/);
   assert.match(foodData, /foodMenu_\$\{restaurantId\}/);
   assert.match(foodData, /foodSearchChunk_/);
-  assert.match(foodData, /DISCOVERY_TTL_MS = 15 \* 60 \* 1000/);
+  assert.match(foodData, /DISCOVERY_TTL_MS = 60 \* 60 \* 1000/);
 
   const foodHome = fs.readFileSync(path.join(SCRATCH_ROOT, 'gozi-consumer-app/src/food/screens/FoodHomeView.tsx'), 'utf8');
   assert.match(foodHome, /cachePolicy="memory-disk"/);

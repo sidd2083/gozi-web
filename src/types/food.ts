@@ -63,6 +63,9 @@ export interface Restaurant {
   orderCount?: number;
   hasLogo?: boolean;
   hasCover?: boolean;
+  loginId?: string;
+  loginEmail?: string;
+  authUid?: string;
   sourceName?: string;
   sourceUrl?: string;
   imageRightsStatus: FoodImageRightsStatus;

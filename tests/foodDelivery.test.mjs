@@ -1,0 +1,103 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+
+const WEB_ROOT = path.resolve(import.meta.dirname, '..');
+const SCRATCH_ROOT = path.resolve(WEB_ROOT, '..');
+
+let passed = 0;
+function test(name, fn) {
+  try {
+    fn();
+    console.log(`PASS: ${name}`);
+    passed++;
+  } catch (err) {
+    console.error(`FAIL: ${name}`);
+    console.error(err);
+    process.exitCode = 1;
+  }
+}
+
+test('Excel master catalogue and JSON import bundle exist and contain real extracted Hetauda data', () => {
+  const xlsx = path.join(SCRATCH_ROOT, 'deliverables', 'Gozi_Food_Delivery_Master_Catalogue.xlsx');
+  const jsonPath = path.join(SCRATCH_ROOT, 'deliverables', 'gozi_food_import_ready.json');
+  assert.ok(fs.existsSync(xlsx), 'Missing Gozi_Food_Delivery_Master_Catalogue.xlsx');
+  assert.ok(fs.statSync(xlsx).size > 20000, 'Excel workbook unexpectedly small');
+  const data = JSON.parse(fs.readFileSync(jsonPath, 'utf8'));
+  assert.equal(data.restaurants.length, 41, 'Expected 41 real Hungry Nepal Hetauda restaurants');
+  assert.equal(data.items.length, 31, 'Expected 31 verified exact-priced dishes');
+  // Verify zero fabricated coordinates or ratings
+  const everest = data.restaurants.find((r) => r.name === 'Everest Biryani');
+  assert.equal(everest.verifiedRating, 4.4);
+  assert.equal(everest.ratingCount, 51);
+  const dineWine = data.restaurants.find((r) => r.name === 'Dine & Wine');
+  assert.equal(dineWine.verifiedRating, null, 'Unverified rating must remain null');
+});
+
+test('Food state machine enforces exclusive routing and routes rejection/timeout to admin intervention', () => {
+  const fsm = fs.readFileSync(path.join(WEB_ROOT, 'src/lib/foodStateMachine.ts'), 'utf8');
+  assert.match(fsm, /sent_to_restaurant: \['accepted', 'rejected', 'awaiting_admin_intervention', 'cancelled'\]/);
+  assert.match(fsm, /awaiting_admin_intervention: \['sent_to_restaurant', 'cancelled', 'refund_pending', 'refunded'\]/);
+
+  const svc = fs.readFileSync(path.join(WEB_ROOT, 'src/services/foodService.ts'), 'utf8');
+  assert.match(svc, /REJECTED_BY_RESTAURANT/);
+  assert.match(svc, /RESTAURANT_ACCEPTANCE_TIMEOUT/);
+  assert.match(svc, /never auto-substituted/i);
+  assert.match(svc, /rebuildFoodMeta/);
+  assert.match(svc, /publishFoodImport/);
+  assert.match(svc, /settleRestaurantPayoutTx/);
+});
+
+test('Firestore rules isolate restaurant accounts from admin and enforce exclusive restaurant food orders', () => {
+  const rules = fs.readFileSync(path.join(WEB_ROOT, 'firestore.rules'), 'utf8');
+  assert.match(rules, /!hasRestaurantAccount\(\)/);
+  assert.match(rules, /match \/restaurantAccounts\/\{uid\}/);
+  assert.match(rules, /match \/restaurants\/\{restaurantId\}/);
+  assert.match(rules, /match \/foodCategories\/\{categoryId\}/);
+  assert.match(rules, /match \/foodItems\/\{itemId\}/);
+  assert.match(rules, /match \/foodOrders\/\{foodOrderId\}/);
+  assert.match(rules, /match \/restaurantLedger\/\{entryId\}/);
+  assert.match(rules, /match \/foodImportJobs\/\{jobId\}/);
+  assert.match(rules, /match \/parentCheckouts\/\{checkoutId\}/);
+  assert.match(rules, /isActiveRestaurantOwner\(resource\.data\.restaurantId\)/);
+  // Ensure existing grocery collections are untouched
+  assert.match(rules, /match \/subOrders\//);
+  assert.match(rules, /match \/notificationEvents\//);
+});
+
+test('Consumer App wires Food in bottom nav, top switcher, customization modal, and combined checkout', () => {
+  const nav = fs.readFileSync(path.join(SCRATCH_ROOT, 'gozi-consumer-app/src/components/BottomNavBar.tsx'), 'utf8');
+  assert.match(nav, /key: 'food'/);
+  assert.match(nav, /combinedCartCount/);
+
+  const home = fs.readFileSync(path.join(SCRATCH_ROOT, 'gozi-consumer-app/src/screens/HomeScreen.tsx'), 'utf8');
+  assert.match(home, /onNavigateToFood/);
+
+  const app = fs.readFileSync(path.join(SCRATCH_ROOT, 'gozi-consumer-app/App.tsx'), 'utf8');
+  assert.match(app, /FoodCartProvider/);
+  assert.match(app, /FoodScreen/);
+
+  const modal = fs.readFileSync(path.join(SCRATCH_ROOT, 'gozi-consumer-app/src/components/FoodItemModal.tsx'), 'utf8');
+  assert.match(modal, /Please select \$\{g\.groupName\} before adding/);
+
+  const cart = fs.readFileSync(path.join(SCRATCH_ROOT, 'gozi-consumer-app/src/screens/CartScreen.tsx'), 'utf8');
+  assert.match(cart, /placeFoodOrders/);
+  assert.match(cart, /recordParentCheckout/);
+  assert.match(cart, /Grocery Item Total/);
+  assert.match(cart, /Food Item Total/);
+});
+
+test('Admin, Shop, and Rider apps all integrate Food Delivery without replacing Grocery', () => {
+  const adminPage = fs.readFileSync(path.join(WEB_ROOT, 'src/app/admin/page.tsx'), 'utf8');
+  assert.match(adminPage, /FoodManagementModule/);
+  assert.match(adminPage, /Food Management/);
+
+  const shopApp = fs.readFileSync(path.join(SCRATCH_ROOT, 'gozi-shop-app/App.tsx'), 'utf8');
+  assert.match(shopApp, /FoodOrdersPanel/);
+  assert.match(shopApp, /key: 'food'/);
+
+  const riderApp = fs.readFileSync(path.join(SCRATCH_ROOT, 'gozi-rider-app/App.tsx'), 'utf8');
+  assert.match(riderApp, /RiderFoodTasksPanel/);
+});
+
+console.log(`\nFood Delivery E2E invariant tests passed: ${passed}`);

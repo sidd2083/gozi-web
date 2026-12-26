@@ -21,6 +21,18 @@ rules_version = '2';
 // - systemBackups/{backupId}: { id, createdAt, data, ... }
 // - notifications/{notifId}: { id, title, body, target, priority, sentCount, sentBy, createdAt }
 // - notificationEvents/{eventId}: { eventId, orderId, orderNumber, recipientId, recipientRole, type, title, body, channelId, status, attempts, sentCount, error, createdAt, updatedAt }
+//
+// Assumed Data Model (Food Delivery Vertical):
+// - restaurantAccounts/{uid}: { uid, restaurantId, loginId, email, isActive, mustChangePassword?, lastLoginAt?, createdAt, updatedAt }
+// - restaurants/{restaurantId}: { id, name, isOpen, isAcceptingOrders, fcmToken, expoPushToken, pushTokenUpdatedAt, updatedAt, ... }
+// - foodCategories/{categoryId}: { id, name, ... }
+// - foodItems/{itemId}: { id, restaurantId, isAvailable, updatedAt, ... }
+// - foodOffers/{offerId}: { id, ... }
+// - foodOrders/{foodOrderId}: { id?, foodOrderNumber?, parentCheckoutId?, userId, restaurantId, riderId, items, bill: { grandTotal, ... }, commissionPercent?, commissionAmount?, restaurantPayout?, paymentMethod?, paymentStatus?, status, pickupOtpVerified, pickupOtpVerifiedAt?, deliveryOtpVerified, deliveryOtpVerifiedAt?, acceptedAt?, preparingAt?, readyAt?, rejectedAt?, rejectReason?, requiresAdminIntervention?, interventionReason?, pickedUpAt?, onTheWayAt?, deliveredAt?, deliveredDate?, timeline?, createdAt, updatedAt? }
+// - foodOrderEvents/{eventId}: { id?, eventId?, foodOrderId, foodOrderNumber?, parentCheckoutId?, restaurantId?, userId?, riderId?, actorUid?, actorRole?, type, fromStatus?, toStatus?, note?, reason?, metadata?, createdAt }
+// - restaurantLedger/{entryId}: { id?, restaurantId, foodOrderId?, foodOrderNumber?, parentCheckoutId?, type?, grossAmount?/grossSales?, commissionAmount?/commissionDeducted?, netPayout?/netEarnings?, refundAdjustment?, deliveredDate?, createdAt }
+// - foodImportJobs/{jobId}: { id, ... }
+// - parentCheckouts/{checkoutId}: { id?, parentCheckoutId?, checkoutNumber?, userId, status?, paymentMethod?, paymentStatus?, grandTotal?/totalAmount?, bill?, groceryOrderId?, foodOrderIds?, createdAt, updatedAt? }
 // ===============================================================
 
 service cloud.firestore {
@@ -71,6 +83,25 @@ service cloud.firestore {
       return isRiderUser() && myRiderId() == riderId;
     }
 
+    function hasRestaurantAccount() {
+      return isAuthenticated() &&
+             exists(/databases/$(database)/documents/restaurantAccounts/$(request.auth.uid));
+    }
+
+    function restaurantAccountData() {
+      return get(/databases/$(database)/documents/restaurantAccounts/$(request.auth.uid)).data;
+    }
+
+    function isRestaurantUser() {
+      return hasRestaurantAccount() &&
+             restaurantAccountData().isActive == true;
+    }
+
+    function isActiveRestaurantOwner(restaurantId) {
+      return isRestaurantUser() &&
+             restaurantAccountData().restaurantId == restaurantId;
+    }
+
     function isMyRiderCurrentOrder(orderId) {
       return exists(/databases/$(database)/documents/riders/$(myRiderId())) &&
              ('currentOrderId' in get(/databases/$(database)/documents/riders/$(myRiderId())).data) &&
@@ -81,6 +112,7 @@ service cloud.firestore {
       return isAuthenticated() &&
              !hasShopAccount() &&
              !hasRiderAccount() &&
+             !hasRestaurantAccount() &&
              !exists(/databases/$(database)/documents/riders/$(request.auth.uid));
     }
 
@@ -842,6 +874,172 @@ service cloud.firestore {
                          'createdAt'
                        ]);
       allow delete: if false;
+    }
+
+    // ===============================================================
+    // Gozi Food Delivery Vertical (Isolated from Grocery Ops)
+    // ===============================================================
+
+    // 30. Restaurant Accounts Mapping
+    match /restaurantAccounts/{uid} {
+      allow read: if isAdminUser() || (isAuthenticated() && request.auth.uid == uid);
+      allow create, update, delete: if isAdminUser();
+    }
+
+    // 31. Restaurants Catalog (Public storefront discovery; owner can toggle open/push token only)
+    match /restaurants/{restaurantId} {
+      allow read: if true;
+      allow create, delete: if isAdminUser();
+      allow update: if isAdminUser() ||
+                       (isActiveRestaurantOwner(restaurantId) &&
+                        request.resource.data.diff(resource.data).affectedKeys()
+                          .hasOnly([
+                            'isOpen',
+                            'isAcceptingOrders',
+                            'fcmToken',
+                            'expoPushToken',
+                            'pushTokenUpdatedAt',
+                            'updatedAt'
+                          ]));
+    }
+
+    // 32. Food Categories
+    match /foodCategories/{categoryId} {
+      allow read: if true;
+      allow write: if isAdminUser();
+    }
+
+    // 33. Food Menu Items (Owner can only toggle availability)
+    match /foodItems/{itemId} {
+      allow read: if true;
+      allow create, delete: if isAdminUser();
+      allow update: if isAdminUser() ||
+                       (isActiveRestaurantOwner(resource.data.restaurantId) &&
+                        request.resource.data.diff(resource.data).affectedKeys()
+                          .hasOnly(['isAvailable', 'updatedAt']));
+    }
+
+    // 34. Food Offers & Promotions
+    match /foodOffers/{offerId} {
+      allow read: if true;
+      allow write: if isAdminUser();
+    }
+
+    // 35. Food Orders (Exclusive restaurant routing — strict per-role field enforcement)
+    match /foodOrders/{foodOrderId} {
+      allow get: if isAdminUser() ||
+                    (isAuthenticated() && resource != null && resource.data.userId == request.auth.uid) ||
+                    (resource != null && isActiveRestaurantOwner(resource.data.restaurantId)) ||
+                    (isRiderUser() && resource != null && resource.data.riderId == myRiderId());
+      allow list: if isAdminUser() ||
+                     (isAuthenticated() && resource.data.userId == request.auth.uid) ||
+                     isActiveRestaurantOwner(resource.data.restaurantId) ||
+                     (isRiderUser() && resource.data.riderId == myRiderId());
+      allow create: if isAdminUser() ||
+                       (isAuthenticated() &&
+                        !hasShopAccount() &&
+                        !hasRiderAccount() &&
+                        !hasRestaurantAccount() &&
+                        request.resource.data.userId == request.auth.uid &&
+                        request.resource.data.restaurantId is string &&
+                        request.resource.data.restaurantId.size() > 0 &&
+                        request.resource.data.status in ['pending_confirmation', 'sent_to_restaurant'] &&
+                        request.resource.data.riderId == null &&
+                        request.resource.data.pickupOtpVerified == false &&
+                        request.resource.data.deliveryOtpVerified == false &&
+                        request.resource.data.bill is map &&
+                        request.resource.data.bill.grandTotal is number &&
+                        request.resource.data.bill.grandTotal >= 0);
+      allow update: if isAdminUser() ||
+                       (isActiveRestaurantOwner(resource.data.restaurantId) &&
+                        request.resource.data.status in ['accepted', 'rejected', 'preparing', 'ready_for_pickup', 'awaiting_admin_intervention', 'picked_up'] &&
+                        request.resource.data.diff(resource.data).affectedKeys()
+                          .hasOnly([
+                            'status',
+                            'acceptedAt',
+                            'preparingAt',
+                            'readyAt',
+                            'rejectedAt',
+                            'rejectReason',
+                            'requiresAdminIntervention',
+                            'interventionReason',
+                            'pickupOtpVerified',
+                            'pickupOtpVerifiedAt',
+                            'timeline',
+                            'updatedAt'
+                          ]) &&
+                        areImmutableFieldsUnchanged([
+                          'id',
+                          'foodOrderNumber',
+                          'parentCheckoutId',
+                          'userId',
+                          'restaurantId',
+                          'items',
+                          'bill',
+                          'commissionPercent',
+                          'commissionAmount',
+                          'restaurantPayout',
+                          'paymentMethod',
+                          'createdAt'
+                        ])) ||
+                       (isRiderUser() &&
+                        (resource.data.riderId == myRiderId() || isMyRiderCurrentOrder(foodOrderId)) &&
+                        request.resource.data.status in ['rider_assigned', 'picked_up', 'on_the_way', 'delivered'] &&
+                        request.resource.data.diff(resource.data).affectedKeys()
+                          .hasOnly([
+                            'status',
+                            'pickedUpAt',
+                            'onTheWayAt',
+                            'deliveredAt',
+                            'deliveredDate',
+                            'deliveryOtpVerified',
+                            'deliveryOtpVerifiedAt',
+                            'paymentStatus',
+                            'timeline',
+                            'updatedAt'
+                          ]) &&
+                        areImmutableFieldsUnchanged([
+                          'id',
+                          'foodOrderNumber',
+                          'parentCheckoutId',
+                          'userId',
+                          'restaurantId',
+                          'items',
+                          'bill',
+                          'commissionPercent',
+                          'commissionAmount',
+                          'restaurantPayout',
+                          'paymentMethod',
+                          'createdAt'
+                        ]));
+      allow delete: if isAdminUser();
+    }
+
+    // 36. Food Order Audit Events (Append-only)
+    match /foodOrderEvents/{eventId} {
+      allow read: if isAdminUser() || isRestaurantUser() || isRiderUser();
+      allow create: if isAdminUser() || isRestaurantUser() || isRiderUser() || isAuthenticated();
+      allow update, delete: if isAdminUser();
+    }
+
+    // 37. Restaurant Financial Ledger (Immutable — admin write only)
+    match /restaurantLedger/{entryId} {
+      allow get: if isAdminUser() || (resource != null && isActiveRestaurantOwner(resource.data.restaurantId));
+      allow list: if isAdminUser() || isActiveRestaurantOwner(resource.data.restaurantId);
+      allow create, update, delete: if isAdminUser();
+    }
+
+    // 38. Food Bulk Import Jobs (Admin only)
+    match /foodImportJobs/{jobId} {
+      allow read, write: if isAdminUser();
+    }
+
+    // 39. Parent Combined Checkouts (Links Grocery + Food child orders cleanly)
+    match /parentCheckouts/{checkoutId} {
+      allow get: if isAdminUser() || (isAuthenticated() && resource != null && resource.data.userId == request.auth.uid);
+      allow list: if isAdminUser() || (isAuthenticated() && resource.data.userId == request.auth.uid);
+      allow create: if isAdminUser() || (isAuthenticated() && request.resource.data.userId == request.auth.uid);
+      allow update, delete: if isAdminUser();
     }
 
     match /{document=**} {

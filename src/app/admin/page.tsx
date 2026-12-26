@@ -19,13 +19,15 @@ import {
   Layers,
   Package,
   Bell,
-  CalendarCheck2
+  CalendarCheck2,
+  UtensilsCrossed
 } from 'lucide-react';
 import { AdminAuthProvider, useAdminAuth } from '@/lib/AdminAuthContext';
 import { AdminLogin } from '@/components/admin/AdminLogin';
 import { AdminErrorBoundary } from '@/components/admin/AdminErrorBoundary';
 import { OverviewModule } from '@/components/admin/OverviewModule';
 import { LiveOrdersModule } from '@/components/admin/LiveOrdersModule';
+import { FoodManagementModule } from '@/components/admin/FoodManagementModule';
 import { SectionsModule } from '@/components/admin/SectionsModule';
 import { ProductsModule } from '@/components/admin/ProductsModule';
 import { FinanceModule } from '@/components/admin/FinanceModule';
@@ -44,6 +46,7 @@ import { seedDefaultGoziCatalog } from '@/services/catalogSeeder';
 
 type TabId =
   | 'orders'
+  | 'food'
   | 'overview'
   | 'shops'
   | 'sections'
@@ -64,6 +67,7 @@ interface TabItem {
 
 const TABS: TabItem[] = [
   { id: 'orders', label: 'Live Orders', icon: <ShoppingBag size={18} />, group: 'primary' },
+  { id: 'food', label: 'Food Management', icon: <UtensilsCrossed size={18} />, group: 'primary' },
   { id: 'finance', label: 'Finance', icon: <DollarSign size={18} />, group: 'primary' },
   { id: 'shops', label: 'Partner Shops', icon: <Store size={18} />, group: 'primary' },
   { id: 'riders', label: 'Riders', icon: <Bike size={18} />, group: 'primary' },
@@ -342,6 +346,12 @@ const AdminDashboard: React.FC = () => {
                 initialShopId={focusedShopId}
                 onClearInitialShop={() => setFocusedShopId(null)}
               />
+            </AdminErrorBoundary>
+          )}
+
+          {activeTab === 'food' && (
+            <AdminErrorBoundary moduleName="Food Management">
+              <FoodManagementModule riders={riders} />
             </AdminErrorBoundary>
           )}
 

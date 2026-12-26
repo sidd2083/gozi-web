@@ -1,0 +1,687 @@
+import {
+  collection,
+  doc,
+  getDoc,
+  getDocs,
+  query,
+  runTransaction,
+  setDoc,
+  updateDoc,
+  where,
+  writeBatch,
+} from 'firebase/firestore';
+import { db } from '@/lib/firebase';
+import {
+  assertValidFoodOrderTransition,
+  computeFoodItemUnitPrice,
+} from '@/lib/foodStateMachine';
+import { stripUndefinedDeep } from '@/lib/orderStateMachine';
+import { toSafeNumber, toSafePositiveInt } from '@/lib/numberUtils';
+import {
+  FoodCategory,
+  FoodImportJob,
+  FoodItem,
+  FoodMetaBundle,
+  FoodOffer,
+  FoodOrder,
+  FoodOrderEvent,
+  FoodOrderItemSnapshot,
+  FoodOrderStatus,
+  Restaurant,
+  RestaurantLedgerEntry,
+} from '@/types/food';
+
+function todayKey(): string {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(
+    d.getDate()
+  ).padStart(2, '0')}`;
+}
+
+function generateNumericOtp(digits: number): string {
+  const min = Math.pow(10, digits - 1);
+  const max = Math.pow(10, digits) - 1;
+  return String(Math.floor(min + Math.random() * (max - min + 1)));
+}
+
+function appendFoodEventTx(
+  tx: any,
+  order: Pick<FoodOrder, 'id' | 'foodOrderNumber' | 'restaurantId'>,
+  fromStatus: FoodOrderStatus | 'NONE',
+  toStatus: FoodOrderStatus,
+  actorId: string,
+  actorRole: FoodOrderEvent['actorRole'],
+  note?: string
+) {
+  const evRef = doc(collection(db, 'foodOrderEvents'));
+  tx.set(
+    evRef,
+    stripUndefinedDeep({
+      id: evRef.id,
+      foodOrderId: order.id,
+      foodOrderNumber: order.foodOrderNumber,
+      restaurantId: order.restaurantId,
+      fromStatus,
+      toStatus,
+      actorId,
+      actorRole,
+      note: note || '',
+      createdAt: new Date().toISOString(),
+    })
+  );
+}
+
+/**
+ * Rebuilds the single-document `settings/foodMeta` cache bundle so Consumer App
+ * loads all active restaurants, categories, menus, and offers in ONE Firestore read.
+ */
+export async function rebuildFoodMeta(): Promise<FoodMetaBundle> {
+  const [restSnap, catSnap, itemSnap, offerSnap, prevMetaSnap] = await Promise.all([
+    getDocs(collection(db, 'restaurants')),
+    getDocs(collection(db, 'foodCategories')),
+    getDocs(collection(db, 'foodItems')),
+    getDocs(collection(db, 'foodOffers')),
+    getDoc(doc(db, 'settings', 'foodMeta')).catch(() => null),
+  ]);
+
+  const prevVer = prevMetaSnap?.exists() ? Number(prevMetaSnap.data()?.version || 0) : 0;
+  const restaurants = restSnap.docs
+    .map((d) => ({ id: d.id, ...(d.data() as Omit<Restaurant, 'id'>) }))
+    .filter((r) => r.isActive !== false && r.isVisible !== false)
+    .sort((a, b) => Number(b.isPopular ? 1 : 0) - Number(a.isPopular ? 1 : 0));
+
+  const visibleRestIds = new Set(restaurants.map((r) => r.id));
+
+  const categories = catSnap.docs
+    .map((d) => ({ id: d.id, ...(d.data() as Omit<FoodCategory, 'id'>) }))
+    .filter((c) => c.isActive !== false && (c.restaurantId === 'GLOBAL' || visibleRestIds.has(c.restaurantId)))
+    .sort((a, b) => (a.displayOrder ?? 999) - (b.displayOrder ?? 999));
+
+  const items = itemSnap.docs
+    .map((d) => ({ id: d.id, ...(d.data() as Omit<FoodItem, 'id'>) }))
+    .filter((i) => visibleRestIds.has(i.restaurantId))
+    .sort((a, b) => (a.displayOrder ?? 999) - (b.displayOrder ?? 999));
+
+  const offers = offerSnap.docs
+    .map((d) => ({ id: d.id, ...(d.data() as Omit<FoodOffer, 'id'>) }))
+    .filter((o) => o.isActive !== false);
+
+  const bundle: FoodMetaBundle = {
+    version: prevVer + 1,
+    updatedAt: new Date().toISOString(),
+    restaurants,
+    categories,
+    items,
+    offers,
+  };
+
+  // Strip undefined and save single-doc bundle
+  await setDoc(doc(db, 'settings', 'foodMeta'), stripUndefinedDeep(bundle));
+  return bundle;
+}
+
+/**
+ * Restaurant Partner: Accept an exclusive food order.
+ * Atomic & idempotent — double-taps never duplicate transitions.
+ */
+export async function acceptFoodOrderTx(
+  foodOrderId: string,
+  actorId: string,
+  restaurantId: string
+): Promise<void> {
+  await runTransaction(db, async (tx) => {
+    const ref = doc(db, 'foodOrders', foodOrderId);
+    const snap = await tx.get(ref);
+    if (!snap.exists()) throw new Error('Food order not found.');
+    const order = snap.data() as FoodOrder;
+    if (order.restaurantId !== restaurantId) {
+      throw new Error('Unauthorized: order belongs to a different restaurant.');
+    }
+    if (order.status === 'accepted') return;
+    assertValidFoodOrderTransition(order.status, 'accepted');
+    const now = new Date().toISOString();
+    tx.update(ref, {
+      status: 'accepted',
+      acceptedAt: now,
+      requiresAdminIntervention: false,
+      updatedAt: now,
+      timeline: [
+        ...(order.timeline || []),
+        { status: 'accepted', label: 'Restaurant accepted order', actorRole: 'restaurant', actorId, timestamp: now },
+      ],
+    });
+    appendFoodEventTx(tx, order, order.status, 'accepted', actorId, 'restaurant', 'Accepted by restaurant');
+  });
+}
+
+/**
+ * Restaurant Partner: Reject an exclusive food order.
+ * NEVER auto-substitutes to another restaurant! Strictly moves to `awaiting_admin_intervention`.
+ */
+export async function rejectFoodOrderTx(
+  foodOrderId: string,
+  actorId: string,
+  restaurantId: string,
+  reason: string
+): Promise<void> {
+  await runTransaction(db, async (tx) => {
+    const ref = doc(db, 'foodOrders', foodOrderId);
+    const snap = await tx.get(ref);
+    if (!snap.exists()) throw new Error('Food order not found.');
+    const order = snap.data() as FoodOrder;
+    if (order.restaurantId !== restaurantId) {
+      throw new Error('Unauthorized: order belongs to a different restaurant.');
+    }
+    if (order.status === 'awaiting_admin_intervention' || order.status === 'rejected') return;
+    assertValidFoodOrderTransition(order.status, 'awaiting_admin_intervention');
+    const now = new Date().toISOString();
+    const cleanReason = (reason || 'Restaurant rejected the order').trim().slice(0, 300);
+    tx.update(ref, {
+      status: 'awaiting_admin_intervention',
+      rejectedAt: now,
+      rejectReason: cleanReason,
+      requiresAdminIntervention: true,
+      interventionReason: `REJECTED_BY_RESTAURANT: ${cleanReason}`,
+      updatedAt: now,
+      timeline: [
+        ...(order.timeline || []),
+        { status: 'rejected', label: 'Rejected by restaurant', note: cleanReason, actorRole: 'restaurant', actorId, timestamp: now },
+        { status: 'awaiting_admin_intervention', label: 'Queued for admin intervention (never auto-substituted)', actorRole: 'system', timestamp: now },
+      ],
+    });
+    appendFoodEventTx(tx, order, order.status, 'awaiting_admin_intervention', actorId, 'restaurant', cleanReason);
+  });
+}
+
+/**
+ * Sweep unanswered food orders past `acceptanceDeadlineAt` strictly into admin intervention queue.
+ */
+export async function sweepExpiredFoodOrders(): Promise<number> {
+  const q = query(
+    collection(db, 'foodOrders'),
+    where('status', '==', 'sent_to_restaurant')
+  );
+  const snap = await getDocs(q);
+  const nowMs = Date.now();
+  let intervened = 0;
+
+  for (const d of snap.docs) {
+    const order = d.data() as FoodOrder;
+    const deadlineMs = order.acceptanceDeadlineAt ? Date.parse(order.acceptanceDeadlineAt) : NaN;
+    if (!Number.isFinite(deadlineMs) || nowMs <= deadlineMs) continue;
+
+    try {
+      await runTransaction(db, async (tx) => {
+        const ref = doc(db, 'foodOrders', d.id);
+        const curSnap = await tx.get(ref);
+        if (!curSnap.exists()) return;
+        const cur = curSnap.data() as FoodOrder;
+        if (cur.status !== 'sent_to_restaurant') return;
+        const now = new Date().toISOString();
+        tx.update(ref, {
+          status: 'awaiting_admin_intervention',
+          requiresAdminIntervention: true,
+          interventionReason: 'RESTAURANT_ACCEPTANCE_TIMEOUT',
+          updatedAt: now,
+          timeline: [
+            ...(cur.timeline || []),
+            {
+              status: 'awaiting_admin_intervention',
+              label: 'Restaurant did not respond in time — admin action required',
+              actorRole: 'system',
+              timestamp: now,
+            },
+          ],
+        });
+        appendFoodEventTx(tx, cur, cur.status, 'awaiting_admin_intervention', 'system', 'system', 'Acceptance window expired');
+      });
+      intervened++;
+    } catch {
+      // ignore concurrent transition
+    }
+  }
+  return intervened;
+}
+
+export async function updateFoodPrepStatusTx(
+  foodOrderId: string,
+  nextStatus: 'preparing' | 'ready_for_pickup',
+  actorId: string,
+  actorRole: 'restaurant' | 'admin'
+): Promise<void> {
+  await runTransaction(db, async (tx) => {
+    const ref = doc(db, 'foodOrders', foodOrderId);
+    const snap = await tx.get(ref);
+    if (!snap.exists()) throw new Error('Food order not found.');
+    const order = snap.data() as FoodOrder;
+    if (order.status === nextStatus) return;
+    assertValidFoodOrderTransition(order.status, nextStatus);
+    const now = new Date().toISOString();
+    tx.update(ref, {
+      status: nextStatus,
+      ...(nextStatus === 'preparing' ? { preparingAt: now } : { readyAt: now }),
+      updatedAt: now,
+      timeline: [
+        ...(order.timeline || []),
+        {
+          status: nextStatus,
+          label: nextStatus === 'preparing' ? 'Kitchen started preparing' : 'Food is ready for pickup',
+          actorRole,
+          actorId,
+          timestamp: now,
+        },
+      ],
+    });
+    appendFoodEventTx(tx, order, order.status, nextStatus, actorId, actorRole);
+  });
+}
+
+export async function adminRetrySameRestaurantTx(
+  foodOrderId: string,
+  adminId: string,
+  extraTimeoutSeconds = 180
+): Promise<void> {
+  await runTransaction(db, async (tx) => {
+    const ref = doc(db, 'foodOrders', foodOrderId);
+    const snap = await tx.get(ref);
+    if (!snap.exists()) throw new Error('Food order not found.');
+    const order = snap.data() as FoodOrder;
+    assertValidFoodOrderTransition(order.status, 'sent_to_restaurant');
+    const now = new Date().toISOString();
+    const deadline = new Date(Date.now() + extraTimeoutSeconds * 1000).toISOString();
+    tx.update(ref, {
+      status: 'sent_to_restaurant',
+      acceptanceDeadlineAt: deadline,
+      requiresAdminIntervention: false,
+      interventionReason: null,
+      updatedAt: now,
+      timeline: [
+        ...(order.timeline || []),
+        {
+          status: 'sent_to_restaurant',
+          label: `Admin re-sent order to ${order.restaurantName}`,
+          actorRole: 'admin',
+          actorId: adminId,
+          timestamp: now,
+        },
+      ],
+    });
+    appendFoodEventTx(tx, order, order.status, 'sent_to_restaurant', adminId, 'admin', 'Retried same restaurant');
+  });
+}
+
+export async function adminCancelFoodOrderTx(
+  foodOrderId: string,
+  adminId: string,
+  reason: string,
+  markRefundPending = false
+): Promise<void> {
+  await runTransaction(db, async (tx) => {
+    const ref = doc(db, 'foodOrders', foodOrderId);
+    const snap = await tx.get(ref);
+    if (!snap.exists()) throw new Error('Food order not found.');
+    const order = snap.data() as FoodOrder;
+    const target: FoodOrderStatus = markRefundPending ? 'refund_pending' : 'cancelled';
+    assertValidFoodOrderTransition(order.status, target);
+    const now = new Date().toISOString();
+    tx.update(ref, {
+      status: target,
+      paymentStatus: markRefundPending ? 'refund_pending' : order.paymentStatus,
+      cancelledAt: now,
+      requiresAdminIntervention: false,
+      adminNotes: reason,
+      updatedAt: now,
+      timeline: [
+        ...(order.timeline || []),
+        {
+          status: target,
+          label: markRefundPending ? 'Cancelled — refund pending' : 'Cancelled by admin',
+          note: reason,
+          actorRole: 'admin',
+          actorId: adminId,
+          timestamp: now,
+        },
+      ],
+    });
+    appendFoodEventTx(tx, order, order.status, target, adminId, 'admin', reason);
+  });
+}
+
+export async function adminAssignRiderToFoodOrderTx(
+  foodOrderId: string,
+  riderId: string,
+  riderName: string,
+  riderPhone: string,
+  riderEstimatedEarning: number,
+  adminId: string
+): Promise<void> {
+  await runTransaction(db, async (tx) => {
+    const ref = doc(db, 'foodOrders', foodOrderId);
+    const snap = await tx.get(ref);
+    if (!snap.exists()) throw new Error('Food order not found.');
+    const order = snap.data() as FoodOrder;
+    assertValidFoodOrderTransition(order.status, 'rider_assigned');
+    const now = new Date().toISOString();
+    tx.update(ref, {
+      status: 'rider_assigned',
+      riderId,
+      riderName,
+      riderPhone,
+      riderEstimatedEarning: Math.max(0, Math.round(riderEstimatedEarning)),
+      updatedAt: now,
+      timeline: [
+        ...(order.timeline || []),
+        {
+          status: 'rider_assigned',
+          label: `Rider ${riderName} assigned for restaurant pickup`,
+          actorRole: 'admin',
+          actorId: adminId,
+          timestamp: now,
+        },
+      ],
+    });
+    appendFoodEventTx(tx, order, order.status, 'rider_assigned', adminId, 'admin', `Assigned ${riderName}`);
+  });
+}
+
+export async function completeFoodDeliveryTx(
+  foodOrderId: string,
+  enteredDeliveryOtp: string,
+  actorId: string,
+  actorRole: 'rider' | 'admin'
+): Promise<void> {
+  await runTransaction(db, async (tx) => {
+    const orderRef = doc(db, 'foodOrders', foodOrderId);
+    const orderSnap = await tx.get(orderRef);
+    if (!orderSnap.exists()) throw new Error('Food order not found.');
+    const order = orderSnap.data() as FoodOrder;
+    if (order.status === 'delivered') return;
+
+    if (actorRole === 'rider') {
+      const clean = String(enteredDeliveryOtp || '').replace(/[^0-9]/g, '');
+      if (clean !== String(order.deliveryOtp)) {
+        throw new Error('Incorrect delivery OTP.');
+      }
+    }
+
+    assertValidFoodOrderTransition(order.status, 'delivered');
+    const restRef = doc(db, 'restaurants', order.restaurantId);
+    const restSnap = await tx.get(restRef);
+
+    const now = new Date().toISOString();
+    const dKey = todayKey();
+    const ledgerRef = doc(db, 'restaurantLedger', `food_del_${order.id}`);
+    const ledgerSnap = await tx.get(ledgerRef);
+
+    tx.update(orderRef, {
+      status: 'delivered',
+      deliveryOtpVerified: true,
+      deliveryOtpVerifiedAt: now,
+      paymentStatus: 'collected',
+      deliveredAt: now,
+      deliveredDate: dKey,
+      updatedAt: now,
+      timeline: [
+        ...(order.timeline || []),
+        { status: 'delivered', label: 'Order delivered to customer', actorRole, actorId, timestamp: now },
+      ],
+    });
+
+    if (!ledgerSnap.exists()) {
+      const entry: RestaurantLedgerEntry = {
+        id: ledgerRef.id,
+        restaurantId: order.restaurantId,
+        foodOrderId: order.id,
+        foodOrderNumber: order.foodOrderNumber,
+        type: 'FOOD_ORDER_DELIVERED',
+        grossSales: toSafeNumber(order.bill.itemTotal, 0),
+        commissionDeducted: toSafeNumber(order.commissionAmount, 0),
+        discountAmount: toSafeNumber(order.bill.discountTotal, 0),
+        netEarnings: toSafeNumber(order.restaurantPayout, 0),
+        deliveredDate: dKey,
+        createdAt: now,
+      };
+      tx.set(ledgerRef, stripUndefinedDeep(entry));
+
+      if (restSnap.exists()) {
+        const r = restSnap.data() as Restaurant;
+        tx.update(restRef, {
+          grossSales: toSafeNumber(r.grossSales, 0) + entry.grossSales,
+          completedOrders: toSafePositiveInt(r.completedOrders, 0) + 1,
+          pendingPayout: toSafeNumber(r.pendingPayout, 0) + entry.netEarnings,
+          updatedAt: now,
+        });
+      }
+    }
+
+    appendFoodEventTx(tx, order, order.status, 'delivered', actorId, actorRole, 'Delivery completed');
+  });
+}
+
+export async function settleRestaurantPayoutTx(
+  restaurantId: string,
+  amountRs: number,
+  note: string,
+  adminId: string
+): Promise<void> {
+  const safeAmt = Math.round(toSafeNumber(amountRs, 0));
+  if (safeAmt <= 0) throw new Error('Enter a valid settlement amount.');
+
+  await runTransaction(db, async (tx) => {
+    const restRef = doc(db, 'restaurants', restaurantId);
+    const snap = await tx.get(restRef);
+    if (!snap.exists()) throw new Error('Restaurant not found.');
+    const r = snap.data() as Restaurant;
+    const now = new Date().toISOString();
+    const ledgerRef = doc(collection(db, 'restaurantLedger'));
+    tx.set(
+      ledgerRef,
+      stripUndefinedDeep({
+        id: ledgerRef.id,
+        restaurantId,
+        type: 'PAYOUT_SETTLED',
+        grossSales: 0,
+        commissionDeducted: 0,
+        discountAmount: 0,
+        netEarnings: -safeAmt,
+        note: note || `Settled by ${adminId}`,
+        deliveredDate: todayKey(),
+        createdAt: now,
+      } satisfies RestaurantLedgerEntry)
+    );
+    tx.update(restRef, {
+      pendingPayout: Math.max(0, toSafeNumber(r.pendingPayout, 0) - safeAmt),
+      totalPaidOut: toSafeNumber(r.totalPaidOut, 0) + safeAmt,
+      updatedAt: now,
+    });
+  });
+}
+
+export interface FoodImportPayload {
+  fileName: string;
+  restaurants: Partial<Restaurant>[];
+  categories: Partial<FoodCategory>[];
+  items: Partial<FoodItem>[];
+}
+
+/**
+ * Bulk-import restaurants, categories, and menu items with duplicate detection.
+ * Never overwrites existing restaurants' live stats/balances.
+ */
+export async function publishFoodImport(
+  payload: FoodImportPayload,
+  adminId: string
+): Promise<FoodImportJob> {
+  const [existingRests, existingCats, existingItems] = await Promise.all([
+    getDocs(collection(db, 'restaurants')),
+    getDocs(collection(db, 'foodCategories')),
+    getDocs(collection(db, 'foodItems')),
+  ]);
+
+  const restSlugSet = new Set(existingRests.docs.map((d) => String(d.data()?.slug || '').toLowerCase()));
+  const restIdBySlug = new Map<string, string>();
+  existingRests.docs.forEach((d) => {
+    const slug = String(d.data()?.slug || '').toLowerCase();
+    if (slug) restIdBySlug.set(slug, d.id);
+  });
+
+  const catKeySet = new Set(
+    existingCats.docs.map((d) => `${d.data()?.restaurantId}__${String(d.data()?.name || '').toLowerCase().trim()}`)
+  );
+  const itemKeySet = new Set(
+    existingItems.docs.map((d) => `${d.data()?.restaurantId}__${String(d.data()?.name || '').toLowerCase().trim()}`)
+  );
+
+  const now = new Date().toISOString();
+  let duplicatesSkipped = 0;
+  let insertedRests = 0;
+  let insertedItems = 0;
+  const ops: Array<{ ref: any; data: any }> = [];
+
+  for (const r of payload.restaurants) {
+    const slug = String(r.slug || r.name || '')
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/(^-|-$)/g, '');
+    if (!slug || !r.name) continue;
+    if (restSlugSet.has(slug)) {
+      duplicatesSkipped++;
+      continue;
+    }
+    const id = r.id || `rest_${slug}`;
+    restSlugSet.add(slug);
+    restIdBySlug.set(slug, id);
+    insertedRests++;
+    ops.push({
+      ref: doc(db, 'restaurants', id),
+      data: stripUndefinedDeep({
+        id,
+        name: r.name,
+        slug,
+        description: r.description || '',
+        logoUrl: r.logoUrl || '',
+        coverImageUrl: r.coverImageUrl || '',
+        cuisines: Array.isArray(r.cuisines) ? r.cuisines : [],
+        address: r.address || '',
+        city: r.city || 'Hetauda',
+        lat: r.lat ?? null,
+        lng: r.lng ?? null,
+        phone: r.phone || '',
+        openingTime: r.openingTime || '',
+        closingTime: r.closingTime || '',
+        isOpen: r.isOpen ?? true,
+        isActive: r.isActive ?? true,
+        isVisible: r.isVisible ?? true,
+        isAcceptingOrders: r.isAcceptingOrders ?? true,
+        prepTimeMinutes: Number(r.prepTimeMinutes) || 25,
+        deliveryEstimateLabel: r.deliveryEstimateLabel || '',
+        minOrderRs: Number(r.minOrderRs) || 0,
+        deliveryFeeRs: Number(r.deliveryFeeRs) || 20,
+        commissionPercent: Number(r.commissionPercent) || 15,
+        acceptanceTimeoutSeconds: Number(r.acceptanceTimeoutSeconds) || 180,
+        verifiedRating: typeof r.verifiedRating === 'number' ? r.verifiedRating : null,
+        ratingCount: typeof r.ratingCount === 'number' ? r.ratingCount : null,
+        ratingSource: r.ratingSource || '',
+        sourceName: r.sourceName || '',
+        sourceUrl: r.sourceUrl || '',
+        imageRightsStatus: r.imageRightsStatus || 'COMPETITOR_SOURCE_APPROVAL_REQUIRED',
+        locationVerifiedByAdmin: false,
+        grossSales: 0,
+        completedOrders: 0,
+        pendingPayout: 0,
+        totalPaidOut: 0,
+        createdAt: now,
+        updatedAt: now,
+      }),
+    });
+  }
+
+  for (const c of payload.categories) {
+    if (!c.restaurantId || !c.name) continue;
+    const key = `${c.restaurantId}__${String(c.name).toLowerCase().trim()}`;
+    if (catKeySet.has(key)) continue;
+    catKeySet.add(key);
+    const id = c.id || `fcat_${c.restaurantId}_${String(c.name).toLowerCase().replace(/[^a-z0-9]+/g, '_')}`;
+    ops.push({
+      ref: doc(db, 'foodCategories', id),
+      data: stripUndefinedDeep({
+        id,
+        restaurantId: c.restaurantId,
+        name: c.name,
+        imageUrl: c.imageUrl || '',
+        displayOrder: Number(c.displayOrder) || 99,
+        isActive: true,
+        createdAt: now,
+        updatedAt: now,
+      }),
+    });
+  }
+
+  for (const item of payload.items) {
+    if (!item.restaurantId || !item.name) continue;
+    const key = `${item.restaurantId}__${String(item.name).toLowerCase().trim()}`;
+    if (itemKeySet.has(key)) {
+      duplicatesSkipped++;
+      continue;
+    }
+    itemKeySet.add(key);
+    const id =
+      item.id ||
+      `fitem_${item.restaurantId}_${String(item.name).toLowerCase().replace(/[^a-z0-9]+/g, '_').slice(0, 48)}`;
+    insertedItems++;
+    ops.push({
+      ref: doc(db, 'foodItems', id),
+      data: stripUndefinedDeep({
+        id,
+        restaurantId: item.restaurantId,
+        restaurantName: item.restaurantName || '',
+        categoryId: item.categoryId || `fcat_${item.restaurantId}_general`,
+        categoryName: item.categoryName || 'Menu',
+        name: item.name,
+        description: item.description || '',
+        price: Math.max(0, Number(item.price) || 0),
+        currency: 'NPR',
+        isVeg: item.isVeg ?? null,
+        imageUrl: item.imageUrl || '',
+        imageSourceUrl: item.imageSourceUrl || '',
+        imageRightsStatus: item.imageRightsStatus || 'MISSING',
+        variants: Array.isArray(item.variants) ? item.variants : [],
+        addOns: Array.isArray(item.addOns) ? item.addOns : [],
+        isAvailable: item.isAvailable ?? true,
+        isPopular: Boolean(item.isPopular),
+        isBestSeller: Boolean(item.isBestSeller),
+        availabilityNote: item.availabilityNote || '',
+        displayOrder: Number(item.displayOrder) || 99,
+        sourceName: item.sourceName || '',
+        sourceUrl: item.sourceUrl || '',
+        createdAt: now,
+        updatedAt: now,
+      }),
+    });
+  }
+
+  // Commit in chunks of 400 to respect Firestore batch limits
+  for (let i = 0; i < ops.length; i += 400) {
+    const batch = writeBatch(db);
+    ops.slice(i, i + 400).forEach((op) => batch.set(op.ref, op.data, { merge: false }));
+    await batch.commit();
+  }
+
+  const jobRef = doc(collection(db, 'foodImportJobs'));
+  const job: FoodImportJob = {
+    id: jobRef.id,
+    fileName: payload.fileName,
+    restaurantCount: insertedRests,
+    itemCount: insertedItems,
+    duplicatesSkipped,
+    errorsCount: 0,
+    status: 'PUBLISHED',
+    createdBy: adminId,
+    createdAt: now,
+  };
+  await setDoc(jobRef, stripUndefinedDeep(job));
+  await rebuildFoodMeta();
+  return job;
+}
+
+export { computeFoodItemUnitPrice, generateNumericOtp };

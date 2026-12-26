@@ -147,16 +147,29 @@ test('Shop App uses OtpSixDigitInput and Consumer/Rider queries are bounded', ()
   assert.match(shopApp, /OtpSixDigitInput/);
   assert.match(shopApp, /fcmToken:/);
   assert.match(shopApp, /dedupeByParentOrder/);
+  const riderApp = fs.readFileSync(
+    path.join(SCRATCH_ROOT, 'gozi-rider-app/App.tsx'),
+    'utf8'
+  );
+  assert.match(riderApp, /limit\(10\)/);
+  assert.match(riderApp, /setLiveSubOrders/);
+  const riderMap = fs.readFileSync(
+    path.join(SCRATCH_ROOT, 'gozi-rider-app/src/screens/MapScreen.tsx'),
+    'utf8'
+  );
+  assert.equal(riderMap.includes('onSnapshot('), false, 'MapScreen should not duplicate onSnapshot listeners');
   const riderOrders = fs.readFileSync(
     path.join(SCRATCH_ROOT, 'gozi-rider-app/src/screens/OrdersScreen.tsx'),
     'utf8'
   );
-  assert.match(riderOrders, /limit\(10\)/);
+  assert.equal(riderOrders.includes('onSnapshot('), false, 'OrdersScreen should not duplicate onSnapshot listeners');
   const dataService = fs.readFileSync(
     path.join(SCRATCH_ROOT, 'gozi-consumer-app/src/services/dataService.ts'),
     'utf8'
   );
   assert.match(dataService, /limit\(20\)/);
+  assert.match(dataService, /orderDocChannels/);
+  assert.match(dataService, /CONFIG_CHECK_TTL_MS/);
 });
 
 // 7. Verify live alerts do not double-fire OS local notifications on top of server Expo Push
@@ -209,6 +222,49 @@ test('Consumer App removes active-order spinner and renders OfflineOverlay', () 
   assert.match(home, /OfflineOverlay/);
   assert.match(home, /useNetworkStatus/);
   assert.match(home, /SmartLoader/);
+});
+
+// 10. Verify Performance Engineering invariants across all 3 apps
+test('Performance invariants: persisted push tokens, debounced search & stock, zero duplicate tracking socket', () => {
+  const consumerCtx = fs.readFileSync(
+    path.join(SCRATCH_ROOT, 'gozi-consumer-app/src/context/AppContext.tsx'),
+    'utf8'
+  );
+  assert.match(consumerCtx, /@gozi_last_saved_push_tok_v1/);
+
+  const tracking = fs.readFileSync(
+    path.join(SCRATCH_ROOT, 'gozi-consumer-app/src/screens/OrderTrackingScreen.tsx'),
+    'utf8'
+  );
+  assert.match(tracking, /orderFromContext/);
+
+  const search = fs.readFileSync(
+    path.join(SCRATCH_ROOT, 'gozi-consumer-app/src/screens/SearchScreen.tsx'),
+    'utf8'
+  );
+  assert.match(search, /debouncedQuery/);
+  assert.match(search, /haystack/);
+
+  const shopApp = fs.readFileSync(
+    path.join(SCRATCH_ROOT, 'gozi-shop-app/App.tsx'),
+    'utf8'
+  );
+  assert.match(shopApp, /shopStock\.\$\{pid\}/);
+  assert.match(shopApp, /@gozi_shop_saved_push_tok_v1_/);
+  assert.match(shopApp, /@gozi_shop_cfg_checked_at_v1/);
+
+  const shopSvc = fs.readFileSync(
+    path.join(SCRATCH_ROOT, 'gozi-shop-app/src/services/shopAppService.ts'),
+    'utf8'
+  );
+  assert.match(shopSvc, /'catalogMeta'/);
+
+  const riderApp = fs.readFileSync(
+    path.join(SCRATCH_ROOT, 'gozi-rider-app/App.tsx'),
+    'utf8'
+  );
+  assert.match(riderApp, /@gozi_rider_saved_push_tok_v1_/);
+  assert.match(riderApp, /isMapVisible=/);
 });
 
 console.log(`\nRelease readiness tests passed: ${passed}`);

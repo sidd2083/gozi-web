@@ -119,7 +119,16 @@ test('Dedicated Gozi Food sub-app isolates navigation, deduplicates Firestore re
   const foodHome = fs.readFileSync(path.join(SCRATCH_ROOT, 'gozi-consumer-app/src/food/screens/FoodHomeView.tsx'), 'utf8');
   assert.match(foodHome, /cachePolicy="memory-disk"/);
   assert.match(foodHome, /priority="high"/);
-  assert.match(foodHome, /initialNumToRender=\{10\}/);
+  assert.match(foodHome, /initialNumToRender=\{12\}/);
+  assert.match(foodHome, /Recommended for You/);
+  assert.match(foodHome, /Popular Now/);
+  assert.match(foodHome, /Explore by Category/);
+  assert.match(foodHome, /Featured Restaurants/);
+  assert.match(foodHome, /onChangeMode\('restaurants'\)/);
+  assert.match(foodHome, /onChangeDietPref/);
+
+  const foodTheme = fs.readFileSync(path.join(SCRATCH_ROOT, 'gozi-consumer-app/src/food/foodTheme.ts'), 'utf8');
+  assert.match(foodTheme, /colors\.brandGreen/);
 });
 
 console.log(`\nFood Delivery E2E invariant tests passed: ${passed}`);

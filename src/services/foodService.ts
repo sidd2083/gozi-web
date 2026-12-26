@@ -72,33 +72,68 @@ function appendFoodEventTx(
 }
 
 /**
- * Rebuilds the single-document `settings/foodMeta` cache bundle so Consumer App
- * loads all active restaurants, categories, menus, and offers in ONE Firestore read.
+ * Rebuilds the v3 ultra-low-read Food cache docs:
+ *  - `settings/foodDiscovery` (1 read on Food Home: all restaurants + global categories + 100 balanced real-photo Veg/Non-Veg featured items + offers)
+ *  - `settings/foodMenu_{restaurantId}` (1 read per restaurant opened: 100% of items, zero truncation)
+ *  - `settings/foodSearchMeta` + `settings/foodSearchChunk_{0..N}` (lazy chunked search across ALL dishes)
+ *  - slim `settings/foodMeta` (never exceeds Firestore's 1 MB doc limit!)
+ * Pass `onlyRestaurantId` when editing a single restaurant's menu to avoid rewriting all 41 menu docs.
  */
-export async function rebuildFoodMeta(): Promise<FoodMetaBundle> {
-  const [restSnap, catSnap, itemSnap, offerSnap, prevMetaSnap] = await Promise.all([
+export async function rebuildFoodMeta(onlyRestaurantId?: string): Promise<FoodMetaBundle> {
+  const [restSnap, catSnap, itemSnap, offerSnap, prevDiscSnap] = await Promise.all([
     getDocs(collection(db, 'restaurants')),
     getDocs(collection(db, 'foodCategories')),
     getDocs(collection(db, 'foodItems')),
     getDocs(collection(db, 'foodOffers')),
-    getDoc(doc(db, 'settings', 'foodMeta')).catch(() => null),
+    getDoc(doc(db, 'settings', 'foodDiscovery')).catch(() => null),
   ]);
 
-  const prevVer = prevMetaSnap?.exists() ? Number(prevMetaSnap.data()?.version || 0) : 0;
+  const prevVer = prevDiscSnap?.exists() ? Number(prevDiscSnap.data()?.version || 0) : 0;
+  const now = new Date().toISOString();
+
+  const allItems = itemSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<FoodItem, 'id'>) }));
+
+  // Recompute exact live dish counts per restaurant & global category
+  const itemsByRest = new Map<string, FoodItem[]>();
+  const vegByRest = new Map<string, number>();
+  const nonVegByRest = new Map<string, number>();
+  const globalCatCounts = new Map<string, number>();
+  for (const it of allItems) {
+    const arr = itemsByRest.get(it.restaurantId) || [];
+    arr.push(it);
+    itemsByRest.set(it.restaurantId, arr);
+    if (it.isVeg === true) vegByRest.set(it.restaurantId, (vegByRest.get(it.restaurantId) || 0) + 1);
+    else if (it.isVeg === false) nonVegByRest.set(it.restaurantId, (nonVegByRest.get(it.restaurantId) || 0) + 1);
+    if (it.categoryId) globalCatCounts.set(it.categoryId, (globalCatCounts.get(it.categoryId) || 0) + 1);
+  }
+
   const restaurants = restSnap.docs
-    .map((d) => ({ id: d.id, ...(d.data() as Omit<Restaurant, 'id'>) }))
+    .map((d) => {
+      const r = { id: d.id, ...(d.data() as Omit<Restaurant, 'id'>) };
+      const rItems = itemsByRest.get(r.id) || [];
+      return {
+        ...r,
+        menuCount: rItems.length,
+        vegCount: vegByRest.get(r.id) || 0,
+        nonVegCount: nonVegByRest.get(r.id) || 0,
+        hasLogo: Boolean(r.logoUrl),
+        hasCover: Boolean(r.coverImageUrl),
+      };
+    })
     .filter((r) => r.isActive !== false && r.isVisible !== false)
-    .sort((a, b) => Number(b.isPopular ? 1 : 0) - Number(a.isPopular ? 1 : 0));
+    .sort((a, b) => Number(b.orderCount || 0) - Number(a.orderCount || 0));
 
   const visibleRestIds = new Set(restaurants.map((r) => r.id));
 
   const categories = catSnap.docs
-    .map((d) => ({ id: d.id, ...(d.data() as Omit<FoodCategory, 'id'>) }))
+    .map((d) => {
+      const c = { id: d.id, ...(d.data() as Omit<FoodCategory, 'id'>) };
+      return { ...c, itemCount: globalCatCounts.get(c.id) ?? (c as any).itemCount ?? 0 };
+    })
     .filter((c) => c.isActive !== false && (c.restaurantId === 'GLOBAL' || visibleRestIds.has(c.restaurantId)))
     .sort((a, b) => (a.displayOrder ?? 999) - (b.displayOrder ?? 999));
 
-  const items = itemSnap.docs
-    .map((d) => ({ id: d.id, ...(d.data() as Omit<FoodItem, 'id'>) }))
+  const visibleItems = allItems
     .filter((i) => visibleRestIds.has(i.restaurantId))
     .sort((a, b) => (a.displayOrder ?? 999) - (b.displayOrder ?? 999));
 
@@ -106,18 +141,150 @@ export async function rebuildFoodMeta(): Promise<FoodMetaBundle> {
     .map((d) => ({ id: d.id, ...(d.data() as Omit<FoodOffer, 'id'>) }))
     .filter((o) => o.isActive !== false);
 
-  const bundle: FoodMetaBundle = {
+  const pickFeatured = (isVegTarget: boolean, maxTotal: number) => {
+    const pool = visibleItems
+      .filter((i) => i.isAvailable !== false && i.isVeg === isVegTarget)
+      .sort((a, b) => {
+        const ai = a.imageUrl ? 1 : 0;
+        const bi = b.imageUrl ? 1 : 0;
+        if (bi !== ai) return bi - ai;
+        return (Number(b.orderCount) || 0) - (Number(a.orderCount) || 0);
+      });
+    const out: FoodItem[] = [];
+    const used = new Map<string, number>();
+    for (const it of pool) {
+      if (out.length >= maxTotal) break;
+      const n = used.get(it.restaurantId) || 0;
+      if (n >= 6) continue;
+      out.push(it);
+      used.set(it.restaurantId, n + 1);
+    }
+    return out;
+  };
+  const featuredItems = [...pickFeatured(true, 50), ...pickFeatured(false, 50)];
+
+  const slimRestaurants = restaurants.map(({ grossSales, completedOrders, pendingPayout, totalPaidOut, ...rest }) => rest);
+
+  await setDoc(
+    doc(db, 'settings', 'foodDiscovery'),
+    stripUndefinedDeep({
+      version: prevVer + 1,
+      updatedAt: now,
+      totals: {
+        restaurants: restaurants.length,
+        categories: categories.filter((c) => c.restaurantId === 'GLOBAL').length,
+        totalItems: visibleItems.length,
+        vegItems: visibleItems.filter((i) => i.isVeg === true).length,
+        nonVegItems: visibleItems.filter((i) => i.isVeg === false).length,
+        realDishImages: visibleItems.filter((i) => Boolean(i.imageUrl)).length,
+        realLogos: restaurants.filter((r) => r.hasLogo).length,
+        realCovers: restaurants.filter((r) => r.hasCover).length,
+      },
+      restaurants: slimRestaurants,
+      categories,
+      featuredItems,
+      offers,
+    })
+  );
+
+  // Rebuild menu docs (either single target restaurant or all active restaurants)
+  const targetRests = onlyRestaurantId
+    ? restaurants.filter((r) => r.id === onlyRestaurantId)
+    : restaurants;
+  for (let i = 0; i < targetRests.length; i += 8) {
+    const batch = writeBatch(db);
+    targetRests.slice(i, i + 8).forEach((r) => {
+      const rItems = (itemsByRest.get(r.id) || []).sort(
+        (a, b) => (a.displayOrder ?? 999) - (b.displayOrder ?? 999)
+      );
+      const catCounts = new Map<string, { id: string; count: number }>();
+      rItems.forEach((it) => {
+        const k = it.categoryName || 'Menu';
+        const cur = catCounts.get(k) || { id: it.categoryId || k, count: 0 };
+        cur.count++;
+        catCounts.set(k, cur);
+      });
+      const rCats = Array.from(catCounts.entries())
+        .sort((a, b) => b[1].count - a[1].count)
+        .map(([name, meta], idx) => ({
+          id: meta.id,
+          restaurantId: r.id,
+          name,
+          displayOrder: idx + 1,
+          isActive: true,
+          itemCount: meta.count,
+        }));
+      batch.set(
+        doc(db, 'settings', `foodMenu_${r.id}`),
+        stripUndefinedDeep({
+          restaurantId: r.id,
+          restaurantName: r.name,
+          version: prevVer + 1,
+          updatedAt: now,
+          itemCount: rItems.length,
+          categories: rCats,
+          items: rItems,
+        })
+      );
+    });
+    await batch.commit();
+  }
+
+  // Rebuild compact chunked search index (chunks of 750 rows)
+  const searchRows = [...visibleItems]
+    .sort((a, b) => (Number(b.orderCount) || 0) - (Number(a.orderCount) || 0))
+    .map((it) => ({
+      id: it.id,
+      rId: it.restaurantId,
+      rName: it.restaurantName || '',
+      cName: it.categoryName || 'Menu',
+      n: it.name,
+      p: it.price,
+      v: it.isVeg === true ? 1 : it.isVeg === false ? 0 : -1,
+      img: it.imageUrl || '',
+      oc: Number(it.orderCount) || 0,
+      ...((it.variants?.length || 0) > 0 || (it.addOns?.length || 0) > 0 ? { hasCustom: true } : {}),
+    }));
+  const ROWS_PER_CHUNK = 750;
+  const chunkCount = Math.ceil(searchRows.length / ROWS_PER_CHUNK);
+  const sBatch = writeBatch(db);
+  sBatch.set(
+    doc(db, 'settings', 'foodSearchMeta'),
+    stripUndefinedDeep({ version: prevVer + 1, updatedAt: now, totalRows: searchRows.length, chunkCount })
+  );
+  for (let c = 0; c < chunkCount; c++) {
+    sBatch.set(
+      doc(db, 'settings', `foodSearchChunk_${c}`),
+      stripUndefinedDeep({
+        version: prevVer + 1,
+        chunkIndex: c,
+        rows: searchRows.slice(c * ROWS_PER_CHUNK, (c + 1) * ROWS_PER_CHUNK),
+      })
+    );
+  }
+  await sBatch.commit();
+
+  // Keep slim legacy settings/foodMeta under 1 MB
+  await setDoc(
+    doc(db, 'settings', 'foodMeta'),
+    stripUndefinedDeep({
+      version: prevVer + 1,
+      updatedAt: now,
+      restaurants: slimRestaurants,
+      categories,
+      items: featuredItems.slice(0, 40),
+      offers,
+    })
+  );
+
+  return {
     version: prevVer + 1,
-    updatedAt: new Date().toISOString(),
+    updatedAt: now,
     restaurants,
     categories,
-    items,
+    items: visibleItems,
     offers,
   };
-
-  // Strip undefined and save single-doc bundle
-  await setDoc(doc(db, 'settings', 'foodMeta'), stripUndefinedDeep(bundle));
-  return bundle;
 }
 
 /**

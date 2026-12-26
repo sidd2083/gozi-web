@@ -101,6 +101,7 @@ export const FoodManagementModule: React.FC<FoodManagementModuleProps> = ({ ride
   const [selectedRestId, setSelectedRestId] = useState<string>('');
   const [restSearch, setRestSearch] = useState('');
   const [menuSearch, setMenuSearch] = useState('');
+  const [menuLimit, setMenuLimit] = useState(150);
   const [financeDate, setFinanceDate] = useState('');
 
   // Restaurant form state
@@ -239,7 +240,7 @@ export const FoodManagementModule: React.FC<FoodManagementModuleProps> = ({ ride
     setBusyMsg('Rebuilding foodMeta cache bundle...');
     try {
       const b = await rebuildFoodMeta();
-      showToast('ok', `Synced ${b.restaurants.length} restaurants & ${b.items.length} dishes to foodMeta v${b.version}.`);
+      showToast('ok', `Synced ${b.restaurants.length} restaurants & ${b.items.length} dishes to v${b.version} discovery, menu & search docs.`);
     } catch (e: any) {
       showToast('err', e?.message || 'Failed to rebuild food cache.');
     } finally {
@@ -362,9 +363,9 @@ export const FoodManagementModule: React.FC<FoodManagementModuleProps> = ({ ride
         updatedAt: now,
       };
       await setDoc(doc(db, 'foodItems', id), stripUndefinedDeep(itemData), { merge: true });
-      await rebuildFoodMeta();
+      await rebuildFoodMeta(restId);
       setEditingItem(null);
-      showToast('ok', `Saved ${itemData.name} (Rs. ${itemData.price}).`);
+      showToast('ok', `Saved ${itemData.name} (Rs. ${itemData.price}) & synced live menu.`);
     } catch (e: any) {
       showToast('err', e?.message || 'Failed to save menu item.');
     } finally {
@@ -749,10 +750,21 @@ export const FoodManagementModule: React.FC<FoodManagementModuleProps> = ({ ride
                   return (
                     <tr key={r.id} className="hover:bg-gray-50">
                       <td className="p-3">
-                        <div className="font-bold text-gray-900">{r.name}</div>
-                        <div className="text-[11px] text-gray-500">
-                          {(r.cuisines || []).join(', ') || 'Cuisine not set'}
-                          {r.verifiedRating != null ? ` · ★ ${r.verifiedRating}` : ''}
+                        <div className="flex items-center gap-2.5">
+                          {r.logoUrl ? (
+                            <img
+                              src={r.logoUrl}
+                              alt={r.name}
+                              className="w-8 h-8 rounded-full object-cover border border-gray-200 shrink-0"
+                            />
+                          ) : null}
+                          <div>
+                            <div className="font-bold text-gray-900">{r.name}</div>
+                            <div className="text-[11px] text-gray-500">
+                              {(r.cuisines || []).join(', ') || 'Cuisine not set'}
+                              {r.verifiedRating != null ? ` · ★ ${r.verifiedRating}` : ''}
+                            </div>
+                          </div>
                         </div>
                       </td>
                       <td className="p-3 text-gray-600">
@@ -1081,7 +1093,7 @@ export const FoodManagementModule: React.FC<FoodManagementModuleProps> = ({ ride
                 placeholder="Description"
                 className="w-full px-3 py-2 rounded-xl border border-gray-200 text-xs h-14"
               />
-              <div className="flex flex-wrap gap-4 text-xs font-semibold">
+              <div className="flex flex-wrap items-center gap-4 text-xs font-semibold">
                 <label className="flex items-center gap-1.5">
                   <input
                     type="checkbox"
@@ -1101,10 +1113,27 @@ export const FoodManagementModule: React.FC<FoodManagementModuleProps> = ({ ride
                 <label className="flex items-center gap-1.5">
                   <input
                     type="checkbox"
-                    checked={editingItem.isVeg === true}
-                    onChange={(e) => setEditingItem({ ...editingItem, isVeg: e.target.checked ? true : null })}
+                    checked={Boolean(editingItem.isPopular)}
+                    onChange={(e) => setEditingItem({ ...editingItem, isPopular: e.target.checked })}
                   />
-                  Veg
+                  Popular
+                </label>
+                <label className="flex items-center gap-1.5">
+                  <span className="text-gray-600">Dietary:</span>
+                  <select
+                    value={editingItem.isVeg === true ? 'veg' : editingItem.isVeg === false ? 'nonveg' : 'unknown'}
+                    onChange={(e) =>
+                      setEditingItem({
+                        ...editingItem,
+                        isVeg: e.target.value === 'veg' ? true : e.target.value === 'nonveg' ? false : null,
+                      })
+                    }
+                    className="px-2 py-1 border border-gray-200 rounded-lg text-xs font-bold bg-white"
+                  >
+                    <option value="unknown">Unknown</option>
+                    <option value="veg">Veg</option>
+                    <option value="nonveg">Non-Veg</option>
+                  </select>
                 </label>
               </div>
               <div className="flex justify-end gap-2">
@@ -1131,9 +1160,17 @@ export const FoodManagementModule: React.FC<FoodManagementModuleProps> = ({ ride
                 </tr>
               </thead>
               <tbody className="divide-y divide-gray-100">
-                {filteredMenuItems.slice(0, 120).map((it) => (
+                {filteredMenuItems.slice(0, menuLimit).map((it) => (
                   <tr key={it.id} className="hover:bg-gray-50">
-                    <td className="p-3 font-bold text-gray-900">{it.name}</td>
+                    <td className="p-3 font-bold text-gray-900">
+                      <span
+                        className={`inline-block w-2 h-2 rounded-full mr-1.5 ${
+                          it.isVeg === true ? 'bg-green-600' : it.isVeg === false ? 'bg-red-600' : 'bg-gray-300'
+                        }`}
+                        title={it.isVeg === true ? 'Veg' : it.isVeg === false ? 'Non-Veg' : 'Unknown'}
+                      />
+                      {it.name}
+                    </td>
                     <td className="p-3 text-gray-600">{it.restaurantName || it.restaurantId}</td>
                     <td className="p-3 text-gray-500">{it.categoryName}</td>
                     <td className="p-3 font-bold">Rs. {it.price}</td>
@@ -1144,6 +1181,8 @@ export const FoodManagementModule: React.FC<FoodManagementModuleProps> = ({ ride
                             isAvailable: !it.isAvailable,
                             updatedAt: new Date().toISOString(),
                           });
+                          await rebuildFoodMeta(it.restaurantId);
+                          showToast('ok', `${it.name} marked ${!it.isAvailable ? 'Available' : 'Unavailable'} & synced.`);
                         }}
                         className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
                           it.isAvailable ? 'bg-emerald-100 text-emerald-700' : 'bg-gray-100 text-gray-500'
@@ -1160,7 +1199,7 @@ export const FoodManagementModule: React.FC<FoodManagementModuleProps> = ({ ride
                         onClick={async () => {
                           if (!window.confirm(`Remove "${it.name}" from menu?`)) return;
                           await deleteDoc(doc(db, 'foodItems', it.id));
-                          await rebuildFoodMeta();
+                          await rebuildFoodMeta(it.restaurantId);
                           showToast('ok', `Deleted ${it.name} and updated live Food cache.`);
                         }}
                         className="p-1.5 rounded-lg bg-red-50 text-red-600"
@@ -1180,6 +1219,19 @@ export const FoodManagementModule: React.FC<FoodManagementModuleProps> = ({ ride
                 )}
               </tbody>
             </table>
+            {filteredMenuItems.length > menuLimit && (
+              <div className="p-3 border-t border-gray-100 flex items-center justify-between text-xs text-gray-600">
+                <span>
+                  Showing {menuLimit} of {filteredMenuItems.length} dishes
+                </span>
+                <button
+                  onClick={() => setMenuLimit(filteredMenuItems.length)}
+                  className="px-3 py-1.5 rounded-lg bg-gray-900 text-white font-bold"
+                >
+                  Show all {filteredMenuItems.length}
+                </button>
+              </div>
+            )}
           </div>
         </div>
       )}

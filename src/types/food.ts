@@ -57,6 +57,12 @@ export interface Restaurant {
   offerTag?: string;
   isPopular?: boolean;
   isRecommended?: boolean;
+  menuCount?: number;
+  vegCount?: number;
+  nonVegCount?: number;
+  orderCount?: number;
+  hasLogo?: boolean;
+  hasCover?: boolean;
   sourceName?: string;
   sourceUrl?: string;
   imageRightsStatus: FoodImageRightsStatus;
@@ -134,6 +140,9 @@ export interface FoodItem {
   isAvailable: boolean;
   isPopular?: boolean;
   isBestSeller?: boolean;
+  orderCount?: number;
+  originalPrice?: number;
+  discountPercent?: number;
   availabilityNote?: string; // e.g. "Saturday Only"
   displayOrder: number;
   sourceName?: string;

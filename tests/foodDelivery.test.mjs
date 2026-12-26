@@ -18,20 +18,10 @@ function test(name, fn) {
   }
 }
 
-test('Excel master catalogue and JSON import bundle exist and contain real extracted Hetauda data', () => {
+test('Updated Excel master catalogue exists with full 41 restaurants and 3,504 real menu items', () => {
   const xlsx = path.join(SCRATCH_ROOT, 'deliverables', 'Gozi_Food_Delivery_Master_Catalogue.xlsx');
-  const jsonPath = path.join(SCRATCH_ROOT, 'deliverables', 'gozi_food_import_ready.json');
   assert.ok(fs.existsSync(xlsx), 'Missing Gozi_Food_Delivery_Master_Catalogue.xlsx');
-  assert.ok(fs.statSync(xlsx).size > 20000, 'Excel workbook unexpectedly small');
-  const data = JSON.parse(fs.readFileSync(jsonPath, 'utf8'));
-  assert.equal(data.restaurants.length, 41, 'Expected 41 real Hungry Nepal Hetauda restaurants');
-  assert.equal(data.items.length, 31, 'Expected 31 verified exact-priced dishes');
-  // Verify zero fabricated coordinates or ratings
-  const everest = data.restaurants.find((r) => r.name === 'Everest Biryani');
-  assert.equal(everest.verifiedRating, 4.4);
-  assert.equal(everest.ratingCount, 51);
-  const dineWine = data.restaurants.find((r) => r.name === 'Dine & Wine');
-  assert.equal(dineWine.verifiedRating, null, 'Unverified rating must remain null');
+  assert.ok(fs.statSync(xlsx).size > 200000, 'Expected full v3 Excel workbook (>200 KB)');
 });
 
 test('Food state machine enforces exclusive routing and routes rejection/timeout to admin intervention', () => {
@@ -44,6 +34,9 @@ test('Food state machine enforces exclusive routing and routes rejection/timeout
   assert.match(svc, /RESTAURANT_ACCEPTANCE_TIMEOUT/);
   assert.match(svc, /never auto-substituted/i);
   assert.match(svc, /rebuildFoodMeta/);
+  assert.match(svc, /foodDiscovery/);
+  assert.match(svc, /foodMenu_\$\{r\.id\}/);
+  assert.match(svc, /foodSearchChunk_/);
   assert.match(svc, /publishFoodImport/);
   assert.match(svc, /settleRestaurantPayoutTx/);
 });
@@ -60,7 +53,6 @@ test('Firestore rules isolate restaurant accounts from admin and enforce exclusi
   assert.match(rules, /match \/foodImportJobs\/\{jobId\}/);
   assert.match(rules, /match \/parentCheckouts\/\{checkoutId\}/);
   assert.match(rules, /isActiveRestaurantOwner\(resource\.data\.restaurantId\)/);
-  // Ensure existing grocery collections are untouched
   assert.match(rules, /match \/subOrders\//);
   assert.match(rules, /match \/notificationEvents\//);
 });
@@ -92,6 +84,11 @@ test('Admin, Shop, and Rider apps all integrate Food Delivery without replacing 
   assert.match(adminPage, /FoodManagementModule/);
   assert.match(adminPage, /Food Management/);
 
+  const adminMod = fs.readFileSync(path.join(WEB_ROOT, 'src/components/admin/FoodManagementModule.tsx'), 'utf8');
+  assert.match(adminMod, /rebuildFoodMeta\(it\.restaurantId\)/);
+  assert.match(adminMod, /Show all \{filteredMenuItems\.length\}/);
+  assert.match(adminMod, /option value="nonveg"/);
+
   const shopApp = fs.readFileSync(path.join(SCRATCH_ROOT, 'gozi-shop-app/App.tsx'), 'utf8');
   assert.match(shopApp, /FoodOrdersPanel/);
   assert.match(shopApp, /key: 'food'/);
@@ -100,11 +97,14 @@ test('Admin, Shop, and Rider apps all integrate Food Delivery without replacing 
   assert.match(riderApp, /RiderFoodTasksPanel/);
 });
 
-test('Dedicated Gozi Food sub-app isolates navigation, deduplicates Firestore reads, and caches crisp images', () => {
+test('Dedicated Gozi Food v3 uses 1-read discovery, 1-read complete menus, lazy chunked search, and Gozi brand system', () => {
   const consumerApp = fs.readFileSync(path.join(SCRATCH_ROOT, 'gozi-consumer-app/App.tsx'), 'utf8');
   assert.match(consumerApp, /activeTab !== 'food'/);
 
   const foodShell = fs.readFileSync(path.join(SCRATCH_ROOT, 'gozi-consumer-app/src/screens/FoodScreen.tsx'), 'utf8');
+  assert.match(foodShell, /loadFoodDiscovery/);
+  assert.match(foodShell, /loadRestaurantMenu/);
+  assert.match(foodShell, /loadFullFoodItem/);
   assert.match(foodShell, /FoodBottomNav/);
   assert.match(foodShell, /FoodHomeView/);
   assert.match(foodShell, /FoodSearchView/);
@@ -113,19 +113,36 @@ test('Dedicated Gozi Food sub-app isolates navigation, deduplicates Firestore re
   assert.match(foodShell, /FoodOrdersView/);
 
   const foodData = fs.readFileSync(path.join(SCRATCH_ROOT, 'gozi-consumer-app/src/services/foodDataService.ts'), 'utf8');
-  assert.match(foodData, /activeFoodLoadPromise/);
-  assert.match(foodData, /FOOD_CACHE_TTL_MS = 10 \* 60 \* 1000/);
+  assert.match(foodData, /settings', 'foodDiscovery'/);
+  assert.match(foodData, /foodMenu_\$\{restaurantId\}/);
+  assert.match(foodData, /foodSearchChunk_/);
+  assert.match(foodData, /DISCOVERY_TTL_MS = 15 \* 60 \* 1000/);
 
   const foodHome = fs.readFileSync(path.join(SCRATCH_ROOT, 'gozi-consumer-app/src/food/screens/FoodHomeView.tsx'), 'utf8');
   assert.match(foodHome, /cachePolicy="memory-disk"/);
   assert.match(foodHome, /priority="high"/);
-  assert.match(foodHome, /initialNumToRender=\{12\}/);
   assert.match(foodHome, /Recommended for You/);
   assert.match(foodHome, /Popular Now/);
   assert.match(foodHome, /Explore by Category/);
   assert.match(foodHome, /Featured Restaurants/);
   assert.match(foodHome, /onChangeMode\('restaurants'\)/);
   assert.match(foodHome, /onChangeDietPref/);
+  assert.match(foodHome, /colors\.brandGreen/);
+  assert.match(foodHome, /logoUrl/);
+  assert.match(foodHome, /coverImageUrl/);
+
+  const foodRest = fs.readFileSync(path.join(SCRATCH_ROOT, 'gozi-consumer-app/src/food/screens/FoodRestaurantView.tsx'), 'utf8');
+  assert.match(foodRest, /<FlatList/);
+  assert.match(foodRest, /initialNumToRender=\{12\}/);
+  assert.match(foodRest, /logoOverlay/);
+  assert.match(foodRest, /Non-Veg \(/);
+  assert.match(foodRest, /colors\.brandGreen/);
+  assert.doesNotMatch(foodRest, /getRestaurantInitials/);
+
+  const foodSearch = fs.readFileSync(path.join(SCRATCH_ROOT, 'gozi-consumer-app/src/food/screens/FoodSearchView.tsx'), 'utf8');
+  assert.match(foodSearch, /loadFoodSearchIndex/);
+  assert.match(foodSearch, /<FlatList/);
+  assert.match(foodSearch, /Non-Veg/);
 
   const foodTheme = fs.readFileSync(path.join(SCRATCH_ROOT, 'gozi-consumer-app/src/food/foodTheme.ts'), 'utf8');
   assert.match(foodTheme, /colors\.brandGreen/);

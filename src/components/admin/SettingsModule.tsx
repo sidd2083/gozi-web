@@ -25,6 +25,7 @@ import { db } from '@/lib/firebase';
 import { AppConfig, AdminUser } from '@/types';
 import { PRIMARY_OWNER_EMAIL } from '@/lib/adminAuth';
 import { RiderMasterSettingsCard } from './RiderMasterSettingsCard';
+import { DeliveryPricingCard } from './DeliveryPricingCard';
 
 export const SettingsModule: React.FC = () => {
   // Store Settings
@@ -172,6 +173,9 @@ export const SettingsModule: React.FC = () => {
           Hetauda store delivery pricing, Cloudinary/Storage switch & admin allowlist
         </p>
       </div>
+
+      {/* Dynamic Delivery Pricing Engine Controls */}
+      <DeliveryPricingCard />
 
       {/* Delivery & Order Settings */}
       <div className="bg-white border border-gray-200/80 rounded-3xl p-6 shadow-sm space-y-5">

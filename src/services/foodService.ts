@@ -511,6 +511,18 @@ export async function adminCancelFoodOrderTx(
       ],
     });
     appendFoodEventTx(tx, order, order.status, target, adminId, 'admin', reason);
+    if (order.bill?.promoCode) {
+      const redemptionRef = doc(db, 'promoRedemptions', `${foodOrderId}_${order.bill.promoCode}`);
+      tx.set(
+        redemptionRef,
+        {
+          status: 'REVERSED',
+          reversedAt: now,
+          reversedReason: reason,
+        },
+        { merge: true }
+      );
+    }
   });
 }
 

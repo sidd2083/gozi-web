@@ -151,6 +151,15 @@ const HistoryCard: React.FC<{ order: Order; subOrders: SubOrder[] }> = ({
                   <td className="px-3 py-2" colSpan={2}>
                     Subtotal: Rs. {order.bill?.itemTotal || 0} · Delivery: Rs.{' '}
                     {order.bill?.deliveryFee || 0}
+                    {typeof order.bill?.distanceKm === 'number'
+                      ? ` (${order.bill.distanceKm.toFixed(2)} km)`
+                      : ''}
+                    {(order.bill?.smallOrderCharge || 0) > 0
+                      ? ` · Small-Order: Rs. ${order.bill?.smallOrderCharge}`
+                      : ''}
+                    {(order.bill?.promoDiscount || 0) > 0
+                      ? ` · Promo${order.bill?.promoCode ? ` (${order.bill.promoCode})` : ''}: -Rs. ${order.bill?.promoDiscount}`
+                      : ''}
                   </td>
                   <td className="px-3 py-2 text-right">Rs. {order.bill?.grandTotal || 0}</td>
                 </tr>

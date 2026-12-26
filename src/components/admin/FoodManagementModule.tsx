@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   UtensilsCrossed,
   Store,
@@ -31,12 +31,14 @@ import {
 import {
   collection,
   doc,
+  getDocs,
   onSnapshot,
   setDoc,
   updateDoc,
   deleteDoc,
   query,
   limit,
+  where,
 } from 'firebase/firestore';
 import { db } from '@/lib/firebase';
 import {
@@ -101,6 +103,10 @@ export const FoodManagementModule: React.FC<FoodManagementModuleProps> = ({ ride
   const [restaurants, setRestaurants] = useState<Restaurant[]>([]);
   const [categories, setCategories] = useState<FoodCategory[]>([]);
   const [items, setItems] = useState<FoodItem[]>([]);
+  const itemsCacheRef = useRef<Map<string, FoodItem[]>>(new Map());
+  const [loadingMenu, setLoadingMenu] = useState(false);
+  const ledgerLoadedRef = useRef(false);
+  const importLoadedRef = useRef(false);
   const [orders, setOrders] = useState<FoodOrder[]>([]);
   const [offers, setOffers] = useState<FoodOffer[]>([]);
   const [ledger, setLedger] = useState<RestaurantLedgerEntry[]>([]);
@@ -170,10 +176,8 @@ export const FoodManagementModule: React.FC<FoodManagementModuleProps> = ({ ride
           .sort((a, b) => (a.displayOrder ?? 99) - (b.displayOrder ?? 99))
       );
     });
-    const u3 = onSnapshot(collection(db, 'foodItems'), (s) => {
-      setItems(s.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<FoodItem, 'id'>) })));
-    });
-    const u4 = onSnapshot(query(collection(db, 'foodOrders'), limit(120)), (s) => {
+    // Live orders listener stays real-time & bounded (foodItems / ledger / importJobs load lazily!)
+    const u4 = onSnapshot(query(collection(db, 'foodOrders'), limit(80)), (s) => {
       const list = s.docs
         .map((d) => ({ id: d.id, ...(d.data() as Omit<FoodOrder, 'id'>) }))
         .sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
@@ -182,24 +186,67 @@ export const FoodManagementModule: React.FC<FoodManagementModuleProps> = ({ ride
     const u5 = onSnapshot(collection(db, 'foodOffers'), (s) => {
       setOffers(s.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<FoodOffer, 'id'>) })));
     });
-    const u6 = onSnapshot(query(collection(db, 'restaurantLedger'), limit(200)), (s) => {
-      setLedger(
-        s.docs
-          .map((d) => ({ id: d.id, ...(d.data() as Omit<RestaurantLedgerEntry, 'id'>) }))
-          .sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')))
-      );
-    });
-    const u7 = onSnapshot(query(collection(db, 'foodImportJobs'), limit(30)), (s) => {
-      setImportJobs(
-        s.docs
-          .map((d) => ({ id: d.id, ...(d.data() as Omit<FoodImportJob, 'id'>) }))
-          .sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')))
-      );
-    });
     return () => {
-      u1(); u2(); u3(); u4(); u5(); u6(); u7();
+      u1(); u2(); u4(); u5();
     };
   }, []);
+
+  // Lazy per-restaurant menu loader (replaces 3,504-read unbounded foodItems listener!)
+  const loadMenuForRestaurant = async (restId: string, force = false) => {
+    if (!restId) return;
+    if (!force && itemsCacheRef.current.has(restId)) {
+      setItems(itemsCacheRef.current.get(restId) || []);
+      return;
+    }
+    setLoadingMenu(true);
+    try {
+      const snap = await getDocs(
+        query(collection(db, 'foodItems'), where('restaurantId', '==', restId))
+      );
+      const list = snap.docs
+        .map((d) => ({ id: d.id, ...(d.data() as Omit<FoodItem, 'id'>) }))
+        .sort((a, b) => (a.displayOrder ?? 99) - (b.displayOrder ?? 99));
+      itemsCacheRef.current.set(restId, list);
+      setItems(list);
+    } catch (e: any) {
+      showToast('err', e?.message || 'Failed to load restaurant menu.');
+    } finally {
+      setLoadingMenu(false);
+    }
+  };
+
+  useEffect(() => {
+    if (subTab === 'menus' && selectedRestId) {
+      loadMenuForRestaurant(selectedRestId);
+    }
+  }, [subTab, selectedRestId]);
+
+  useEffect(() => {
+    if (subTab === 'finance' && !ledgerLoadedRef.current) {
+      ledgerLoadedRef.current = true;
+      getDocs(query(collection(db, 'restaurantLedger'), limit(120)))
+        .then((s) =>
+          setLedger(
+            s.docs
+              .map((d) => ({ id: d.id, ...(d.data() as Omit<RestaurantLedgerEntry, 'id'>) }))
+              .sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')))
+          )
+        )
+        .catch(() => {});
+    }
+    if (subTab === 'import' && !importLoadedRef.current) {
+      importLoadedRef.current = true;
+      getDocs(query(collection(db, 'foodImportJobs'), limit(25)))
+        .then((s) =>
+          setImportJobs(
+            s.docs
+              .map((d) => ({ id: d.id, ...(d.data() as Omit<FoodImportJob, 'id'>) }))
+              .sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')))
+          )
+        )
+        .catch(() => {});
+    }
+  }, [subTab]);
 
   const kpis = useMemo(() => {
     const openCount = restaurants.filter((r) => r.isActive && r.isOpen).length;
@@ -209,12 +256,23 @@ export const FoodManagementModule: React.FC<FoodManagementModuleProps> = ({ ride
     const activeOrdersCount = orders.filter(
       (o) => !['delivered', 'cancelled', 'refunded'].includes(o.status)
     ).length;
-    const grossDelivered = ledger
-      .filter((l) => l.type === 'FOOD_ORDER_DELIVERED')
-      .reduce((acc, l) => acc + (Number(l.grossSales) || 0), 0);
-    const totalCommission = ledger
-      .filter((l) => l.type === 'FOOD_ORDER_DELIVERED')
-      .reduce((acc, l) => acc + (Number(l.commissionDeducted) || 0), 0);
+    const grossDelivered = ledger.length
+      ? ledger
+          .filter((l) => l.type === 'FOOD_ORDER_DELIVERED')
+          .reduce((acc, l) => acc + (Number(l.grossSales) || 0), 0)
+      : restaurants.reduce((acc, r) => acc + (Number(r.grossSales) || 0), 0);
+    const totalCommission = ledger.length
+      ? ledger
+          .filter((l) => l.type === 'FOOD_ORDER_DELIVERED')
+          .reduce((acc, l) => acc + (Number(l.commissionDeducted) || 0), 0)
+      : Math.round(
+          restaurants.reduce(
+            (acc, r) =>
+              acc + ((Number(r.grossSales) || 0) * (Number(r.commissionPercent) || 0)) / 100,
+            0
+          )
+        );
+    const totalDishesCount = restaurants.reduce((acc, r) => acc + (Number(r.menuCount) || 0), 0);
     const pendingPayable = restaurants.reduce((acc, r) => acc + (Number(r.pendingPayout) || 0), 0);
     return {
       openCount,
@@ -223,6 +281,7 @@ export const FoodManagementModule: React.FC<FoodManagementModuleProps> = ({ ride
       grossDelivered,
       totalCommission,
       pendingPayable,
+      totalDishesCount,
     };
   }, [restaurants, orders, ledger]);
 
@@ -439,6 +498,8 @@ export const FoodManagementModule: React.FC<FoodManagementModuleProps> = ({ ride
         updatedAt: now,
       };
       await setDoc(doc(db, 'foodItems', id), stripUndefinedDeep(itemData), { merge: true });
+      itemsCacheRef.current.delete(restId);
+      await loadMenuForRestaurant(restId, true);
       await rebuildFoodMeta(restId);
       setEditingItem(null);
       showToast('ok', `Saved ${itemData.name} (Rs. ${itemData.price}) & synced live menu.`);
@@ -585,7 +646,7 @@ export const FoodManagementModule: React.FC<FoodManagementModuleProps> = ({ ride
             </div>
             <div className="bg-white p-4 rounded-2xl border border-gray-200">
               <div className="text-[11px] font-bold text-gray-500 uppercase">Menu Dishes</div>
-              <div className="text-2xl font-black text-gray-900 mt-1">{items.length}</div>
+              <div className="text-2xl font-black text-gray-900 mt-1">{kpis.totalDishesCount || items.length}</div>
               <div className="text-xs text-gray-500 font-semibold mt-0.5">{categories.length} categories</div>
             </div>
             <div className={`p-4 rounded-2xl border ${kpis.interventionCount > 0 ? 'bg-red-50 border-red-200' : 'bg-white border-gray-200'}`}>
@@ -950,7 +1011,7 @@ export const FoodManagementModule: React.FC<FoodManagementModuleProps> = ({ ride
               </thead>
               <tbody className="divide-y divide-gray-100">
                 {filteredRestaurants.map((r) => {
-                  const dishCount = items.filter((i) => i.restaurantId === r.id).length;
+                  const dishCount = Number(r.menuCount) || 0;
                   return (
                     <tr key={r.id} className="hover:bg-gray-50">
                       <td className="p-3">
@@ -1410,6 +1471,10 @@ export const FoodManagementModule: React.FC<FoodManagementModuleProps> = ({ ride
                             isAvailable: !it.isAvailable,
                             updatedAt: new Date().toISOString(),
                           });
+                          itemsCacheRef.current.delete(it.restaurantId);
+                          setItems((prev) =>
+                            prev.map((x) => (x.id === it.id ? { ...x, isAvailable: !it.isAvailable } : x))
+                          );
                           await rebuildFoodMeta(it.restaurantId);
                           showToast('ok', `${it.name} marked ${!it.isAvailable ? 'Available' : 'Unavailable'} & synced.`);
                         }}
@@ -1428,6 +1493,8 @@ export const FoodManagementModule: React.FC<FoodManagementModuleProps> = ({ ride
                         onClick={async () => {
                           if (!window.confirm(`Remove "${it.name}" from menu?`)) return;
                           await deleteDoc(doc(db, 'foodItems', it.id));
+                          itemsCacheRef.current.delete(it.restaurantId);
+                          setItems((prev) => prev.filter((x) => x.id !== it.id));
                           await rebuildFoodMeta(it.restaurantId);
                           showToast('ok', `Deleted ${it.name} and updated live Food cache.`);
                         }}
@@ -1442,7 +1509,9 @@ export const FoodManagementModule: React.FC<FoodManagementModuleProps> = ({ ride
                 {filteredMenuItems.length === 0 && (
                   <tr>
                     <td colSpan={6} className="p-8 text-center text-gray-400">
-                      No dishes yet. Add items or import the Excel catalogue JSON.
+                      {loadingMenu
+                        ? 'Loading restaurant menu...'
+                        : 'No dishes yet. Add items or import the Excel catalogue JSON.'}
                     </td>
                   </tr>
                 )}

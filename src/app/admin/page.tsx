@@ -20,7 +20,8 @@ import {
   Package,
   Bell,
   CalendarCheck2,
-  UtensilsCrossed
+  UtensilsCrossed,
+  Tag
 } from 'lucide-react';
 import { AdminAuthProvider, useAdminAuth } from '@/lib/AdminAuthContext';
 import { AdminLogin } from '@/components/admin/AdminLogin';
@@ -37,6 +38,7 @@ import { OrderHistoryModule } from '@/components/admin/OrderHistoryModule';
 import { SettingsModule } from '@/components/admin/SettingsModule';
 import { NotificationsModule } from '@/components/admin/NotificationsModule';
 import { DailySettlementPanel } from '@/components/admin/DailySettlementPanel';
+import { PromoCodesModule } from '@/components/admin/PromoCodesModule';
 import { LoadingBarProvider, useGlobalLoading } from '@/lib/loadingBar';
 import { setAudioMuted, isAudioMuted, unlockAudio } from '@/lib/soundAlert';
 import { Rider } from '@/types';
@@ -54,6 +56,7 @@ type TabId =
   | 'finance'
   | 'riders'
   | 'settlement'
+  | 'promos'
   | 'notifications'
   | 'history'
   | 'settings';
@@ -74,6 +77,7 @@ const TABS: TabItem[] = [
   { id: 'overview', label: 'Overview KPIs', icon: <LayoutDashboard size={18} />, group: 'secondary' },
   { id: 'sections', label: 'Catalog & Categories', icon: <Layers size={18} />, group: 'secondary' },
   { id: 'products', label: 'Master Products', icon: <Package size={18} />, group: 'secondary' },
+  { id: 'promos', label: 'Marketing · Promos', icon: <Tag size={18} />, group: 'secondary' },
   { id: 'notifications', label: 'Push Alerts', icon: <Bell size={18} />, group: 'secondary' },
   { id: 'history', label: 'Order History', icon: <Clock size={18} />, group: 'secondary' },
   { id: 'settlement', label: 'Daily Settlement', icon: <CalendarCheck2 size={18} />, group: 'secondary' },
@@ -369,7 +373,13 @@ const AdminDashboard: React.FC = () => {
 
           {activeTab === 'finance' && (
             <AdminErrorBoundary moduleName="Finance & Profit">
-              <FinanceModule />
+              <FinanceModule riders={riders} />
+            </AdminErrorBoundary>
+          )}
+
+          {activeTab === 'promos' && (
+            <AdminErrorBoundary moduleName="Marketing · Promo Codes">
+              <PromoCodesModule />
             </AdminErrorBoundary>
           )}
 

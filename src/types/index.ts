@@ -137,8 +137,22 @@ export interface PickupStop {
 export interface OrderBill {
   itemTotal: number;
   deliveryFee: number;
+  smallOrderCharge?: number;
+  promoCode?: string | null;
+  promoDiscount?: number;
   discountTotal?: number;
   grandTotal: number;
+  rawDeliveryFee?: number;
+  distanceKm?: number;
+  distanceFallbackUsed?: boolean;
+  distanceSource?: 'gps' | 'fallback';
+  pricingSnapshot?: {
+    firstKmFee: number;
+    additionalKmFee: number;
+    freeDeliveryThreshold: number;
+    smallOrderThreshold: number;
+    smallOrderCharge: number;
+  };
 }
 
 export interface RiderDetails {

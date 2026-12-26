@@ -7,15 +7,16 @@ import {
   Bike,
   CheckCircle2,
   Download,
+  RefreshCw,
   Store,
   Wallet,
 } from 'lucide-react';
 import {
   collection,
   doc,
+  getDocs,
   increment,
   limit,
-  onSnapshot,
   orderBy,
   query,
   runTransaction,
@@ -43,18 +44,24 @@ function todayIsoDate(): string {
   ).padStart(2, '0')}`;
 }
 
-export const FinanceModule: React.FC = () => {
+interface FinanceModuleProps {
+  riders?: Rider[];
+}
+
+export const FinanceModule: React.FC<FinanceModuleProps> = ({ riders: ridersProp }) => {
   const [tab, setTab] = useState<FinanceTab>('reports');
   const [range, setRange] = useState<DateRangeFilter>('today');
   const [exactDate, setExactDate] = useState(todayIsoDate());
   const [customStart, setCustomStart] = useState(todayIsoDate());
   const [customEnd, setCustomEnd] = useState(todayIsoDate());
   const [shops, setShops] = useState<Shop[]>([]);
-  const [riders, setRiders] = useState<Rider[]>([]);
+  const [localRiders, setLocalRiders] = useState<Rider[]>([]);
+  const riders = ridersProp ?? localRiders;
   const [shopLedger, setShopLedger] = useState<ShopLedgerEntry[]>([]);
   const [riderFinLedger, setRiderFinLedger] = useState<RiderFinancialLedgerEntry[]>([]);
   const [riderCashLedger, setRiderCashLedger] = useState<RiderCashLedgerEntry[]>([]);
   const [deliveredSubs, setDeliveredSubs] = useState<SubOrder[]>([]);
+  const [loadingFinance, setLoadingFinance] = useState(false);
   const [banner, setBanner] = useState('');
 
   // Partial Settlement Modal
@@ -64,42 +71,37 @@ export const FinanceModule: React.FC = () => {
   const [settleRiderAmt, setSettleRiderAmt] = useState('');
   const [saving, setSaving] = useState(false);
 
+  // One-shot bounded fetches instead of 6 permanent live listeners (reuses riders prop!)
+  const loadFinanceData = async () => {
+    setLoadingFinance(true);
+    try {
+      const [shSnap, slSnap, rflSnap, rclSnap, subSnap, rSnap] = await Promise.all([
+        getDocs(query(collection(db, 'shops'), limit(100))),
+        getDocs(query(collection(db, 'shopLedger'), orderBy('createdAt', 'desc'), limit(120))),
+        getDocs(query(collection(db, 'riderFinancialLedger'), orderBy('createdAt', 'desc'), limit(120))),
+        getDocs(query(collection(db, 'riderCashLedger'), orderBy('createdAt', 'desc'), limit(120))),
+        getDocs(query(collection(db, 'subOrders'), orderBy('createdAt', 'desc'), limit(150))),
+        ridersProp ? Promise.resolve(null) : getDocs(query(collection(db, 'riders'), limit(100))),
+      ]);
+      setShops(shSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Shop, 'id'>) })));
+      if (rSnap) {
+        setLocalRiders(rSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Rider, 'id'>) })));
+      }
+      setShopLedger(slSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<ShopLedgerEntry, 'id'>) })));
+      setRiderFinLedger(rflSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<RiderFinancialLedgerEntry, 'id'>) })));
+      setRiderCashLedger(rclSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<RiderCashLedgerEntry, 'id'>) })));
+      setDeliveredSubs(
+        subSnap.docs
+          .map((d) => ({ id: d.id, ...(d.data() as Omit<SubOrder, 'id'>) }))
+          .filter((sub) => sub.status === 'DELIVERED')
+      );
+    } finally {
+      setLoadingFinance(false);
+    }
+  };
+
   useEffect(() => {
-    const u1 = onSnapshot(collection(db, 'shops'), (s) =>
-      setShops(s.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Shop, 'id'>) })))
-    );
-    const u2 = onSnapshot(collection(db, 'riders'), (s) =>
-      setRiders(s.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Rider, 'id'>) })))
-    );
-    const u3 = onSnapshot(
-      query(collection(db, 'shopLedger'), orderBy('createdAt', 'desc'), limit(120)),
-      (s) => setShopLedger(s.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<ShopLedgerEntry, 'id'>) })))
-    );
-    const u4 = onSnapshot(
-      query(collection(db, 'riderFinancialLedger'), orderBy('createdAt', 'desc'), limit(120)),
-      (s) => setRiderFinLedger(s.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<RiderFinancialLedgerEntry, 'id'>) })))
-    );
-    const u5 = onSnapshot(
-      query(collection(db, 'riderCashLedger'), orderBy('createdAt', 'desc'), limit(120)),
-      (s) => setRiderCashLedger(s.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<RiderCashLedgerEntry, 'id'>) })))
-    );
-    const u6 = onSnapshot(
-      query(collection(db, 'subOrders'), orderBy('createdAt', 'desc'), limit(150)),
-      (s) =>
-        setDeliveredSubs(
-          s.docs
-            .map((d) => ({ id: d.id, ...(d.data() as Omit<SubOrder, 'id'>) }))
-            .filter((sub) => sub.status === 'DELIVERED')
-        )
-    );
-    return () => {
-      u1();
-      u2();
-      u3();
-      u4();
-      u5();
-      u6();
-    };
+    loadFinanceData();
   }, []);
 
   const dateWindow = useMemo(() => {
@@ -158,6 +160,7 @@ export const FinanceModule: React.FC = () => {
       });
       setBanner(`Settled ${formatRs(amt)} to ${settleShop.name}.`);
       setSettleShop(null);
+      loadFinanceData();
     } finally {
       setSaving(false);
     }
@@ -192,6 +195,7 @@ export const FinanceModule: React.FC = () => {
       });
       setBanner(`Settled ${formatRs(amt)} earnings to ${settleRider.name}.`);
       setSettleRider(null);
+      loadFinanceData();
     } finally {
       setSaving(false);
     }
@@ -308,6 +312,15 @@ export const FinanceModule: React.FC = () => {
           </div>
 
           <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              onClick={loadFinanceData}
+              disabled={loadingFinance}
+              className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-gray-100 hover:bg-gray-200 text-xs font-bold text-gray-700 disabled:opacity-50"
+              title="Refresh financial snapshots"
+            >
+              <RefreshCw size={12} className={loadingFinance ? 'animate-spin' : ''} />
+              <span>Refresh</span>
+            </button>
             {(
               [
                 { id: 'today', label: 'Today' },

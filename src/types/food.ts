@@ -209,8 +209,22 @@ export interface FoodOrder {
   bill: {
     itemTotal: number;
     deliveryFee: number;
+    smallOrderCharge?: number;
+    promoCode?: string | null;
+    promoDiscount?: number;
     discountTotal: number;
     grandTotal: number;
+    rawDeliveryFee?: number;
+    distanceKm?: number;
+    distanceFallbackUsed?: boolean;
+    distanceSource?: 'gps' | 'fallback';
+    pricingSnapshot?: {
+      firstKmFee: number;
+      additionalKmFee: number;
+      freeDeliveryThreshold: number;
+      smallOrderThreshold: number;
+      smallOrderCharge: number;
+    };
   };
   commissionPercent: number;
   commissionAmount: number;

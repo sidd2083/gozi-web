@@ -953,6 +953,20 @@ export async function cancelOrderTx(
       targetId: orderId,
       details: `Cancelled #${order.orderNumber}: ${trimmedReason}`,
     });
+
+    // Keep redemption audit trail immutable; mark REVERSED when cancelling a promo order
+    if (order.bill?.promoCode) {
+      const redemptionRef = doc(db, 'promoRedemptions', `${orderId}_${order.bill.promoCode}`);
+      tx.set(
+        redemptionRef,
+        {
+          status: 'REVERSED',
+          reversedAt: nowIso,
+          reversedReason: trimmedReason,
+        },
+        { merge: true }
+      );
+    }
   });
 
   if (freedRiderId) {

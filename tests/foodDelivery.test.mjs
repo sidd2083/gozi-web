@@ -57,10 +57,9 @@ test('Firestore rules isolate restaurant accounts from admin and enforce exclusi
   assert.match(rules, /match \/notificationEvents\//);
 });
 
-test('Consumer App wires Food in bottom nav, top switcher, customization modal, and combined checkout', () => {
+test('Consumer App wires Food in bottom nav, top switcher, customization modal, and separate carts', () => {
   const nav = fs.readFileSync(path.join(SCRATCH_ROOT, 'gozi-consumer-app/src/components/BottomNavBar.tsx'), 'utf8');
   assert.match(nav, /key: 'food'/);
-  assert.match(nav, /combinedCartCount/);
 
   const home = fs.readFileSync(path.join(SCRATCH_ROOT, 'gozi-consumer-app/src/screens/HomeScreen.tsx'), 'utf8');
   assert.match(home, /onNavigateToFood/);
@@ -73,10 +72,11 @@ test('Consumer App wires Food in bottom nav, top switcher, customization modal, 
   assert.match(modal, /Please select \$\{g\.groupName\} before adding/);
 
   const cart = fs.readFileSync(path.join(SCRATCH_ROOT, 'gozi-consumer-app/src/screens/CartScreen.tsx'), 'utf8');
-  assert.match(cart, /placeFoodOrders/);
-  assert.match(cart, /recordParentCheckout/);
   assert.match(cart, /Grocery Item Total/);
-  assert.match(cart, /Food Item Total/);
+  assert.doesNotMatch(cart, /placeFoodOrders/);
+
+  const foodCart = fs.readFileSync(path.join(SCRATCH_ROOT, 'gozi-consumer-app/src/food/screens/FoodCartView.tsx'), 'utf8');
+  assert.match(foodCart, /placeFoodOrders/);
 });
 
 test('Admin, Shop, and Rider apps all integrate Food Delivery without replacing Grocery', () => {

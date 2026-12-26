@@ -305,10 +305,14 @@ test('v1.1.0 release uses jsDelivr CDN manifest, chunk-skip fast path, expo-imag
   assert.match(shopApp, /from 'expo-image'/);
   assert.match(shopApp, /resolveProductPrimaryImage/);
 
-  for (const app of ['gozi-consumer-app', 'gozi-shop-app', 'gozi-rider-app']) {
+  for (const [app, ver, code] of [
+    ['gozi-consumer-app', '1.2.0', 4],
+    ['gozi-shop-app', '1.1.0', 3],
+    ['gozi-rider-app', '1.1.0', 3],
+  ]) {
     const aj = JSON.parse(fs.readFileSync(path.join(SCRATCH_ROOT, app, 'app.json'), 'utf8'));
-    assert.equal(aj.expo.version, '1.1.0', `${app} version mismatch`);
-    assert.equal(aj.expo.android.versionCode, 3, `${app} versionCode mismatch`);
+    assert.equal(aj.expo.version, ver, `${app} version mismatch`);
+    assert.equal(aj.expo.android.versionCode, code, `${app} versionCode mismatch`);
   }
 });
 

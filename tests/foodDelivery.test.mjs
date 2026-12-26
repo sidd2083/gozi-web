@@ -120,16 +120,28 @@ test('Dedicated Gozi Food v3 uses 1-read discovery, 1-read complete menus, lazy 
 
   const foodHome = fs.readFileSync(path.join(SCRATCH_ROOT, 'gozi-consumer-app/src/food/screens/FoodHomeView.tsx'), 'utf8');
   assert.match(foodHome, /cachePolicy="memory-disk"/);
-  assert.match(foodHome, /priority="high"/);
+  assert.match(foodHome, /priority=\{.*'high'/);
   assert.match(foodHome, /Recommended for You/);
   assert.match(foodHome, /Popular Now/);
   assert.match(foodHome, /Explore by Category/);
   assert.match(foodHome, /Featured Restaurants/);
+  assert.match(foodHome, /Top-Rated Kitchens/);
+  assert.match(foodHome, /Quick Bites Under Rs\. 250/);
+  assert.match(foodHome, /Show Grocery/);
   assert.match(foodHome, /onChangeMode\('restaurants'\)/);
   assert.match(foodHome, /onChangeDietPref/);
   assert.match(foodHome, /colors\.brandGreen/);
   assert.match(foodHome, /logoUrl/);
   assert.match(foodHome, /coverImageUrl/);
+
+  const foodNav = fs.readFileSync(path.join(SCRATCH_ROOT, 'gozi-consumer-app/src/food/FoodBottomNav.tsx'), 'utf8');
+  assert.match(foodNav, /ShoppingBasket/);
+  assert.match(foodNav, /Show Grocery/);
+
+  const overlay = fs.readFileSync(path.join(SCRATCH_ROOT, 'gozi-consumer-app/src/components/ModeSwitchOverlay.tsx'), 'utf8');
+  assert.match(overlay, /blinkOpacity/);
+  assert.match(overlay, /ShoppingBasket/);
+  assert.match(overlay, /UtensilsCrossed/);
 
   const foodRest = fs.readFileSync(path.join(SCRATCH_ROOT, 'gozi-consumer-app/src/food/screens/FoodRestaurantView.tsx'), 'utf8');
   assert.match(foodRest, /<FlatList/);

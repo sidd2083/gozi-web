@@ -1152,9 +1152,21 @@ export const FoodManagementModule: React.FC<FoodManagementModuleProps> = ({ ride
                         {it.isAvailable ? 'Available' : 'Unavailable'}
                       </button>
                     </td>
-                    <td className="p-3 text-right">
-                      <button onClick={() => setEditingItem(it)} className="p-1.5 rounded-lg bg-gray-100">
+                    <td className="p-3 text-right space-x-1 whitespace-nowrap">
+                      <button onClick={() => setEditingItem(it)} className="p-1.5 rounded-lg bg-gray-100" title="Edit item">
                         <Edit3 size={12} />
+                      </button>
+                      <button
+                        onClick={async () => {
+                          if (!window.confirm(`Remove "${it.name}" from menu?`)) return;
+                          await deleteDoc(doc(db, 'foodItems', it.id));
+                          await rebuildFoodMeta();
+                          showToast('ok', `Deleted ${it.name} and updated live Food cache.`);
+                        }}
+                        className="p-1.5 rounded-lg bg-red-50 text-red-600"
+                        title="Delete item"
+                      >
+                        <XCircle size={12} />
                       </button>
                     </td>
                   </tr>
@@ -1396,12 +1408,30 @@ export const FoodManagementModule: React.FC<FoodManagementModuleProps> = ({ ride
               Paste normalized JSON exported from <code>Gozi_Food_Delivery_Master_Catalogue.xlsx</code> (Import Structure sheet). Existing restaurants and duplicate dishes are never overwritten.
             </p>
           </div>
-          <input
-            value={importFileName}
-            onChange={(e) => setImportFileName(e.target.value)}
-            className="px-3 py-2 border rounded-xl text-xs w-full max-w-sm"
-            placeholder="Source filename"
-          />
+          <div className="flex flex-wrap items-center gap-3">
+            <input
+              value={importFileName}
+              onChange={(e) => setImportFileName(e.target.value)}
+              className="px-3 py-2 border rounded-xl text-xs w-full max-w-sm"
+              placeholder="Source filename"
+            />
+            <label className="px-3 py-2 rounded-xl border border-gray-300 bg-gray-50 hover:bg-gray-100 text-xs font-bold cursor-pointer">
+              Load .json File
+              <input
+                type="file"
+                accept=".json,application/json"
+                className="hidden"
+                onChange={(e) => {
+                  const f = e.target.files?.[0];
+                  if (!f) return;
+                  setImportFileName(f.name);
+                  const reader = new FileReader();
+                  reader.onload = () => setImportText(String(reader.result || ''));
+                  reader.readAsText(f);
+                }}
+              />
+            </label>
+          </div>
           <textarea
             value={importText}
             onChange={(e) => setImportText(e.target.value)}

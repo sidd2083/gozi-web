@@ -251,7 +251,7 @@ test('Performance invariants: persisted push tokens, debounced search & stock, z
   );
   assert.match(shopApp, /shopStock\.\$\{pid\}/);
   assert.match(shopApp, /@gozi_shop_saved_push_tok_v1_/);
-  assert.match(shopApp, /@gozi_shop_cfg_checked_at_v1/);
+  assert.match(shopApp, /@gozi_shop_cfg_checked_at_v2/);
 
   const shopSvc = fs.readFileSync(
     path.join(SCRATCH_ROOT, 'gozi-shop-app/src/services/shopAppService.ts'),
@@ -265,6 +265,51 @@ test('Performance invariants: persisted push tokens, debounced search & stock, z
   );
   assert.match(riderApp, /@gozi_rider_saved_push_tok_v1_/);
   assert.match(riderApp, /isMapVisible=/);
+});
+
+// 11. Verify v1.1.0 CDN image pipeline + native expo-image caching + versionCode 3
+test('v1.1.0 release uses jsDelivr CDN manifest, chunk-skip fast path, expo-image memory-disk, and versionCode 3', () => {
+  const catalogFiles = fs
+    .readdirSync(path.join(WEB_ROOT, 'public/catalog'))
+    .filter((f) => f.endsWith('.webp'));
+  const expectedCats = catalogFiles.filter((f) => f.startsWith('cat_')).map((f) => f.slice(4, -5));
+  const expectedProds = catalogFiles.filter((f) => f.startsWith('prod_')).map((f) => f.slice(5, -5));
+
+  for (const app of ['gozi-consumer-app', 'gozi-shop-app']) {
+    const manifest = fs.readFileSync(
+      path.join(SCRATCH_ROOT, app, 'src/constants/catalogCdn.ts'),
+      'utf8'
+    );
+    assert.match(manifest, /cdn\.jsdelivr\.net\/gh\/sidd2083\/gozi-web@main\/public\/catalog/);
+    for (const id of expectedCats) assert.ok(manifest.includes(`'${id}'`), `${app} missing cat ${id}`);
+    for (const id of expectedProds) assert.ok(manifest.includes(`'${id}'`), `${app} missing prod ${id}`);
+  }
+
+  const dataService = fs.readFileSync(
+    path.join(SCRATCH_ROOT, 'gozi-consumer-app/src/services/dataService.ts'),
+    'utf8'
+  );
+  assert.match(dataService, /from 'expo-image'/);
+  assert.match(dataService, /needsChunkFallback/);
+  assert.match(dataService, /@gozii_catalog_meta_v5/);
+  assert.match(dataService, /Image\.prefetch\(candidates, 'memory-disk'\)/);
+
+  const catCard = fs.readFileSync(
+    path.join(SCRATCH_ROOT, 'gozi-consumer-app/src/components/CategoryCard.tsx'),
+    'utf8'
+  );
+  assert.match(catCard, /from 'expo-image'/);
+  assert.match(catCard, /cachePolicy="memory-disk"/);
+
+  const shopApp = fs.readFileSync(path.join(SCRATCH_ROOT, 'gozi-shop-app/App.tsx'), 'utf8');
+  assert.match(shopApp, /from 'expo-image'/);
+  assert.match(shopApp, /resolveProductPrimaryImage/);
+
+  for (const app of ['gozi-consumer-app', 'gozi-shop-app', 'gozi-rider-app']) {
+    const aj = JSON.parse(fs.readFileSync(path.join(SCRATCH_ROOT, app, 'app.json'), 'utf8'));
+    assert.equal(aj.expo.version, '1.1.0', `${app} version mismatch`);
+    assert.equal(aj.expo.android.versionCode, 3, `${app} versionCode mismatch`);
+  }
 });
 
 console.log(`\nRelease readiness tests passed: ${passed}`);

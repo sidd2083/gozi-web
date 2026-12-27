@@ -2,10 +2,12 @@ import {
   collection,
   doc,
   getDocs,
+  increment,
   limit,
   query,
   runTransaction,
   serverTimestamp,
+  updateDoc,
   where,
 } from 'firebase/firestore';
 import { db } from '@/lib/firebase';
@@ -422,6 +424,7 @@ export async function markOrderDeliveredTx(
   actorEmail = 'admin'
 ): Promise<void> {
   let freedRiderId: string | null = null;
+  let deliveredSoldItems: Array<{ productId: string; qty: number; revenue: number }> = [];
   const [subsSnap, assignSnap] = await Promise.all([
     getDocs(query(collection(db, 'subOrders'), where('parentOrderId', '==', orderId))),
     getDocs(query(collection(db, 'riderAssignments'), where('orderId', '==', orderId))),
@@ -722,7 +725,33 @@ export async function markOrderDeliveredTx(
       targetId: orderId,
       details: `Marked #${order.orderNumber} delivered (Rs. ${grandTotal})`,
     });
+
+    deliveredSoldItems = (order.items || [])
+      .filter((it) => it?.productId && (Number(it.qty) || 0) > 0)
+      .map((it) => ({
+        productId: it.productId,
+        qty: Math.max(1, Number(it.qty) || 1),
+        revenue: Math.max(0, (Number(it.price) || 0) * (Number(it.qty) || 1)),
+      }));
   });
+
+  // Update product totalSold & totalRevenue outside tx to avoid hot-doc contention
+  if (deliveredSoldItems.length > 0) {
+    const agg = new Map<string, { qty: number; revenue: number }>();
+    for (const it of deliveredSoldItems) {
+      const prev = agg.get(it.productId) || { qty: 0, revenue: 0 };
+      agg.set(it.productId, { qty: prev.qty + it.qty, revenue: prev.revenue + it.revenue });
+    }
+    await Promise.all(
+      Array.from(agg.entries()).map(([pid, s]) =>
+        updateDoc(doc(db, 'products', pid), {
+          totalSold: increment(s.qty),
+          totalRevenue: increment(s.revenue),
+          updatedAt: new Date().toISOString(),
+        }).catch(() => {})
+      )
+    );
+  }
 
   if (freedRiderId) {
     try {

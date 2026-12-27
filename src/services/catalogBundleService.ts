@@ -155,6 +155,7 @@ export async function publishCatalogBundleOnly(opts?: { bumpVersion?: boolean })
           isCombo: Boolean(raw.isCombo),
           isFrozen: Boolean(raw.isFrozen),
           feedPriority: Number(raw.feedPriority ?? 50),
+          totalSold: Number(raw.totalSold) || 0,
           storeId: raw.storeId || 'store-central',
         } as unknown as Product;
       })

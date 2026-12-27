@@ -37,6 +37,7 @@ import { StoreSection, Category, Product } from '@/types';
 import { uploadImageDirect } from '@/services/uploadService';
 import { seedDefaultGoziCatalog } from '@/services/catalogSeeder';
 import { bumpCatalogVersionAndPublishBundle, publishCatalogBundleOnly } from '@/services/catalogBundleService';
+import { HomeShelvesEditor } from '@/components/admin/HomeShelvesEditor';
 
 interface SectionsModuleProps {
   onSelectCategory?: (category: Category) => void;
@@ -47,8 +48,8 @@ export const SectionsModule: React.FC<SectionsModuleProps> = () => {
   const [sections, setSections] = useState<StoreSection[]>([]);
   const [categories, setCategories] = useState<Category[]>([]);
   
-  // Tab view: 'sections' (Level 1 storefront reorder) | 'all_categories' (Full catalog image manager)
-  const [activeTab, setActiveTab] = useState<'sections' | 'all_categories'>('all_categories');
+  // Tab view: 'sections' (Level 1 storefront reorder) | 'all_categories' (Full catalog image manager) | 'home_shelves' (Editable horizontal shelves)
+  const [activeTab, setActiveTab] = useState<'sections' | 'all_categories' | 'home_shelves'>('all_categories');
 
   // Drill-down levels within sections tab: 'sections' | 'section_detail'
   const [currentLevel, setCurrentLevel] = useState<'sections' | 'section_detail'>('sections');
@@ -391,7 +392,23 @@ export const SectionsModule: React.FC<SectionsModuleProps> = () => {
           <Layers size={15} />
           <span>Storefront Sections ({sections.length})</span>
         </button>
+
+        <button
+          onClick={() => setActiveTab('home_shelves')}
+          className={`px-4 py-2 rounded-xl text-xs font-black flex items-center gap-2 transition ${
+            activeTab === 'home_shelves'
+              ? 'bg-emerald-600 text-white shadow-sm'
+              : 'text-gray-600 hover:bg-gray-100'
+          }`}
+        >
+          <FolderTree size={15} />
+          <span>Home Shelves</span>
+        </button>
       </div>
+
+      {activeTab === 'home_shelves' && (
+        <HomeShelvesEditor categories={categories} />
+      )}
 
       {/* ------------------------------------------------------------- */}
       {/* TAB 1: ALL CATEGORIES & DIRECT IMAGE UPLOADER TABLE           */}

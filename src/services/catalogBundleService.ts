@@ -1,6 +1,6 @@
 import { collection, deleteDoc, doc, getDoc, getDocs, setDoc, updateDoc } from 'firebase/firestore';
 import { db } from '@/lib/firebase';
-import { Product, StoreSection } from '@/types';
+import { HomeShelf, Product, StoreSection } from '@/types';
 
 const MAX_CHUNK_JSON_BYTES = 700_000;
 
@@ -32,12 +32,13 @@ export async function bumpCatalogVersionAndPublishBundle(): Promise<void> {
 export async function publishCatalogBundleOnly(opts?: { bumpVersion?: boolean }): Promise<void> {
   const bumpVersion = opts?.bumpVersion ?? false;
   try {
-    const [cfgSnap, metaSnap, secsSnap, catsSnap, prodsSnap] = await Promise.all([
+    const [cfgSnap, metaSnap, secsSnap, catsSnap, prodsSnap, shelvesSnap] = await Promise.all([
       getDoc(doc(db, 'settings', 'appConfig')),
       getDoc(doc(db, 'settings', 'catalogMeta')).catch(() => null),
       getDocs(collection(db, 'sections')),
       getDocs(collection(db, 'categories')),
       getDocs(collection(db, 'products')),
+      getDoc(doc(db, 'settings', 'homeShelves')).catch(() => null),
     ]);
 
     const currentCfgVer = Number(cfgSnap.data()?.catalogVersion || 0);
@@ -223,6 +224,24 @@ export async function publishCatalogBundleOnly(opts?: { bumpVersion?: boolean })
       );
     }
 
+    const rawShelves = shelvesSnap?.exists() ? (shelvesSnap.data() as any)?.shelves : null;
+    const homeShelves: HomeShelf[] = Array.isArray(rawShelves)
+      ? rawShelves
+          .filter((s: any) => s && typeof s.id === 'string' && typeof s.title === 'string')
+          .map((s: any, idx: number) => ({
+            id: String(s.id),
+            title: String(s.title).trim(),
+            subtitle: typeof s.subtitle === 'string' ? s.subtitle.trim() : '',
+            linkedCategoryId: typeof s.linkedCategoryId === 'string' ? s.linkedCategoryId : '',
+            productIds: Array.isArray(s.productIds)
+              ? s.productIds.filter((pid: any) => typeof pid === 'string' && pid.trim().length > 0)
+              : [],
+            displayOrder: Number.isFinite(Number(s.displayOrder)) ? Number(s.displayOrder) : idx + 1,
+            isActive: s.isActive !== false,
+          }))
+          .sort((a, b) => a.displayOrder - b.displayOrder)
+      : [];
+
     // Step 2: Write catalogMeta with matching version & chunkHashes
     const metaPayload = {
       catalogVersion: version,
@@ -230,6 +249,7 @@ export async function publishCatalogBundleOnly(opts?: { bumpVersion?: boolean })
       chunkHashes,
       sections,
       categories,
+      homeShelves,
       products,
       updatedAt: nowIso,
     };

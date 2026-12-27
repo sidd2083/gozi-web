@@ -234,6 +234,16 @@ export interface StoreSection {
   iconName?: string;
 }
 
+export interface HomeShelf {
+  id: string;
+  title: string;
+  subtitle?: string;
+  linkedCategoryId?: string;
+  productIds: string[];
+  displayOrder: number;
+  isActive: boolean;
+}
+
 export interface Category {
   id: string;
   name: string;

@@ -1,23 +1,35 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { verifyFirebaseIdToken } from '@/lib/serverAuth';
+import { checkRateLimit, getClientIp } from '@/lib/rateLimit';
 
 const EXPO_PUSH_ENDPOINT = 'https://api.expo.dev/v2/push/send';
 const RECENT_EVENT_IDS = new Map<string, number>();
 const EVENT_DEDUPE_TTL_MS = 10 * 60 * 1000;
+const MAX_BODY_BYTES = 128 * 1024;
+const MAX_MESSAGES_PER_REQUEST = 100;
+
+const ALLOWED_CHANNELS = new Set([
+  'default',
+  'gozi_shop_orders_alarm_v3',
+  'gozi_rider_orders_alarm_v3',
+  'gozi_shop_orders_alarm_v2',
+  'gozi_rider_orders_alarm_v2',
+  'gozi_shop_orders_loud',
+  'gozi_rider_orders_loud',
+  'gozi_customer_orders_v3',
+]);
 
 function claimServerEventId(eventId: unknown): boolean {
   if (typeof eventId !== 'string' || !eventId.trim()) return true;
   const now = Date.now();
-  // Prune occasionally to keep memory bounded
   if (RECENT_EVENT_IDS.size > 2000) {
     for (const [k, ts] of RECENT_EVENT_IDS.entries()) {
       if (now - ts > EVENT_DEDUPE_TTL_MS) RECENT_EVENT_IDS.delete(k);
     }
   }
-  const key = eventId.trim();
+  const key = eventId.trim().slice(0, 180);
   const prev = RECENT_EVENT_IDS.get(key);
-  if (prev && now - prev < EVENT_DEDUPE_TTL_MS) {
-    return false;
-  }
+  if (prev && now - prev < EVENT_DEDUPE_TTL_MS) return false;
   RECENT_EVENT_IDS.set(key, now);
   return true;
 }
@@ -79,14 +91,81 @@ function collectTickets(
 
 export async function POST(req: NextRequest) {
   try {
-    const body = await req.json();
+    // 1. Rate limiting per client IP (prevents push spamming / cost abuse)
+    const ip = getClientIp(req.headers);
+    const rl = checkRateLimit(`push:${ip}`, 60, 60_000);
+    if (!rl.allowed) {
+      return NextResponse.json(
+        { ok: false, error: 'Too many push requests. Please retry shortly.' },
+        { status: 429, headers: { 'Retry-After': String(rl.retryAfterSec) } }
+      );
+    }
+
+    // 2. Authenticate caller with verified Firebase ID token (Admin, Shop, Rider, or Restaurant)
+    const caller = await verifyFirebaseIdToken(req.headers.get('authorization'));
+    if (!caller) {
+      return NextResponse.json(
+        { ok: false, error: 'Authentication required.' },
+        { status: 401 }
+      );
+    }
+
+    // 3. Enforce request body size limit before parsing
+    const contentLen = Number(req.headers.get('content-length') || 0);
+    if (contentLen > MAX_BODY_BYTES) {
+      return NextResponse.json(
+        { ok: false, error: 'Payload too large.' },
+        { status: 413 }
+      );
+    }
+
+    const rawText = await req.text();
+    if (rawText.length > MAX_BODY_BYTES) {
+      return NextResponse.json(
+        { ok: false, error: 'Payload too large.' },
+        { status: 413 }
+      );
+    }
+
+    const body = JSON.parse(rawText);
     const messages = Array.isArray(body?.messages) ? body.messages : [];
-    const valid = messages.filter(
-      (m: any) =>
-        typeof m?.to === 'string' &&
-        (m.to.startsWith('ExponentPushToken[') || m.to.startsWith('ExpoPushToken[')) &&
-        claimServerEventId(m?.data?.eventId)
-    );
+    if (messages.length === 0) {
+      return NextResponse.json({ ok: true, sent: 0, skippedDuplicates: 0, errors: [] });
+    }
+    if (messages.length > MAX_MESSAGES_PER_REQUEST) {
+      return NextResponse.json(
+        { ok: false, error: `Maximum ${MAX_MESSAGES_PER_REQUEST} messages per request.` },
+        { status: 400 }
+      );
+    }
+
+    // 4. Validate & sanitize every message field strictly (never forward arbitrary untrusted props)
+    const valid = messages
+      .filter(
+        (m: any) =>
+          typeof m?.to === 'string' &&
+          m.to.length <= 200 &&
+          (m.to.startsWith('ExponentPushToken[') || m.to.startsWith('ExpoPushToken[')) &&
+          claimServerEventId(m?.data?.eventId)
+      )
+      .map((m: any) => {
+        const channelId =
+          typeof m.channelId === 'string' && ALLOWED_CHANNELS.has(m.channelId)
+            ? m.channelId
+            : 'default';
+        return {
+          to: m.to.trim(),
+          title: typeof m.title === 'string' ? m.title.slice(0, 140) : 'Gozi',
+          body: typeof m.body === 'string' ? m.body.slice(0, 500) : '',
+          sound: m.sound === 'order_alarm.wav' ? 'order_alarm.wav' : 'default',
+          priority: m.priority === 'normal' ? 'normal' : 'high',
+          ttl: Math.min(3600, Math.max(10, Number(m.ttl) || 120)),
+          channelId,
+          _displayInForeground: true,
+          _contentAvailable: true,
+          ...(m.data && typeof m.data === 'object' ? { data: m.data } : {}),
+        };
+      });
 
     const skippedDuplicates = messages.length - valid.length;
     if (valid.length === 0) {
@@ -100,9 +179,6 @@ export async function POST(req: NextRequest) {
       const chunk = valid.slice(i, i + 100);
       const { res, json } = await sendChunkToExpo(chunk);
 
-      // Expo rejects batches containing tokens from multiple Expo projects
-      // (e.g. Gozi Rider + Gozi Shop + Gozi Consumer together) with HTTP 400
-      // PUSH_TOO_MANY_EXPERIENCE_IDS. Split into parallel single-message calls.
       const isMixedExperienceIds =
         res.status === 400 &&
         chunk.length > 1 &&
@@ -122,7 +198,7 @@ export async function POST(req: NextRequest) {
               errors
             );
           } else {
-            errors.push(outcome.reason?.message || 'Single push dispatch error');
+            errors.push('Single push dispatch error');
           }
         }
       } else {
@@ -130,10 +206,10 @@ export async function POST(req: NextRequest) {
       }
     }
 
-    return NextResponse.json({ ok: errors.length === 0, sent, errors });
-  } catch (err: any) {
+    return NextResponse.json({ ok: errors.length === 0, sent, skippedDuplicates, errors });
+  } catch {
     return NextResponse.json(
-      { ok: false, error: err?.message || 'Push send failed' },
+      { ok: false, error: 'Push send failed.' },
       { status: 500 }
     );
   }

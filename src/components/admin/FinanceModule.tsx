@@ -23,6 +23,7 @@ import {
   updateDoc,
 } from 'firebase/firestore';
 import { auth, db } from '@/lib/firebase';
+import { trackedQuery } from '@/lib/perfMonitor';
 import { formatRs, toSafeNumber } from '@/lib/numberUtils';
 import { verifyCashDepositTx } from '@/services/riderOpsService';
 import {
@@ -76,12 +77,12 @@ export const FinanceModule: React.FC<FinanceModuleProps> = ({ riders: ridersProp
     setLoadingFinance(true);
     try {
       const [shSnap, slSnap, rflSnap, rclSnap, subSnap, rSnap] = await Promise.all([
-        getDocs(query(collection(db, 'shops'), limit(100))),
-        getDocs(query(collection(db, 'shopLedger'), orderBy('createdAt', 'desc'), limit(120))),
-        getDocs(query(collection(db, 'riderFinancialLedger'), orderBy('createdAt', 'desc'), limit(120))),
-        getDocs(query(collection(db, 'riderCashLedger'), orderBy('createdAt', 'desc'), limit(120))),
-        getDocs(query(collection(db, 'subOrders'), orderBy('createdAt', 'desc'), limit(150))),
-        ridersProp ? Promise.resolve(null) : getDocs(query(collection(db, 'riders'), limit(100))),
+        trackedQuery('finance:shops', () => getDocs(query(collection(db, 'shops'), limit(100))), (s) => s.size),
+        trackedQuery('finance:shopLedger', () => getDocs(query(collection(db, 'shopLedger'), orderBy('createdAt', 'desc'), limit(120))), (s) => s.size),
+        trackedQuery('finance:riderFinLedger', () => getDocs(query(collection(db, 'riderFinancialLedger'), orderBy('createdAt', 'desc'), limit(120))), (s) => s.size),
+        trackedQuery('finance:riderCashLedger', () => getDocs(query(collection(db, 'riderCashLedger'), orderBy('createdAt', 'desc'), limit(120))), (s) => s.size),
+        trackedQuery('finance:subOrders', () => getDocs(query(collection(db, 'subOrders'), orderBy('createdAt', 'desc'), limit(150))), (s) => s.size),
+        ridersProp ? Promise.resolve(null) : trackedQuery('finance:riders', () => getDocs(query(collection(db, 'riders'), limit(100))), (s) => s.size),
       ]);
       setShops(shSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Shop, 'id'>) })));
       if (rSnap) {

@@ -19,6 +19,7 @@ import {
   collection,
   doc,
   getDoc,
+  getDocs,
   limit,
   onSnapshot,
   orderBy,
@@ -28,7 +29,7 @@ import {
 } from 'firebase/firestore';
 import { db } from '@/lib/firebase';
 import { evaluateShopAvailability } from '@/lib/orderStateMachine';
-import { publishCatalogBundleOnly } from '@/services/catalogBundleService';
+import { trackedQuery, recordRead } from '@/lib/perfMonitor';
 import { AppConfig, AuditLogEntry, DailyAnalytics, Order, Shop, SubOrder } from '@/types';
 
 interface OverviewModuleProps {
@@ -61,18 +62,9 @@ export const OverviewModule: React.FC<OverviewModuleProps> = ({
 
   useEffect(() => {
     const unsub = onSnapshot(doc(db, 'settings', 'appConfig'), (snap) => {
+      recordRead('overview:appConfig', 1);
       if (snap.exists()) {
-        const cfg = snap.data() as AppConfig;
-        setAppConfig(cfg);
-        // Ensure 1-read catalogBundle exists for mobile apps
-        getDoc(doc(db, 'settings', 'catalogBundle'))
-          .then((bundleSnap) => {
-            const bVer = Number(bundleSnap.data()?.catalogVersion || 0);
-            if (!bundleSnap.exists() || bVer !== Number(cfg.catalogVersion || 1)) {
-              void publishCatalogBundleOnly();
-            }
-          })
-          .catch(() => {});
+        setAppConfig(snap.data() as AppConfig);
       } else {
         const initialConfig: AppConfig = {
           deliveryFee: 30,
@@ -89,37 +81,40 @@ export const OverviewModule: React.FC<OverviewModuleProps> = ({
     return () => unsub();
   }, []);
 
+  // Bounded one-shot KPI snapshot instead of 5 permanent unbounded live listeners
   useEffect(() => {
     const today = new Date().toISOString().split('T')[0];
-    const unsubDaily = onSnapshot(doc(db, 'analytics', `daily_${today}`), (snap) => {
-      if (snap.exists()) {
-        setAnalytics(snap.data() as DailyAnalytics);
-      }
-    });
-    const unsubShops = onSnapshot(collection(db, 'shops'), (snap) => {
-      setShops(snap.docs.map((d) => ({ id: d.id, ...(d.data() as any) } as Shop)));
-    });
-    const unsubOrders = onSnapshot(
-      query(collection(db, 'orders'), orderBy('createdAt', 'desc'), limit(60)),
-      (snap) => {
-        setRecentOrders(snap.docs.map((d) => ({ id: d.id, ...(d.data() as any) } as Order)));
-      }
-    );
-    const unsubSubs = onSnapshot(collection(db, 'subOrders'), (snap) => {
-      setSubOrders(snap.docs.map((d) => ({ id: d.id, ...(d.data() as any) } as SubOrder)));
-    });
-    const unsubLogs = onSnapshot(
-      query(collection(db, 'auditLogs'), orderBy('createdAt', 'desc'), limit(12)),
-      (snap) => {
-        setAuditLogs(snap.docs.map((d) => ({ id: d.id, ...(d.data() as any) } as AuditLogEntry)));
-      }
-    );
+    let active = true;
+    void Promise.all([
+      trackedQuery('overview:daily', () => getDoc(doc(db, 'analytics', `daily_${today}`)), () => 1),
+      trackedQuery('overview:shops', () => getDocs(query(collection(db, 'shops'), limit(100))), (s) => s.size),
+      trackedQuery(
+        'overview:orders',
+        () => getDocs(query(collection(db, 'orders'), orderBy('createdAt', 'desc'), limit(40))),
+        (s) => s.size
+      ),
+      trackedQuery(
+        'overview:subOrders',
+        () => getDocs(query(collection(db, 'subOrders'), orderBy('createdAt', 'desc'), limit(80))),
+        (s) => s.size
+      ),
+      trackedQuery(
+        'overview:auditLogs',
+        () => getDocs(query(collection(db, 'auditLogs'), orderBy('createdAt', 'desc'), limit(12))),
+        (s) => s.size
+      ),
+    ])
+      .then(([dailySnap, shopsSnap, ordSnap, subSnap, logSnap]) => {
+        if (!active) return;
+        if (dailySnap.exists()) setAnalytics(dailySnap.data() as DailyAnalytics);
+        setShops(shopsSnap.docs.map((d) => ({ id: d.id, ...(d.data() as any) } as Shop)));
+        setRecentOrders(ordSnap.docs.map((d) => ({ id: d.id, ...(d.data() as any) } as Order)));
+        setSubOrders(subSnap.docs.map((d) => ({ id: d.id, ...(d.data() as any) } as SubOrder)));
+        setAuditLogs(logSnap.docs.map((d) => ({ id: d.id, ...(d.data() as any) } as AuditLogEntry)));
+      })
+      .catch(() => {});
     return () => {
-      unsubDaily();
-      unsubShops();
-      unsubOrders();
-      unsubSubs();
-      unsubLogs();
+      active = false;
     };
   }, []);
 

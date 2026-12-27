@@ -5,54 +5,88 @@ import { Calendar, CheckCircle2, Store, Bike } from 'lucide-react';
 import {
   collection,
   doc,
+  getDocs,
   increment,
-  onSnapshot,
+  limit,
+  orderBy,
   query,
   updateDoc,
   where,
 } from 'firebase/firestore';
 import { auth, db } from '@/lib/firebase';
+import { trackedQuery } from '@/lib/perfMonitor';
 import { todayDateString } from '@/services/riderOpsService';
 import { Rider, RiderFinancialLedgerEntry, Shop, SubOrder } from '@/types';
 
-export const DailySettlementPanel: React.FC = () => {
+interface DailySettlementPanelProps {
+  ridersProp?: Rider[];
+}
+
+export const DailySettlementPanel: React.FC<DailySettlementPanelProps> = ({ ridersProp }) => {
   const [selectedDate, setSelectedDate] = useState(todayDateString());
   const [shops, setShops] = useState<Shop[]>([]);
-  const [riders, setRiders] = useState<Rider[]>([]);
+  const [localRiders, setLocalRiders] = useState<Rider[]>([]);
+  const riders = ridersProp ?? localRiders;
   const [daySubOrders, setDaySubOrders] = useState<SubOrder[]>([]);
   const [dayRiderLedger, setDayRiderLedger] = useState<RiderFinancialLedgerEntry[]>([]);
   const [msg, setMsg] = useState('');
 
+  // Bounded one-shot reads instead of 4 permanent unbounded live listeners!
   useEffect(() => {
-    const u1 = onSnapshot(collection(db, 'shops'), (s) =>
-      setShops(s.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Shop, 'id'>) })))
-    );
-    const u2 = onSnapshot(collection(db, 'riders'), (s) =>
-      setRiders(s.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Rider, 'id'>) })))
-    );
+    let active = true;
+    void Promise.all([
+      trackedQuery('settlement:shops', () => getDocs(query(collection(db, 'shops'), limit(100))), (s) => s.size),
+      ridersProp
+        ? Promise.resolve(null)
+        : trackedQuery('settlement:riders', () => getDocs(query(collection(db, 'riders'), limit(100))), (s) => s.size),
+    ])
+      .then(([shSnap, rSnap]) => {
+        if (!active) return;
+        setShops(shSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Shop, 'id'>) })));
+        if (rSnap) setLocalRiders(rSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Rider, 'id'>) })));
+      })
+      .catch(() => {});
     return () => {
-      u1();
-      u2();
+      active = false;
     };
-  }, []);
+  }, [ridersProp]);
 
   useEffect(() => {
-    const u3 = onSnapshot(
-      query(collection(db, 'subOrders'), where('status', '==', 'DELIVERED')),
-      (s) => {
-        const all = s.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<SubOrder, 'id'>) }));
+    let active = true;
+    void Promise.all([
+      trackedQuery(
+        'settlement:subOrders',
+        () =>
+          getDocs(
+            query(
+              collection(db, 'subOrders'),
+              where('status', '==', 'DELIVERED'),
+              orderBy('createdAt', 'desc'),
+              limit(200)
+            )
+          ),
+        (s) => s.size
+      ),
+      trackedQuery(
+        'settlement:riderLedger',
+        () =>
+          getDocs(
+            query(collection(db, 'riderFinancialLedger'), where('date', '==', selectedDate), limit(150))
+          ),
+        (s) => s.size
+      ),
+    ])
+      .then(([subSnap, ledSnap]) => {
+        if (!active) return;
+        const all = subSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<SubOrder, 'id'>) }));
         setDaySubOrders(
           all.filter((sub) => (sub.deliveredAt || sub.updatedAt || '').startsWith(selectedDate))
         );
-      }
-    );
-    const u4 = onSnapshot(
-      query(collection(db, 'riderFinancialLedger'), where('date', '==', selectedDate)),
-      (s) => setDayRiderLedger(s.docs.map((d) => d.data() as RiderFinancialLedgerEntry))
-    );
+        setDayRiderLedger(ledSnap.docs.map((d) => d.data() as RiderFinancialLedgerEntry));
+      })
+      .catch(() => {});
     return () => {
-      u3();
-      u4();
+      active = false;
     };
   }, [selectedDate]);
 

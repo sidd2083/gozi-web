@@ -63,11 +63,11 @@ export const RiderSlotsAndOvertimePanel: React.FC = () => {
 
   useEffect(() => {
     const unsub1 = onSnapshot(
-      query(collection(db, 'riderSlots'), orderBy('date', 'desc'), limit(30)),
+      query(collection(db, 'riderSlots'), orderBy('date', 'desc'), limit(20)),
       (snap) => setSlots(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<RiderSlot, 'id'>) })))
     );
     const unsub2 = onSnapshot(
-      query(collection(db, 'riderOvertimeRequests'), orderBy('createdAt', 'desc'), limit(30)),
+      query(collection(db, 'riderOvertimeRequests'), orderBy('createdAt', 'desc'), limit(20)),
       (snap) =>
         setOvertime(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<RiderOvertimeRequest, 'id'>) })))
     );
@@ -269,11 +269,11 @@ export const RiderCashAndPenaltiesPanel: React.FC = () => {
 
   useEffect(() => {
     const unsub1 = onSnapshot(
-      query(collection(db, 'riderCashLedger'), orderBy('createdAt', 'desc'), limit(40)),
+      query(collection(db, 'riderCashLedger'), orderBy('createdAt', 'desc'), limit(25)),
       (snap) => setCashEntries(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<RiderCashLedgerEntry, 'id'>) })))
     );
     const unsub2 = onSnapshot(
-      query(collection(db, 'riderPenalties'), orderBy('createdAt', 'desc'), limit(40)),
+      query(collection(db, 'riderPenalties'), orderBy('createdAt', 'desc'), limit(25)),
       (snap) => setPenalties(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<RiderPenalty, 'id'>) })))
     );
     return () => {
@@ -468,14 +468,14 @@ export const RiderLiveMapAndConfigPanel: React.FC = () => {
   };
 
   useEffect(() => {
-    const unsub1 = onSnapshot(collection(db, 'riderLocation'), (snap) =>
+    const unsub1 = onSnapshot(query(collection(db, 'riderLocation'), limit(100)), (snap) =>
       setLocations(snap.docs.map((d) => d.data() as RiderLocation))
     );
     const unsub2 = onSnapshot(
       query(collection(db, 'riderAssignments'), orderBy('createdAt', 'desc'), limit(15)),
       (snap) => setAssignments(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<RiderAssignment, 'id'>) })))
     );
-    const unsub3 = onSnapshot(collection(db, 'riderHotspots'), (snap) =>
+    const unsub3 = onSnapshot(query(collection(db, 'riderHotspots'), limit(40)), (snap) =>
       setHotspots(snap.docs.map((d) => d.data() as RiderHotspot))
     );
     const unsub4 = onSnapshot(doc(db, 'settings', 'riderConfig'), (snap) => {

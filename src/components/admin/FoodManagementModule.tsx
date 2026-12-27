@@ -41,6 +41,7 @@ import {
   where,
 } from 'firebase/firestore';
 import { db } from '@/lib/firebase';
+import { recordRead, trackedQuery } from '@/lib/perfMonitor';
 import {
   adminAssignRiderToFoodOrderTx,
   adminCancelFoodOrderTx,
@@ -165,11 +166,13 @@ export const FoodManagementModule: React.FC<FoodManagementModuleProps> = ({ ride
 
   useEffect(() => {
     const u1 = onSnapshot(collection(db, 'restaurants'), (s) => {
+      recordRead('foodMgmt:restaurants', s.size);
       const list = s.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Restaurant, 'id'>) }));
       setRestaurants(list);
       if (!selectedRestId && list[0]) setSelectedRestId(list[0].id);
     });
     const u2 = onSnapshot(collection(db, 'foodCategories'), (s) => {
+      recordRead('foodMgmt:categories', s.size);
       setCategories(
         s.docs
           .map((d) => ({ id: d.id, ...(d.data() as Omit<FoodCategory, 'id'>) }))
@@ -178,6 +181,7 @@ export const FoodManagementModule: React.FC<FoodManagementModuleProps> = ({ ride
     });
     // Live orders listener stays real-time & bounded (foodItems / ledger / importJobs load lazily!)
     const u4 = onSnapshot(query(collection(db, 'foodOrders'), limit(80)), (s) => {
+      recordRead('foodMgmt:orders', s.size);
       const list = s.docs
         .map((d) => ({ id: d.id, ...(d.data() as Omit<FoodOrder, 'id'>) }))
         .sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
@@ -200,8 +204,10 @@ export const FoodManagementModule: React.FC<FoodManagementModuleProps> = ({ ride
     }
     setLoadingMenu(true);
     try {
-      const snap = await getDocs(
-        query(collection(db, 'foodItems'), where('restaurantId', '==', restId))
+      const snap = await trackedQuery(
+        `foodMgmt:menu:${restId}`,
+        () => getDocs(query(collection(db, 'foodItems'), where('restaurantId', '==', restId))),
+        (s) => s.size
       );
       const list = snap.docs
         .map((d) => ({ id: d.id, ...(d.data() as Omit<FoodItem, 'id'>) }))

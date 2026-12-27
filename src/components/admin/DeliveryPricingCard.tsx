@@ -12,6 +12,8 @@ import {
 } from 'lucide-react';
 import { doc, getDoc, setDoc } from 'firebase/firestore';
 import { db } from '@/lib/firebase';
+import { invalidateCache } from '@/lib/cacheLayer';
+import { recordWrite, trackedQuery } from '@/lib/perfMonitor';
 import {
   calculateVerticalDeliveryPricing,
   DEFAULT_DELIVERY_PRICING,
@@ -77,6 +79,8 @@ export const DeliveryPricingCard: React.FC = () => {
         updatedAt: new Date().toISOString(),
       };
       await setDoc(doc(db, 'settings', 'deliveryPricing'), payload, { merge: true });
+      recordWrite('settings:deliveryPricing', 1);
+      invalidateCache('deliveryPricing');
       setCfg(payload);
       setSaved(true);
       setTimeout(() => setSaved(false), 3000);

@@ -5,6 +5,7 @@ import {
 } from 'firebase/auth';
 import { doc, getDoc, setDoc } from 'firebase/firestore';
 import { auth, db } from './firebase';
+import { clearAllGoziCaches } from './cacheLayer';
 
 export const PRIMARY_OWNERS = ['raghurl.2072@gmail.com', 'raghurl.202@gmail.com'];
 export const PRIMARY_OWNER_EMAIL = 'raghurl.2072@gmail.com';
@@ -115,5 +116,6 @@ export async function signInWithGoogle(): Promise<AdminAuthResult> {
  * Sign out of admin session
  */
 export async function signOutAdmin(): Promise<void> {
+  clearAllGoziCaches();
   await firebaseSignOut(auth);
 }

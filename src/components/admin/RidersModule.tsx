@@ -24,7 +24,9 @@ import {
   deleteDoc,
   doc,
   increment,
+  limit,
   onSnapshot,
+  orderBy,
   query,
   serverTimestamp,
   setDoc,
@@ -32,6 +34,7 @@ import {
   where,
 } from 'firebase/firestore';
 import { auth, db } from '@/lib/firebase';
+import { recordRead } from '@/lib/perfMonitor';
 import { getNextRiderNumber } from '@/services/counterService';
 import {
   changeRiderTypeWithAudit,
@@ -62,15 +65,18 @@ import {
 } from './RiderOpsPanels';
 
 interface RidersModuleProps {
+  ridersProp?: Rider[];
   onOnlineCountChange?: (count: number) => void;
 }
 
 type SubTab = 'fleet' | 'slots' | 'cash' | 'map';
 const DAY_LABELS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 
-export const RidersModule: React.FC<RidersModuleProps> = ({ onOnlineCountChange }) => {
+export const RidersModule: React.FC<RidersModuleProps> = ({ ridersProp, onOnlineCountChange }) => {
   const [subTab, setSubTab] = useState<SubTab>('fleet');
-  const [riders, setRiders] = useState<Rider[]>([]);
+  const [localRiders, setLocalRiders] = useState<Rider[]>([]);
+  const riders = ridersProp ?? localRiders;
+  const setRiders = setLocalRiders;
   const [selectedRider, setSelectedRider] = useState<Rider | null>(null);
   const [godViewRider, setGodViewRider] = useState<Rider | null>(null);
   const [statusBanner, setStatusBanner] = useState<string>('');
@@ -125,21 +131,27 @@ export const RidersModule: React.FC<RidersModuleProps> = ({ onOnlineCountChange 
       return;
     }
     const rid = godViewRider.id;
-    const u1 = onSnapshot(query(collection(db, 'riderAssignments'), where('riderId', '==', rid)), (s) => {
-      const list = s.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<RiderAssignment, 'id'>) }));
-      list.sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
-      setProfileAssignments(list);
-    });
-    const u2 = onSnapshot(query(collection(db, 'riderFinancialLedger'), where('riderId', '==', rid)), (s) => {
-      const list = s.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<RiderFinancialLedgerEntry, 'id'>) }));
-      list.sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
-      setProfileFinLedger(list);
-    });
-    const u3 = onSnapshot(query(collection(db, 'riderCashLedger'), where('riderId', '==', rid)), (s) => {
-      const list = s.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<RiderCashLedgerEntry, 'id'>) }));
-      list.sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
-      setProfileCashLedger(list);
-    });
+    const u1 = onSnapshot(
+      query(collection(db, 'riderAssignments'), where('riderId', '==', rid), orderBy('createdAt', 'desc'), limit(40)),
+      (s) => {
+        recordRead('riders:profileAssignments', s.size);
+        setProfileAssignments(s.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<RiderAssignment, 'id'>) })));
+      }
+    );
+    const u2 = onSnapshot(
+      query(collection(db, 'riderFinancialLedger'), where('riderId', '==', rid), orderBy('createdAt', 'desc'), limit(40)),
+      (s) => {
+        recordRead('riders:profileFinLedger', s.size);
+        setProfileFinLedger(s.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<RiderFinancialLedgerEntry, 'id'>) })));
+      }
+    );
+    const u3 = onSnapshot(
+      query(collection(db, 'riderCashLedger'), where('riderId', '==', rid), orderBy('createdAt', 'desc'), limit(40)),
+      (s) => {
+        recordRead('riders:profileCashLedger', s.size);
+        setProfileCashLedger(s.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<RiderCashLedgerEntry, 'id'>) })));
+      }
+    );
     return () => {
       u1();
       u2();
@@ -147,8 +159,15 @@ export const RidersModule: React.FC<RidersModuleProps> = ({ onOnlineCountChange 
     };
   }, [godViewRider?.id]);
 
+  // Reuse parent admin/page.tsx riders stream when passed to eliminate duplicate listener!
   useEffect(() => {
+    if (ridersProp) {
+      setGodViewRider((prev) => (prev ? ridersProp.find((r) => r.id === prev.id) || null : null));
+      onOnlineCountChange?.(ridersProp.filter((r) => r.status === 'online' || r.status === 'busy').length);
+      return;
+    }
     const unsub = onSnapshot(collection(db, 'riders'), (snap) => {
+      recordRead('riders:list', snap.size);
       const list = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Rider, 'id'>) }));
       list.sort((a, b) => (a.riderNumber || '').localeCompare(b.riderNumber || ''));
       setRiders(list);
@@ -156,7 +175,7 @@ export const RidersModule: React.FC<RidersModuleProps> = ({ onOnlineCountChange 
       onOnlineCountChange?.(list.filter((r) => r.status === 'online' || r.status === 'busy').length);
     });
     return () => unsub();
-  }, [onOnlineCountChange]);
+  }, [ridersProp, onOnlineCountChange]);
 
   const handleOpenAdd = () => {
     setEditingRider(null);

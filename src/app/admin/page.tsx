@@ -21,7 +21,8 @@ import {
   Bell,
   CalendarCheck2,
   UtensilsCrossed,
-  Tag
+  Tag,
+  Activity
 } from 'lucide-react';
 import { AdminAuthProvider, useAdminAuth } from '@/lib/AdminAuthContext';
 import { AdminLogin } from '@/components/admin/AdminLogin';
@@ -39,6 +40,8 @@ import { SettingsModule } from '@/components/admin/SettingsModule';
 import { NotificationsModule } from '@/components/admin/NotificationsModule';
 import { DailySettlementPanel } from '@/components/admin/DailySettlementPanel';
 import { PromoCodesModule } from '@/components/admin/PromoCodesModule';
+import { PerfMonitorModule } from '@/components/admin/PerfMonitorModule';
+import { setPerfApp, recordRead } from '@/lib/perfMonitor';
 import { LoadingBarProvider, useGlobalLoading } from '@/lib/loadingBar';
 import { setAudioMuted, isAudioMuted, unlockAudio } from '@/lib/soundAlert';
 import { Rider } from '@/types';
@@ -59,6 +62,7 @@ type TabId =
   | 'promos'
   | 'notifications'
   | 'history'
+  | 'perf'
   | 'settings';
 
 interface TabItem {
@@ -81,6 +85,7 @@ const TABS: TabItem[] = [
   { id: 'notifications', label: 'Push Alerts', icon: <Bell size={18} />, group: 'secondary' },
   { id: 'history', label: 'Order History', icon: <Clock size={18} />, group: 'secondary' },
   { id: 'settlement', label: 'Daily Settlement', icon: <CalendarCheck2 size={18} />, group: 'secondary' },
+  { id: 'perf', label: 'Perf & DB Monitor', icon: <Activity size={18} />, group: 'secondary' },
   { id: 'settings', label: 'Settings', icon: <Settings size={18} />, group: 'secondary' },
 ];
 
@@ -98,9 +103,11 @@ const AdminDashboard: React.FC = () => {
   const [riders, setRiders] = useState<Rider[]>([]);
   const [storeOpen, setStoreOpen] = useState(true);
 
-  // 1. Subscribe to Riders
+  // 1. Subscribe to Riders (single shared stream reused by LiveOrders, Food, Finance, Settlement, Riders!)
   useEffect(() => {
+    setPerfApp('admin');
     const unsub = onSnapshot(collection(db, 'riders'), (snap) => {
+      recordRead('admin:riders', snap.size);
       const list = snap.docs.map((d) => ({ id: d.id, ...d.data() })) as Rider[];
       setRiders(list);
       setOnlineRidersCount(list.filter((r) => r.status === 'online' && r.isActive).length);
@@ -111,18 +118,12 @@ const AdminDashboard: React.FC = () => {
   // 2. Subscribe to store settings
   useEffect(() => {
     const unsub = onSnapshot(doc(db, 'settings', 'appConfig'), (snap) => {
+      recordRead('admin:appConfig', 1);
       if (snap.exists()) {
         setStoreOpen(snap.data().isStoreOpen ?? true);
       }
     });
     return () => unsub();
-  }, []);
-
-  // Auto-seed default catalog on initial login if empty
-  useEffect(() => {
-    seedDefaultGoziCatalog(false).catch((err) =>
-      console.warn('Auto-seed check complete:', err)
-    );
   }, []);
 
   const handleToggleMute = () => {
@@ -385,13 +386,19 @@ const AdminDashboard: React.FC = () => {
 
           {activeTab === 'riders' && (
             <AdminErrorBoundary moduleName="Riders & Ledger">
-              <RidersModule onOnlineCountChange={setOnlineRidersCount} />
+              <RidersModule ridersProp={riders} onOnlineCountChange={setOnlineRidersCount} />
             </AdminErrorBoundary>
           )}
 
           {activeTab === 'settlement' && (
             <AdminErrorBoundary moduleName="Daily Settlement">
-              <DailySettlementPanel />
+              <DailySettlementPanel ridersProp={riders} />
+            </AdminErrorBoundary>
+          )}
+
+          {activeTab === 'perf' && (
+            <AdminErrorBoundary moduleName="Perf & DB Monitor">
+              <PerfMonitorModule />
             </AdminErrorBoundary>
           )}
 

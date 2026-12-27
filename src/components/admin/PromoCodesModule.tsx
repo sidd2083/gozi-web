@@ -28,6 +28,8 @@ import {
   updateDoc,
 } from 'firebase/firestore';
 import { db } from '@/lib/firebase';
+import { invalidateCache } from '@/lib/cacheLayer';
+import { recordRead, recordWrite, recordDelete, trackedQuery } from '@/lib/perfMonitor';
 import {
   isPromoExpired,
   isPromoNotStarted,
@@ -128,9 +130,9 @@ export const PromoCodesModule: React.FC = () => {
     setLoading(true);
     try {
       const [pSnap, cSnap, rSnap] = await Promise.all([
-        getDocs(query(collection(db, 'promoCodes'), limit(200))),
-        getDocs(query(collection(db, 'categories'), limit(120))),
-        getDocs(query(collection(db, 'restaurants'), limit(100))),
+        trackedQuery('promos:list', () => getDocs(query(collection(db, 'promoCodes'), limit(200))), (s) => s.size),
+        trackedQuery('promos:categories', () => getDocs(query(collection(db, 'categories'), limit(120))), (s) => s.size),
+        trackedQuery('promos:restaurants', () => getDocs(query(collection(db, 'restaurants'), limit(100))), (s) => s.size),
       ]);
       setPromos(
         pSnap.docs.map((d) => ({
@@ -332,6 +334,8 @@ export const PromoCodesModule: React.FC = () => {
         updatedAt: now,
       };
       await setDoc(doc(db, 'promoCodes', code), record, { merge: !isNew });
+      recordWrite('promos:save', 1);
+      invalidateCache('promoCodes');
       setPromos((prev) =>
         isNew ? [record, ...prev] : prev.map((p) => (p.id === code ? record : p))
       );
@@ -362,6 +366,8 @@ export const PromoCodesModule: React.FC = () => {
     if (!confirm(`Delete promo code "${p.code}" permanently?`)) return;
     try {
       await deleteDoc(doc(db, 'promoCodes', p.id));
+      recordDelete('promos:delete', 1);
+      invalidateCache('promoCodes');
       setPromos((prev) => prev.filter((x) => x.id !== p.id));
       showToast('ok', `Deleted ${p.code}.`);
     } catch (e: any) {

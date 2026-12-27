@@ -25,6 +25,7 @@ import {
 } from 'lucide-react';
 import {
   collection,
+  getDocs,
   query,
   where,
   orderBy,
@@ -34,6 +35,8 @@ import {
   updateDoc,
 } from 'firebase/firestore';
 import { db } from '@/lib/firebase';
+import { cachedFetch } from '@/lib/cacheLayer';
+import { recordRead, trackedQuery } from '@/lib/perfMonitor';
 import { Order, OrderStatus, Rider, Shop, SubOrder, Category } from '@/types';
 import { useAdminAuth } from '@/lib/AdminAuthContext';
 import { useGlobalLoading } from '@/lib/loadingBar';
@@ -278,12 +281,13 @@ export const LiveOrdersModule: React.FC<LiveOrdersModuleProps> = ({
     const q = query(
       collection(db, 'orders'),
       orderBy('createdAt', 'desc'),
-      limit(150)
+      limit(80)
     );
 
     const unsubscribe = onSnapshot(
       q,
       (snapshot) => {
+        recordRead('liveOrders:orders', snapshot.size);
         const liveOrders: Order[] = [];
         let hasNewPendingOrder = false;
 
@@ -355,22 +359,27 @@ export const LiveOrdersModule: React.FC<LiveOrdersModuleProps> = ({
     return () => unsubscribe();
   }, [onActiveCountChange]);
 
-  // 1b. Sub-orders, shops, and categories real-time listeners
+  // 1b. Bounded subOrders + shops live listeners; categories cached (L1+L2 10 min!)
   useEffect(() => {
-    const unsubSubs = onSnapshot(collection(db, 'subOrders'), (snap) => {
-      const grouped: Record<string, SubOrder[]> = {};
-      snap.docs.forEach((d) => {
-        const sub = { id: d.id, ...(d.data() as Omit<SubOrder, 'id'>) } as SubOrder;
-        if (!grouped[sub.parentOrderId]) grouped[sub.parentOrderId] = [];
-        grouped[sub.parentOrderId].push(sub);
-      });
-      Object.values(grouped).forEach((arr) =>
-        arr.sort((a, b) => (a.stopOrder || 0) - (b.stopOrder || 0))
-      );
-      setSubOrdersByParent(grouped);
-    });
+    const unsubSubs = onSnapshot(
+      query(collection(db, 'subOrders'), orderBy('createdAt', 'desc'), limit(120)),
+      (snap) => {
+        recordRead('liveOrders:subOrders', snap.size);
+        const grouped: Record<string, SubOrder[]> = {};
+        snap.docs.forEach((d) => {
+          const sub = { id: d.id, ...(d.data() as Omit<SubOrder, 'id'>) } as SubOrder;
+          if (!grouped[sub.parentOrderId]) grouped[sub.parentOrderId] = [];
+          grouped[sub.parentOrderId].push(sub);
+        });
+        Object.values(grouped).forEach((arr) =>
+          arr.sort((a, b) => (a.stopOrder || 0) - (b.stopOrder || 0))
+        );
+        setSubOrdersByParent(grouped);
+      }
+    );
 
     const unsubShops = onSnapshot(collection(db, 'shops'), (snap) => {
+      recordRead('liveOrders:shops', snap.size);
       const list = snap.docs.map((d) => ({
         id: d.id,
         ...(d.data() as Omit<Shop, 'id'>),
@@ -379,31 +388,47 @@ export const LiveOrdersModule: React.FC<LiveOrdersModuleProps> = ({
       setShops(list);
     });
 
-    const unsubCats = onSnapshot(collection(db, 'categories'), (snap) => {
-      const list = snap.docs.map((d) => ({
-        id: d.id,
-        ...(d.data() as Omit<Category, 'id'>),
-      })) as Category[];
-      list.sort((a, b) => a.name.localeCompare(b.name));
-      setCategories(list);
-    });
+    let active = true;
+    void cachedFetch(
+      'admin_categories',
+      async () => {
+        const snap = await trackedQuery(
+          'liveOrders:categories',
+          () => getDocs(collection(db, 'categories')),
+          (s) => s.size
+        );
+        const list = snap.docs.map((d) => ({
+          id: d.id,
+          ...(d.data() as Omit<Category, 'id'>),
+        })) as Category[];
+        list.sort((a, b) => a.name.localeCompare(b.name));
+        return list;
+      },
+      { ttlMs: 10 * 60 * 1000, persist: true, staleWhileRevalidate: true }
+    )
+      .then((list) => {
+        if (active) setCategories(list);
+      })
+      .catch(() => {});
 
     return () => {
+      active = false;
       unsubSubs();
       unsubShops();
-      unsubCats();
     };
   }, []);
 
-  // 2. Today's Delivered & Recent Cancelled/Failed Orders
+  // 2. Today's Delivered & Recent Cancelled/Failed Orders (bounded!)
   useEffect(() => {
     const todayStr = todayKey();
     const qDel = query(
       collection(db, 'orders'),
       where('status', '==', 'delivered'),
-      where('deliveredDate', '==', todayStr)
+      where('deliveredDate', '==', todayStr),
+      limit(60)
     );
     const unsubDel = onSnapshot(qDel, (snapshot) => {
+      recordRead('liveOrders:todayDelivered', snapshot.size);
       const deliveredList = snapshot.docs.map(
         (docSnap) => ({ id: docSnap.id, ...docSnap.data() } as Order)
       );
@@ -415,9 +440,11 @@ export const LiveOrdersModule: React.FC<LiveOrdersModuleProps> = ({
 
     const qCan = query(
       collection(db, 'orders'),
-      where('status', 'in', ['cancelled', 'failed', 'rejected'])
+      where('status', 'in', ['cancelled', 'failed', 'rejected']),
+      limit(60)
     );
     const unsubCan = onSnapshot(qCan, (snapshot) => {
+      recordRead('liveOrders:todayCancelled', snapshot.size);
       const list = snapshot.docs
         .map((docSnap) => ({ id: docSnap.id, ...docSnap.data() } as Order))
         .filter((o) => (o.updatedAt || o.createdAt || '').startsWith(todayStr));

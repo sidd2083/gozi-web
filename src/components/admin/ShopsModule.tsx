@@ -22,11 +22,14 @@ import {
 import {
   collection,
   doc,
+  getDocs,
   onSnapshot,
   setDoc,
   updateDoc,
 } from 'firebase/firestore';
 import { db } from '@/lib/firebase';
+import { cachedFetch } from '@/lib/cacheLayer';
+import { recordRead, trackedQuery } from '@/lib/perfMonitor';
 import { useGlobalLoading } from '@/lib/loadingBar';
 import { formatRs, toSafeNumber, toSafePositiveInt } from '@/lib/numberUtils';
 import { getNextShopNumber } from '@/services/counterService';
@@ -105,6 +108,7 @@ export const ShopsModule: React.FC<ShopsModuleProps> = ({
 
   useEffect(() => {
     const unsubShops = onSnapshot(collection(db, 'shops'), (snap) => {
+      recordRead('shops:list', snap.size);
       const list = snap.docs.map((d) => ({
         id: d.id,
         ...(d.data() as Omit<Shop, 'id'>),
@@ -113,28 +117,40 @@ export const ShopsModule: React.FC<ShopsModuleProps> = ({
       setShops(list);
     });
 
-    const unsubCats = onSnapshot(collection(db, 'categories'), (snap) => {
-      const list = snap.docs.map((d) => ({
-        id: d.id,
-        ...(d.data() as Omit<Category, 'id'>),
-      })) as Category[];
-      list.sort((a, b) => a.name.localeCompare(b.name));
-      setCategories(list);
-    });
-
-    const unsubProds = onSnapshot(collection(db, 'products'), (snap) => {
-      const list = snap.docs.map((d) => ({
-        id: d.id,
-        ...(d.data() as Omit<Product, 'id'>),
-      })) as Product[];
-      list.sort((a, b) => a.name.localeCompare(b.name));
-      setProducts(list);
-    });
+    // Cached L1+L2 catalog reads (5-min TTL) replace duplicate live listeners on categories & products!
+    let active = true;
+    void Promise.all([
+      cachedFetch(
+        'admin_categories',
+        async () => {
+          const snap = await trackedQuery('shops:categories', () => getDocs(collection(db, 'categories')), (s) => s.size);
+          const list = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Category, 'id'>) })) as Category[];
+          list.sort((a, b) => a.name.localeCompare(b.name));
+          return list;
+        },
+        { ttlMs: 5 * 60 * 1000, persist: true, staleWhileRevalidate: true }
+      ),
+      cachedFetch(
+        'admin_products',
+        async () => {
+          const snap = await trackedQuery('shops:products', () => getDocs(collection(db, 'products')), (s) => s.size);
+          const list = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Product, 'id'>) })) as Product[];
+          list.sort((a, b) => a.name.localeCompare(b.name));
+          return list;
+        },
+        { ttlMs: 5 * 60 * 1000, persist: false, staleWhileRevalidate: true }
+      ),
+    ])
+      .then(([cats, prods]) => {
+        if (!active) return;
+        setCategories(cats);
+        setProducts(prods);
+      })
+      .catch(() => {});
 
     return () => {
+      active = false;
       unsubShops();
-      unsubCats();
-      unsubProds();
     };
   }, []);
 

@@ -1,3 +1,5 @@
+import { auth } from '@/lib/firebase';
+
 export interface ExpoPushPayload {
   tokens: Array<string | null | undefined>;
   title: string;
@@ -53,9 +55,13 @@ export async function sendExpoPushDetailed(
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), 5000);
       try {
+        const idToken = await auth.currentUser?.getIdToken().catch(() => null);
         const res = await fetch('/api/push', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: {
+            'Content-Type': 'application/json',
+            ...(idToken ? { Authorization: `Bearer ${idToken}` } : {}),
+          },
           body: JSON.stringify({ messages }),
           signal: controller.signal,
         });

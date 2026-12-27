@@ -24,6 +24,7 @@ import {
   doc,
   onSnapshot,
   query,
+  orderBy,
   updateDoc,
   where,
   limit,
@@ -135,23 +136,22 @@ export const ShopDetailView: React.FC<ShopDetailViewProps> = ({
     const qSubs = query(
       collection(db, 'subOrders'),
       where('shopId', '==', initialShop.id),
-      limit(100)
+      orderBy('createdAt', 'desc'),
+      limit(50)
     );
     const unsubSubs = onSnapshot(qSubs, (snap) => {
       const list = snap.docs.map((d) => ({
         id: d.id,
         ...(d.data() as Omit<SubOrder, 'id'>),
       })) as SubOrder[];
-      list.sort(
-        (a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime()
-      );
       setShopSubOrders(list);
     });
 
     const qLed = query(
       collection(db, 'shopLedger'),
       where('shopId', '==', initialShop.id),
-      limit(100)
+      orderBy('createdAt', 'desc'),
+      limit(50)
     );
     const unsubLed = onSnapshot(qLed, (snap) => {
       const list = snap.docs.map((d) => ({

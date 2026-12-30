@@ -17,6 +17,7 @@ import {
 } from '@/lib/foodStateMachine';
 import { stripUndefinedDeep } from '@/lib/orderStateMachine';
 import { toSafeNumber, toSafePositiveInt } from '@/lib/numberUtils';
+import { dispatchIdempotentNotification } from '@/services/idempotentPushService';
 import {
   FoodCategory,
   FoodImportJob,
@@ -288,6 +289,105 @@ export async function rebuildFoodMeta(onlyRestaurantId?: string): Promise<FoodMe
 }
 
 /**
+ * Admin-First Gated Flow: Approve a `pending_confirmation` food order and dispatch it
+ * exclusively to the customer-selected restaurant with a strict 60s (1-min) acceptance window.
+ */
+export async function adminApproveFoodOrderTx(
+  foodOrderId: string,
+  adminId: string,
+  timeoutSeconds = 60
+): Promise<{ restaurantId: string; restaurantName: string; foodOrderNumber: string }> {
+  const safeTimeout = Math.min(60, Math.max(30, Number(timeoutSeconds) || 60));
+  let restaurantId = '';
+  let restaurantName = '';
+  let foodOrderNumber = foodOrderId;
+  let restaurantToken = '';
+
+  await runTransaction(db, async (tx) => {
+    const ref = doc(db, 'foodOrders', foodOrderId);
+    const snap = await tx.get(ref);
+    if (!snap.exists()) throw new Error('Food order not found.');
+    const order = snap.data() as FoodOrder;
+    if (order.status === 'sent_to_restaurant') {
+      restaurantId = order.restaurantId;
+      restaurantName = order.restaurantName;
+      foodOrderNumber = order.foodOrderNumber;
+      return;
+    }
+    if (order.status !== 'pending_confirmation') {
+      throw new Error(`Order ${order.foodOrderNumber} is already ${order.status}.`);
+    }
+    assertValidFoodOrderTransition(order.status, 'sent_to_restaurant');
+
+    const restSnap = await tx.get(doc(db, 'restaurants', order.restaurantId));
+    if (restSnap.exists()) {
+      const rData = restSnap.data() as any;
+      restaurantToken = String(rData.expoPushToken || rData.fcmToken || '');
+    }
+
+    const now = new Date().toISOString();
+    const deadline = new Date(Date.now() + safeTimeout * 1000).toISOString();
+    tx.update(ref, {
+      status: 'sent_to_restaurant',
+      adminApprovalStatus: 'APPROVED',
+      adminApprovedBy: adminId,
+      adminApprovedAt: now,
+      acceptanceDeadlineAt: deadline,
+      requiresAdminIntervention: false,
+      interventionReason: null,
+      updatedAt: now,
+      timeline: [
+        ...(order.timeline || []),
+        {
+          status: 'sent_to_restaurant',
+          label: `Approved by Gozi Admin & sent to ${order.restaurantName} (${safeTimeout}s to accept)`,
+          actorRole: 'admin',
+          actorId: adminId,
+          timestamp: now,
+        },
+      ],
+    });
+    appendFoodEventTx(
+      tx,
+      order,
+      order.status,
+      'sent_to_restaurant',
+      adminId,
+      'admin',
+      `Approved and dispatched to ${order.restaurantName} (${safeTimeout}s window)`
+    );
+    restaurantId = order.restaurantId;
+    restaurantName = order.restaurantName;
+    foodOrderNumber = order.foodOrderNumber;
+  });
+
+  if (restaurantId && restaurantToken) {
+    void dispatchIdempotentNotification({
+      eventId: `FOOD_ORDER_SENT_${foodOrderId}_${restaurantId}`,
+      orderId: foodOrderId,
+      orderNumber: foodOrderNumber,
+      recipientId: restaurantId,
+      recipientRole: 'SHOP',
+      type: 'NEW_FOOD_ORDER',
+      token: restaurantToken,
+      title: `New Food Order — ${foodOrderNumber}`,
+      body: `Tap to accept within ${safeTimeout} seconds!`,
+      channelId: 'gozi_shop_orders_alarm_v3',
+      sound: 'order_alarm.wav',
+      priority: 'high',
+      data: {
+        foodOrderId,
+        orderNumber: foodOrderNumber,
+        restaurantId,
+        type: 'NEW_FOOD_ORDER',
+      },
+    });
+  }
+
+  return { restaurantId, restaurantName, foodOrderNumber };
+}
+
+/**
  * Restaurant Partner: Accept an exclusive food order.
  * Atomic & idempotent — double-taps never duplicate transitions.
  */
@@ -363,27 +463,40 @@ export async function rejectFoodOrderTx(
 /**
  * Sweep unanswered food orders past `acceptanceDeadlineAt` strictly into admin intervention queue.
  */
-export async function sweepExpiredFoodOrders(): Promise<number> {
-  const q = query(
-    collection(db, 'foodOrders'),
-    where('status', '==', 'sent_to_restaurant')
-  );
-  const snap = await getDocs(q);
+export async function sweepExpiredFoodOrders(candidateOrderIds?: string[]): Promise<number> {
   const nowMs = Date.now();
+  let targetIds: string[] = [];
+
+  if (Array.isArray(candidateOrderIds)) {
+    if (candidateOrderIds.length === 0) return 0;
+    targetIds = Array.from(new Set(candidateOrderIds.filter(Boolean)));
+  } else {
+    const q = query(
+      collection(db, 'foodOrders'),
+      where('status', '==', 'sent_to_restaurant')
+    );
+    const snap = await getDocs(q);
+    for (const d of snap.docs) {
+      const order = d.data() as FoodOrder;
+      const deadlineMs = order.acceptanceDeadlineAt ? Date.parse(order.acceptanceDeadlineAt) : NaN;
+      if (Number.isFinite(deadlineMs) && nowMs > deadlineMs) {
+        targetIds.push(d.id);
+      }
+    }
+  }
+
   let intervened = 0;
 
-  for (const d of snap.docs) {
-    const order = d.data() as FoodOrder;
-    const deadlineMs = order.acceptanceDeadlineAt ? Date.parse(order.acceptanceDeadlineAt) : NaN;
-    if (!Number.isFinite(deadlineMs) || nowMs <= deadlineMs) continue;
-
+  for (const id of targetIds) {
     try {
       await runTransaction(db, async (tx) => {
-        const ref = doc(db, 'foodOrders', d.id);
+        const ref = doc(db, 'foodOrders', id);
         const curSnap = await tx.get(ref);
         if (!curSnap.exists()) return;
         const cur = curSnap.data() as FoodOrder;
         if (cur.status !== 'sent_to_restaurant') return;
+        const deadlineMs = cur.acceptanceDeadlineAt ? Date.parse(cur.acceptanceDeadlineAt) : NaN;
+        if (!Number.isFinite(deadlineMs) || Date.now() <= deadlineMs) return;
         const now = new Date().toISOString();
         tx.update(ref, {
           status: 'awaiting_admin_intervention',
@@ -394,13 +507,13 @@ export async function sweepExpiredFoodOrders(): Promise<number> {
             ...(cur.timeline || []),
             {
               status: 'awaiting_admin_intervention',
-              label: 'Restaurant did not respond in time — admin action required',
+              label: 'Restaurant did not accept within 1 minute — Admin action required',
               actorRole: 'system',
               timestamp: now,
             },
           ],
         });
-        appendFoodEventTx(tx, cur, cur.status, 'awaiting_admin_intervention', 'system', 'system', 'Acceptance window expired');
+        appendFoodEventTx(tx, cur, cur.status, 'awaiting_admin_intervention', 'system', 'system', '60s acceptance window expired');
       });
       intervened++;
     } catch {
@@ -446,16 +559,26 @@ export async function updateFoodPrepStatusTx(
 export async function adminRetrySameRestaurantTx(
   foodOrderId: string,
   adminId: string,
-  extraTimeoutSeconds = 180
+  extraTimeoutSeconds = 60
 ): Promise<void> {
+  const safeTimeout = Math.min(60, Math.max(30, Number(extraTimeoutSeconds) || 60));
+  let restaurantId = '';
+  let foodOrderNumber = foodOrderId;
+  let restaurantToken = '';
+
   await runTransaction(db, async (tx) => {
     const ref = doc(db, 'foodOrders', foodOrderId);
     const snap = await tx.get(ref);
     if (!snap.exists()) throw new Error('Food order not found.');
     const order = snap.data() as FoodOrder;
     assertValidFoodOrderTransition(order.status, 'sent_to_restaurant');
+    const restSnap = await tx.get(doc(db, 'restaurants', order.restaurantId));
+    if (restSnap.exists()) {
+      const rData = restSnap.data() as any;
+      restaurantToken = String(rData.expoPushToken || rData.fcmToken || '');
+    }
     const now = new Date().toISOString();
-    const deadline = new Date(Date.now() + extraTimeoutSeconds * 1000).toISOString();
+    const deadline = new Date(Date.now() + safeTimeout * 1000).toISOString();
     tx.update(ref, {
       status: 'sent_to_restaurant',
       acceptanceDeadlineAt: deadline,
@@ -466,7 +589,7 @@ export async function adminRetrySameRestaurantTx(
         ...(order.timeline || []),
         {
           status: 'sent_to_restaurant',
-          label: `Admin re-sent order to ${order.restaurantName}`,
+          label: `Admin re-sent order to ${order.restaurantName} (${safeTimeout}s to accept)`,
           actorRole: 'admin',
           actorId: adminId,
           timestamp: now,
@@ -474,7 +597,32 @@ export async function adminRetrySameRestaurantTx(
       ],
     });
     appendFoodEventTx(tx, order, order.status, 'sent_to_restaurant', adminId, 'admin', 'Retried same restaurant');
+    restaurantId = order.restaurantId;
+    foodOrderNumber = order.foodOrderNumber;
   });
+
+  if (restaurantId && restaurantToken) {
+    void dispatchIdempotentNotification({
+      eventId: `FOOD_ORDER_RETRY_${foodOrderId}_${Date.now()}`,
+      orderId: foodOrderId,
+      orderNumber: foodOrderNumber,
+      recipientId: restaurantId,
+      recipientRole: 'SHOP',
+      type: 'NEW_FOOD_ORDER',
+      token: restaurantToken,
+      title: `Reminder: Food Order ${foodOrderNumber}`,
+      body: `Please accept within ${safeTimeout} seconds!`,
+      channelId: 'gozi_shop_orders_alarm_v3',
+      sound: 'order_alarm.wav',
+      priority: 'high',
+      data: {
+        foodOrderId,
+        orderNumber: foodOrderNumber,
+        restaurantId,
+        type: 'NEW_FOOD_ORDER',
+      },
+    });
+  }
 }
 
 export async function adminCancelFoodOrderTx(
@@ -534,12 +682,21 @@ export async function adminAssignRiderToFoodOrderTx(
   riderEstimatedEarning: number,
   adminId: string
 ): Promise<void> {
+  let foodOrderNumber = foodOrderId;
+  let restaurantName = 'Restaurant';
+  let riderToken = '';
+
   await runTransaction(db, async (tx) => {
     const ref = doc(db, 'foodOrders', foodOrderId);
     const snap = await tx.get(ref);
     if (!snap.exists()) throw new Error('Food order not found.');
     const order = snap.data() as FoodOrder;
     assertValidFoodOrderTransition(order.status, 'rider_assigned');
+    const riderSnap = await tx.get(doc(db, 'riders', riderId));
+    if (riderSnap.exists()) {
+      const rData = riderSnap.data() as any;
+      riderToken = String(rData.expoPushToken || rData.fcmToken || '');
+    }
     const now = new Date().toISOString();
     tx.update(ref, {
       status: 'rider_assigned',
@@ -560,7 +717,31 @@ export async function adminAssignRiderToFoodOrderTx(
       ],
     });
     appendFoodEventTx(tx, order, order.status, 'rider_assigned', adminId, 'admin', `Assigned ${riderName}`);
+    foodOrderNumber = order.foodOrderNumber;
+    restaurantName = order.restaurantName;
   });
+
+  if (riderId && riderToken) {
+    void dispatchIdempotentNotification({
+      eventId: `FOOD_RIDER_${foodOrderId}_${riderId}`,
+      orderId: foodOrderId,
+      orderNumber: foodOrderNumber,
+      recipientId: riderId,
+      recipientRole: 'RIDER',
+      type: 'RIDER_FOOD_ASSIGNED',
+      token: riderToken,
+      title: `New Food Pickup: ${foodOrderNumber}`,
+      body: `Pick up from ${restaurantName}. Open Gozi Rider.`,
+      channelId: 'gozi_rider_orders_alarm_v3',
+      sound: 'order_alarm.wav',
+      priority: 'high',
+      data: {
+        foodOrderId,
+        orderNumber: foodOrderNumber,
+        type: 'RIDER_FOOD_ASSIGNED',
+      },
+    });
+  }
 }
 
 export async function completeFoodDeliveryTx(
@@ -757,7 +938,7 @@ export async function publishFoodImport(
         minOrderRs: Number(r.minOrderRs) || 0,
         deliveryFeeRs: Number(r.deliveryFeeRs) || 20,
         commissionPercent: Number(r.commissionPercent) || 15,
-        acceptanceTimeoutSeconds: Number(r.acceptanceTimeoutSeconds) || 180,
+        acceptanceTimeoutSeconds: Number(r.acceptanceTimeoutSeconds) || 60,
         verifiedRating: typeof r.verifiedRating === 'number' ? r.verifiedRating : null,
         ratingCount: typeof r.ratingCount === 'number' ? r.ratingCount : null,
         ratingSource: r.ratingSource || '',

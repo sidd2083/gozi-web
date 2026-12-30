@@ -144,9 +144,11 @@ test('CartScreen idempotency signature includes variant id', () => {
 // 6. Verify Shop App wires single 6-digit OTP component and Rider App adds limit(10)
 test('Shop App uses OtpSixDigitInput and Consumer/Rider queries are bounded', () => {
   const shopApp = fs.readFileSync(path.join(SCRATCH_ROOT, 'gozi-shop-app/App.tsx'), 'utf8');
-  assert.match(shopApp, /OtpSixDigitInput/);
+  const shopCard = fs.readFileSync(path.join(SCRATCH_ROOT, 'gozi-shop-app/src/components/ShopOrderCard.tsx'), 'utf8');
+  assert.match(shopCard, /OtpSixDigitInput/);
+  assert.match(shopApp, /ShopOrderCard/);
   assert.match(shopApp, /fcmToken:/);
-  assert.match(shopApp, /dedupeByParentOrder/);
+  assert.match(shopApp, /bestByParent/);
   const riderApp = fs.readFileSync(
     path.join(SCRATCH_ROOT, 'gozi-rider-app/App.tsx'),
     'utf8'

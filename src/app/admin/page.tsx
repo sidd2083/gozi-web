@@ -43,9 +43,11 @@ import { PromoCodesModule } from '@/components/admin/PromoCodesModule';
 import { PerfMonitorModule } from '@/components/admin/PerfMonitorModule';
 import { setPerfApp, recordRead } from '@/lib/perfMonitor';
 import { LoadingBarProvider, useGlobalLoading } from '@/lib/loadingBar';
-import { setAudioMuted, isAudioMuted, unlockAudio } from '@/lib/soundAlert';
+import { setAudioMuted, isAudioMuted, unlockAudio, playFiveSecondBuzzAlert } from '@/lib/soundAlert';
 import { Rider } from '@/types';
-import { collection, onSnapshot, doc } from 'firebase/firestore';
+import { FoodOrder } from '@/types/food';
+import { sweepExpiredFoodOrders } from '@/services/foodService';
+import { collection, onSnapshot, doc, query, where, limit } from 'firebase/firestore';
 import { db } from '@/lib/firebase';
 import { seedDefaultGoziCatalog } from '@/services/catalogSeeder';
 
@@ -99,9 +101,16 @@ const AdminDashboard: React.FC = () => {
 
   // Global counts
   const [activeOrdersCount, setActiveOrdersCount] = useState(0);
+  const [foodPendingApprovalCount, setFoodPendingApprovalCount] = useState(0);
+  const [foodInterventionCount, setFoodInterventionCount] = useState(0);
+  const [foodJumpTarget, setFoodJumpTarget] = useState<'pending_approval' | 'intervention' | null>(null);
   const [onlineRidersCount, setOnlineRidersCount] = useState(0);
   const [riders, setRiders] = useState<Rider[]>([]);
   const [storeOpen, setStoreOpen] = useState(true);
+  const seenFoodAlertIdsRef = React.useRef<Set<string>>(new Set());
+  const foodInitDoneRef = React.useRef(false);
+  const sentFoodOrdersRef = React.useRef<Array<{ id: string; deadlineMs: number }>>([]);
+  const foodActionTotal = foodPendingApprovalCount + foodInterventionCount;
 
   // 1. Subscribe to Riders (single shared stream reused by LiveOrders, Food, Finance, Settlement, Riders!)
   useEffect(() => {
@@ -113,6 +122,74 @@ const AdminDashboard: React.FC = () => {
       setOnlineRidersCount(list.filter((r) => r.status === 'online' && r.isActive).length);
     });
     return () => unsub();
+  }, []);
+
+  // 1b. Bounded global Food Orders watcher (pending admin approval, waiting on restaurant, needs intervention)
+  useEffect(() => {
+    const qFood = query(
+      collection(db, 'foodOrders'),
+      where('status', 'in', ['pending_confirmation', 'sent_to_restaurant', 'awaiting_admin_intervention']),
+      limit(30)
+    );
+    const unsub = onSnapshot(
+      qFood,
+      (snap) => {
+        recordRead('admin:foodOrdersActive', snap.size);
+        let pendingCount = 0;
+        let interventionCount = 0;
+        const sentList: Array<{ id: string; deadlineMs: number }> = [];
+        let shouldBuzz = false;
+
+        snap.docs.forEach((d) => {
+          const f = d.data() as FoodOrder;
+          if (f.status === 'pending_confirmation') {
+            pendingCount++;
+            const alertKey = `pending:${d.id}`;
+            if (!seenFoodAlertIdsRef.current.has(alertKey)) {
+              seenFoodAlertIdsRef.current.add(alertKey);
+              if (foodInitDoneRef.current) shouldBuzz = true;
+            }
+          } else if (f.status === 'awaiting_admin_intervention' || f.requiresAdminIntervention) {
+            interventionCount++;
+            const alertKey = `intervention:${d.id}`;
+            if (!seenFoodAlertIdsRef.current.has(alertKey)) {
+              seenFoodAlertIdsRef.current.add(alertKey);
+              if (foodInitDoneRef.current) shouldBuzz = true;
+            }
+          } else if (f.status === 'sent_to_restaurant') {
+            const ms = f.acceptanceDeadlineAt ? Date.parse(f.acceptanceDeadlineAt) : NaN;
+            if (Number.isFinite(ms)) sentList.push({ id: d.id, deadlineMs: ms });
+          }
+        });
+
+        sentFoodOrdersRef.current = sentList;
+        setFoodPendingApprovalCount(pendingCount);
+        setFoodInterventionCount(interventionCount);
+        foodInitDoneRef.current = true;
+        if (shouldBuzz) {
+          playFiveSecondBuzzAlert();
+        }
+      },
+      (err) => {
+        console.warn('Global foodOrders watcher error:', err);
+      }
+    );
+
+    // Zero-idle-read 1-minute restaurant acceptance timeout sweeper
+    const timer = setInterval(() => {
+      const now = Date.now();
+      const expiredIds = sentFoodOrdersRef.current
+        .filter((item) => now > item.deadlineMs)
+        .map((item) => item.id);
+      if (expiredIds.length > 0) {
+        void sweepExpiredFoodOrders(expiredIds);
+      }
+    }, 10000);
+
+    return () => {
+      unsub();
+      clearInterval(timer);
+    };
   }, []);
 
   // 2. Subscribe to store settings
@@ -225,6 +302,17 @@ const AdminDashboard: React.FC = () => {
                     {activeOrdersCount}
                   </span>
                 )}
+                {tab.id === 'food' && foodActionTotal > 0 && (
+                  <span
+                    className={`ml-auto px-2 py-0.5 text-[10px] font-black rounded-full ${
+                      activeTab === 'food'
+                        ? 'bg-white text-orange-700'
+                        : 'bg-red-600 text-white animate-pulse'
+                    }`}
+                  >
+                    {foodActionTotal}
+                  </span>
+                )}
               </button>
             ))}
           </div>
@@ -308,6 +396,11 @@ const AdminDashboard: React.FC = () => {
                 {activeOrdersCount}
               </span>
             )}
+            {foodActionTotal > 0 && (
+              <span className="px-1.5 py-0.2 bg-red-600 text-white rounded-full text-[10px] font-black animate-pulse">
+                {foodActionTotal}F
+              </span>
+            )}
           </div>
           <button
             onClick={handleToggleMute}
@@ -319,6 +412,32 @@ const AdminDashboard: React.FC = () => {
 
         {/* Dynamic Page Component with Error Boundaries */}
         <div className="flex-1 p-4 sm:p-6 lg:p-8 max-w-7xl w-full mx-auto">
+          {foodActionTotal > 0 && activeTab !== 'food' && (
+            <div className="mb-4 px-4 py-3 rounded-2xl bg-orange-50 border border-orange-300 flex flex-wrap items-center justify-between gap-3 shadow-xs">
+              <div className="flex items-center gap-2.5 text-xs font-bold text-orange-950">
+                <UtensilsCrossed size={16} className="text-orange-600 shrink-0" />
+                <span>
+                  {foodPendingApprovalCount > 0
+                    ? `${foodPendingApprovalCount} food order(s) waiting for Admin approval`
+                    : ''}
+                  {foodPendingApprovalCount > 0 && foodInterventionCount > 0 ? ' · ' : ''}
+                  {foodInterventionCount > 0
+                    ? `${foodInterventionCount} food order(s) need Admin Action (restaurant missed 1-min window or rejected)`
+                    : ''}
+                </span>
+              </div>
+              <button
+                onClick={() => {
+                  setFoodJumpTarget(foodPendingApprovalCount > 0 ? 'pending_approval' : 'intervention');
+                  setActiveTab('food');
+                }}
+                className="px-3.5 py-1.5 rounded-xl bg-orange-600 hover:bg-orange-700 text-white text-xs font-black transition shrink-0"
+              >
+                Review Food Orders
+              </button>
+            </div>
+          )}
+
           {activeTab === 'orders' && (
             <AdminErrorBoundary moduleName="Live Orders">
               <LiveOrdersModule
@@ -356,7 +475,12 @@ const AdminDashboard: React.FC = () => {
 
           {activeTab === 'food' && (
             <AdminErrorBoundary moduleName="Food Management">
-              <FoodManagementModule riders={riders} />
+              <FoodManagementModule
+                riders={riders}
+                initialSubTab={foodJumpTarget ? 'orders' : undefined}
+                initialOrderFilter={foodJumpTarget || undefined}
+                onJumpConsumed={() => setFoodJumpTarget(null)}
+              />
             </AdminErrorBoundary>
           )}
 

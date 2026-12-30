@@ -460,15 +460,49 @@ export const LiveOrdersModule: React.FC<LiveOrdersModuleProps> = ({
     };
   }, []);
 
-  // Automatic 1-minute cascade sweep for both Partner Shops & Riders every 15s
+  // Zero-idle-read 1-minute cascade sweep for Partner Shops & Riders every 10s
+  // Only hits Firestore when an order/sub-order actually needs timeout evaluation!
+  const ordersRefForSweep = useRef<Order[]>([]);
+  const subOrdersRefForSweep = useRef<Record<string, SubOrder[]>>({});
   useEffect(() => {
+    ordersRefForSweep.current = orders;
+  }, [orders]);
+  useEffect(() => {
+    subOrdersRefForSweep.current = subOrdersByParent;
+  }, [subOrdersByParent]);
+
+  useEffect(() => {
+    let lastShopAvailabilitySweepMs = 0;
     const runSweep = () => {
-      void Promise.allSettled([
-        processPendingSubOrderTimeoutsAndClosures(actorEmail),
-        sweepExpiredRiderAssignments(),
-      ]);
+      const nowMs = Date.now();
+      const allSubs = Object.values(subOrdersRefForSweep.current).flat();
+      const pendingSubs = allSubs.filter((s) => s.status === 'PENDING_ACCEPTANCE');
+      const hasExpiredSub = pendingSubs.some(
+        (s) => s.acceptanceDeadlineAt && Date.parse(s.acceptanceDeadlineAt) <= nowMs
+      );
+      const needsShopAvailabilityCheck =
+        pendingSubs.length > 0 && nowMs - lastShopAvailabilitySweepMs >= 60_000;
+
+      const tasks: Array<Promise<unknown>> = [];
+      if (hasExpiredSub || needsShopAvailabilityCheck) {
+        lastShopAvailabilitySweepMs = nowMs;
+        tasks.push(processPendingSubOrderTimeoutsAndClosures(actorEmail));
+      }
+
+      const hasRiderWaitingOrder = ordersRefForSweep.current.some((o) =>
+        ['rider_assigned', 'handover', 'queued_for_rider', 'waiting_for_rider'].includes(
+          String(o.status || '').toLowerCase()
+        )
+      );
+      if (hasRiderWaitingOrder) {
+        tasks.push(sweepExpiredRiderAssignments());
+      }
+
+      if (tasks.length > 0) {
+        void Promise.allSettled(tasks);
+      }
     };
-    const timer = setInterval(runSweep, 15000);
+    const timer = setInterval(runSweep, 10000);
     return () => clearInterval(timer);
   }, [actorEmail]);
 

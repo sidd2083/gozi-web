@@ -43,6 +43,7 @@ import {
 import { db } from '@/lib/firebase';
 import { recordRead, trackedQuery } from '@/lib/perfMonitor';
 import {
+  adminApproveFoodOrderTx,
   adminAssignRiderToFoodOrderTx,
   adminCancelFoodOrderTx,
   adminRetrySameRestaurantTx,
@@ -97,10 +98,18 @@ const SUB_TABS: Array<{ id: FoodSubTab; label: string; icon: React.ReactNode }> 
 
 interface FoodManagementModuleProps {
   riders: Rider[];
+  initialSubTab?: FoodSubTab;
+  initialOrderFilter?: 'all' | 'pending_approval' | 'waiting' | 'active' | 'intervention' | 'done';
+  onJumpConsumed?: () => void;
 }
 
-export const FoodManagementModule: React.FC<FoodManagementModuleProps> = ({ riders }) => {
-  const [subTab, setSubTab] = useState<FoodSubTab>('overview');
+export const FoodManagementModule: React.FC<FoodManagementModuleProps> = ({
+  riders,
+  initialSubTab,
+  initialOrderFilter,
+  onJumpConsumed,
+}) => {
+  const [subTab, setSubTab] = useState<FoodSubTab>(initialSubTab || 'overview');
   const [restaurants, setRestaurants] = useState<Restaurant[]>([]);
   const [categories, setCategories] = useState<FoodCategory[]>([]);
   const [items, setItems] = useState<FoodItem[]>([]);
@@ -116,7 +125,10 @@ export const FoodManagementModule: React.FC<FoodManagementModuleProps> = ({ ride
   const [toast, setToast] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
 
   // Filters & modals
-  const [orderFilter, setOrderFilter] = useState<'all' | 'waiting' | 'active' | 'intervention' | 'done'>('all');
+  const [orderFilter, setOrderFilter] = useState<
+    'all' | 'pending_approval' | 'waiting' | 'active' | 'intervention' | 'done'
+  >(initialOrderFilter || 'all');
+  const [clockMs, setClockMs] = useState<number>(() => Date.now());
   const [selectedRestId, setSelectedRestId] = useState<string>('');
   const [restSearch, setRestSearch] = useState('');
   const [menuSearch, setMenuSearch] = useState('');
@@ -152,12 +164,25 @@ export const FoodManagementModule: React.FC<FoodManagementModuleProps> = ({ ride
     items: Partial<FoodItem>[];
   } | null>(null);
   // Settings state
-  const [defaultTimeoutSec, setDefaultTimeoutSec] = useState('180');
+  const [defaultTimeoutSec, setDefaultTimeoutSec] = useState('60');
   const [defaultCommissionPct, setDefaultCommissionPct] = useState('15');
   // Settle modal
   const [settleRest, setSettleRest] = useState<Restaurant | null>(null);
   const [settleAmt, setSettleAmt] = useState('');
   const [settleNote, setSettleNote] = useState('');
+
+  useEffect(() => {
+    if (initialSubTab) setSubTab(initialSubTab);
+    if (initialOrderFilter) setOrderFilter(initialOrderFilter);
+    if (initialSubTab || initialOrderFilter) onJumpConsumed?.();
+  }, [initialSubTab, initialOrderFilter, onJumpConsumed]);
+
+  useEffect(() => {
+    const hasSent = orders.some((o) => o.status === 'sent_to_restaurant');
+    if (!hasSent) return;
+    const id = setInterval(() => setClockMs(Date.now()), 1000);
+    return () => clearInterval(id);
+  }, [orders]);
 
   const showToast = (kind: 'ok' | 'err', text: string) => {
     setToast({ kind, text });
@@ -256,6 +281,7 @@ export const FoodManagementModule: React.FC<FoodManagementModuleProps> = ({ ride
 
   const kpis = useMemo(() => {
     const openCount = restaurants.filter((r) => r.isActive && r.isOpen).length;
+    const pendingApprovalCount = orders.filter((o) => o.status === 'pending_confirmation').length;
     const interventionCount = orders.filter(
       (o) => o.status === 'awaiting_admin_intervention' || o.requiresAdminIntervention
     ).length;
@@ -282,6 +308,7 @@ export const FoodManagementModule: React.FC<FoodManagementModuleProps> = ({ ride
     const pendingPayable = restaurants.reduce((acc, r) => acc + (Number(r.pendingPayout) || 0), 0);
     return {
       openCount,
+      pendingApprovalCount,
       interventionCount,
       activeOrdersCount,
       grossDelivered,
@@ -304,7 +331,8 @@ export const FoodManagementModule: React.FC<FoodManagementModuleProps> = ({ ride
 
   const filteredOrders = useMemo(() => {
     return orders.filter((o) => {
-      if (orderFilter === 'waiting') return o.status === 'sent_to_restaurant' || o.status === 'pending_confirmation';
+      if (orderFilter === 'pending_approval') return o.status === 'pending_confirmation';
+      if (orderFilter === 'waiting') return o.status === 'sent_to_restaurant';
       if (orderFilter === 'active') return ['accepted', 'preparing', 'ready_for_pickup', 'rider_assigned', 'picked_up', 'on_the_way'].includes(o.status);
       if (orderFilter === 'intervention') return o.status === 'awaiting_admin_intervention' || o.requiresAdminIntervention;
       if (orderFilter === 'done') return ['delivered', 'cancelled', 'refunded', 'refund_pending'].includes(o.status);
@@ -727,7 +755,7 @@ export const FoodManagementModule: React.FC<FoodManagementModuleProps> = ({ ride
                   deliveryFeeRs: 20,
                   minOrderRs: 0,
                   commissionPercent: Number(defaultCommissionPct) || 15,
-                  acceptanceTimeoutSeconds: Number(defaultTimeoutSec) || 180,
+                  acceptanceTimeoutSeconds: Number(defaultTimeoutSec) || 60,
                 })
               }
               className="px-3.5 py-2 rounded-xl bg-orange-500 text-white text-xs font-bold flex items-center gap-1.5"
@@ -1139,9 +1167,10 @@ export const FoodManagementModule: React.FC<FoodManagementModuleProps> = ({ ride
             {(
               [
                 ['all', 'All Orders'],
-                ['waiting', 'Waiting Acceptance'],
+                ['pending_approval', `Pending Approval (${kpis.pendingApprovalCount})`],
+                ['waiting', 'Waiting Restaurant (60s)'],
                 ['active', 'Preparing / Active'],
-                ['intervention', `Needs Intervention (${kpis.interventionCount})`],
+                ['intervention', `Admin Action Needed (${kpis.interventionCount})`],
                 ['done', 'Completed / Cancelled'],
               ] as const
             ).map(([k, label]) => (
@@ -1151,7 +1180,11 @@ export const FoodManagementModule: React.FC<FoodManagementModuleProps> = ({ ride
                 className={`px-3 py-1.5 rounded-xl text-xs font-bold border ${
                   orderFilter === k
                     ? 'bg-gray-900 text-white border-gray-900'
-                    : 'bg-white text-gray-600 border-gray-200'
+                    : k === 'pending_approval' && kpis.pendingApprovalCount > 0
+                      ? 'bg-amber-50 text-amber-800 border-amber-300'
+                      : k === 'intervention' && kpis.interventionCount > 0
+                        ? 'bg-red-50 text-red-700 border-red-300'
+                        : 'bg-white text-gray-600 border-gray-200'
                 }`}
               >
                 {label}
@@ -1161,12 +1194,22 @@ export const FoodManagementModule: React.FC<FoodManagementModuleProps> = ({ ride
 
           <div className="space-y-3">
             {filteredOrders.map((o) => {
+              const isPendingAdmin = o.status === 'pending_confirmation';
               const needsAction = o.status === 'awaiting_admin_intervention' || o.requiresAdminIntervention;
+              const deadlineMs = o.acceptanceDeadlineAt ? Date.parse(o.acceptanceDeadlineAt) : NaN;
+              const secLeft =
+                o.status === 'sent_to_restaurant' && Number.isFinite(deadlineMs)
+                  ? Math.max(0, Math.ceil((deadlineMs - clockMs) / 1000))
+                  : null;
               return (
                 <div
                   key={o.id}
                   className={`bg-white p-4 rounded-2xl border shadow-sm space-y-3 ${
-                    needsAction ? 'border-red-300 bg-red-50/30' : 'border-gray-200'
+                    needsAction
+                      ? 'border-red-300 bg-red-50/30'
+                      : isPendingAdmin
+                        ? 'border-amber-300 bg-amber-50/30'
+                        : 'border-gray-200'
                   }`}
                 >
                   <div className="flex flex-wrap items-start justify-between gap-2">
@@ -1185,9 +1228,22 @@ export const FoodManagementModule: React.FC<FoodManagementModuleProps> = ({ ride
                       </div>
                     </div>
                     <div className="text-right">
-                      <span className="px-2.5 py-1 rounded-full text-[11px] font-bold bg-gray-100 text-gray-800">
-                        {getFoodStatusLabel(o.status)}
+                      <span
+                        className={`px-2.5 py-1 rounded-full text-[11px] font-bold ${
+                          isPendingAdmin
+                            ? 'bg-amber-100 text-amber-900'
+                            : needsAction
+                              ? 'bg-red-100 text-red-800'
+                              : 'bg-gray-100 text-gray-800'
+                        }`}
+                      >
+                        {isPendingAdmin ? 'Awaiting Admin Approval' : getFoodStatusLabel(o.status)}
                       </span>
+                      {secLeft !== null && (
+                        <div className={`text-[11px] font-black mt-1 ${secLeft <= 15 ? 'text-red-600' : 'text-orange-600'}`}>
+                          {secLeft > 0 ? `${secLeft}s left for restaurant` : 'Escalating to Admin...'}
+                        </div>
+                      )}
                       <div className="text-xs font-black text-gray-900 mt-1">Rs. {o.bill?.grandTotal}</div>
                     </div>
                   </div>
@@ -1219,15 +1275,34 @@ export const FoodManagementModule: React.FC<FoodManagementModuleProps> = ({ ride
                   </div>
 
                   <div className="flex flex-wrap gap-2 items-center">
+                    {isPendingAdmin && (
+                      <button
+                        onClick={async () => {
+                          try {
+                            await adminApproveFoodOrderTx(o.id, 'admin', Number(defaultTimeoutSec) || 60);
+                            showToast('ok', `Approved & sent ${o.foodOrderNumber} to ${o.restaurantName} (60s window).`);
+                          } catch (e: any) {
+                            showToast('err', e?.message || 'Could not approve food order.');
+                          }
+                        }}
+                        className="px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black"
+                      >
+                        Approve &amp; Send to Restaurant (60s)
+                      </button>
+                    )}
                     {needsAction && (
                       <button
                         onClick={async () => {
-                          await adminRetrySameRestaurantTx(o.id, 'admin');
-                          showToast('ok', `Re-sent ${o.foodOrderNumber} to ${o.restaurantName}.`);
+                          try {
+                            await adminRetrySameRestaurantTx(o.id, 'admin', 60);
+                            showToast('ok', `Re-sent ${o.foodOrderNumber} to ${o.restaurantName} (60s window).`);
+                          } catch (e: any) {
+                            showToast('err', e?.message || 'Retry failed.');
+                          }
                         }}
                         className="px-3 py-1.5 rounded-lg bg-emerald-600 text-white text-xs font-bold"
                       >
-                        Retry Same Restaurant
+                        Retry Same Restaurant (60s)
                       </button>
                     )}
                     {o.status === 'accepted' && (

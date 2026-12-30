@@ -44,8 +44,10 @@ import {
 } from '@/lib/orderStateMachine';
 import {
   calculateAlgorithmicRiderPayout,
+  computePlannedRouteDistanceKm,
   DEFAULT_RIDER_OPS_CONFIG,
   isNightShiftTime,
+  isRiderInSoftCooldown,
 } from '@/services/riderOpsService';
 import {
   AppConfig,
@@ -78,6 +80,22 @@ function todayKey(): string {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(
     d.getDate()
   ).padStart(2, '0')}`;
+}
+
+/**
+ * Fetches only the specific master product docs needed for an order (N reads instead of scanning all 546 products!).
+ */
+async function fetchProductDocsByIds(productIds: string[]): Promise<Map<string, Product>> {
+  const uniqueIds = Array.from(new Set(productIds.filter((id) => typeof id === 'string' && id.trim())));
+  const map = new Map<string, Product>();
+  if (uniqueIds.length === 0) return map;
+  const snaps = await Promise.all(uniqueIds.map((pid) => getDoc(doc(db, 'products', pid))));
+  for (const snap of snaps) {
+    if (snap.exists()) {
+      map.set(snap.id, { id: snap.id, ...(snap.data() as Omit<Product, 'id'>) } as Product);
+    }
+  }
+  return map;
 }
 
 export function writeAuditLogTx(
@@ -607,15 +625,14 @@ export async function rejectSubOrderTx(
     throw new Error('A rejection reason is required.');
   }
 
-  const [shopsSnap, productsSnap] = await Promise.all([
+  // Read only the rejecting sub-order's products (N reads instead of all 546 products!)
+  const preSubSnap = await getDoc(doc(db, 'subOrders', subOrderId));
+  const preSubItems = preSubSnap.exists() ? ((preSubSnap.data() as SubOrder).items || []) : [];
+  const [shopsSnap, masterMap] = await Promise.all([
     getDocs(collection(db, 'shops')),
-    getDocs(collection(db, 'products')),
+    fetchProductDocsByIds(preSubItems.map((i) => i.productId)),
   ]);
   const allShopIds = shopsSnap.docs.map((d) => d.id);
-  const masterMap = new Map<string, Product>();
-  productsSnap.docs.forEach((d) => {
-    masterMap.set(d.id, { id: d.id, ...(d.data() as Omit<Product, 'id'>) } as Product);
-  });
 
   let reassignedName: string | undefined;
   let fallbackShopToken = '';
@@ -1212,11 +1229,9 @@ export async function adminReassignSubOrderToShopTx(params: {
   allowManualOverride?: boolean;
 }): Promise<void> {
   const trimmedReason = params.reason.trim() || 'Manual Admin Reassignment';
-  const productsSnap = await getDocs(collection(db, 'products'));
-  const masterMap = new Map<string, Product>();
-  productsSnap.docs.forEach((d) =>
-    masterMap.set(d.id, { id: d.id, ...(d.data() as Omit<Product, 'id'>) } as Product)
-  );
+  const preSubSnap = await getDoc(doc(db, 'subOrders', params.subOrderId));
+  const preSubItems = preSubSnap.exists() ? ((preSubSnap.data() as SubOrder).items || []) : [];
+  const masterMap = await fetchProductDocsByIds(preSubItems.map((i) => i.productId));
 
   let parentIdForSync = '';
   let targetShopToken = '';
@@ -1321,7 +1336,8 @@ export async function adminReassignSubOrderToShopTx(params: {
       sub.status === 'ACCEPTED' ||
       sub.status === 'PREPARING' ||
       sub.status === 'PACKED' ||
-      sub.status === 'ASSIGNED_TO_RIDER'
+      sub.status === 'ASSIGNED_TO_RIDER' ||
+      sub.status === 'AWAITING_ADMIN_CONTACT'
     ) {
       tx.update(subRef, {
         status: 'CANCELLED',
@@ -1350,7 +1366,7 @@ export async function adminReassignSubOrderToShopTx(params: {
       status: 'PENDING_ACCEPTANCE',
       stockReserved: true,
       stockCommitted: false,
-      acceptanceDeadlineAt: new Date(Date.now() + 120 * 1000).toISOString(),
+      acceptanceDeadlineAt: new Date(Date.now() + 60 * 1000).toISOString(),
       reassignmentHistory: [
         ...(sub.reassignmentHistory || []),
         {
@@ -1538,11 +1554,15 @@ export async function adminManualAssignWholeOrderToShopTx(params: {
   actorEmail: string;
 }): Promise<{ shopName: string; subOrderNumber: string }> {
   const cleanReason = params.reason.trim() || 'Last-choice manual shop assignment by Admin';
-  const productsSnap = await getDocs(collection(db, 'products'));
-  const masterMap = new Map<string, Product>();
-  productsSnap.docs.forEach((d) =>
-    masterMap.set(d.id, { id: d.id, ...(d.data() as Omit<Product, 'id'>) } as Product)
-  );
+  const [preOrderSnap, existingSubsSnap, existingAssignSnap] = await Promise.all([
+    getDoc(doc(db, 'orders', params.orderId)),
+    getDocs(query(collection(db, 'subOrders'), where('parentOrderId', '==', params.orderId))),
+    getDocs(query(collection(db, 'riderAssignments'), where('orderId', '==', params.orderId))),
+  ]);
+  const preOrderItems = preOrderSnap.exists() ? ((preOrderSnap.data() as Order).items || []) : [];
+  const masterMap = await fetchProductDocsByIds(preOrderItems.map((i) => i.productId));
+  const oldSubIds = existingSubsSnap.docs.map((d) => d.id);
+  const oldAssignIds = existingAssignSnap.docs.map((d) => d.id);
 
   let targetShopToken = '';
   let assignedShopName = '';
@@ -1554,10 +1574,12 @@ export async function adminManualAssignWholeOrderToShopTx(params: {
     const otpRef = doc(db, 'orderOtps', params.orderId);
     const targetShopRef = doc(db, 'shops', params.targetShopId);
 
-    const [orderSnap, otpSnap, shopSnap] = await Promise.all([
+    const [orderSnap, otpSnap, shopSnap, oldSubSnaps, oldAssignSnaps] = await Promise.all([
       tx.get(orderRef),
       tx.get(otpRef),
       tx.get(targetShopRef),
+      Promise.all(oldSubIds.map((id) => tx.get(doc(db, 'subOrders', id)))),
+      Promise.all(oldAssignIds.map((id) => tx.get(doc(db, 'riderAssignments', id)))),
     ]);
     if (!orderSnap.exists()) throw new Error('Order not found.');
     if (!shopSnap.exists()) throw new Error('Target shop not found.');
@@ -1569,7 +1591,90 @@ export async function adminManualAssignWholeOrderToShopTx(params: {
       throw new Error(`Order is already ${order.status}.`);
     }
 
+    // Read any older shop docs so we can safely release reserved stock before cancelling superseded sub-orders
+    const oldShopIdsToRelease = Array.from(
+      new Set(
+        oldSubSnaps
+          .filter((s) => s.exists())
+          .map((s) => s.data() as SubOrder)
+          .filter(
+            (s) =>
+              s.stockReserved &&
+              s.shopId !== params.targetShopId &&
+              !['DELIVERED', 'CANCELLED', 'REJECTED', 'FAILED', 'TIMED_OUT'].includes(s.status)
+          )
+          .map((s) => s.shopId)
+      )
+    );
+    const oldShopSnaps = await Promise.all(
+      oldShopIdsToRelease.map((sid) => tx.get(doc(db, 'shops', sid)))
+    );
+    const prevRiderRef = order.riderId ? doc(db, 'riders', order.riderId) : null;
+    const prevRiderSnap = prevRiderRef ? await tx.get(prevRiderRef) : null;
+
     const now = new Date().toISOString();
+
+    // Release reserved stock on superseded older shops
+    const oldShopDataMap = new Map<string, Shop>();
+    for (const sSnap of oldShopSnaps) {
+      if (sSnap.exists()) oldShopDataMap.set(sSnap.id, { ...(sSnap.data() as Shop) });
+    }
+    for (const osSnap of oldSubSnaps) {
+      if (!osSnap.exists()) continue;
+      const os = osSnap.data() as SubOrder;
+      if (['DELIVERED', 'CANCELLED', 'REJECTED', 'FAILED', 'TIMED_OUT'].includes(os.status)) continue;
+      if (os.stockReserved && oldShopDataMap.has(os.shopId)) {
+        const sObj = oldShopDataMap.get(os.shopId)!;
+        const ns = { ...(sObj.shopStock || {}) };
+        for (const it of os.items || []) {
+          if (ns[it.productId]) {
+            ns[it.productId] = {
+              ...ns[it.productId],
+              reservedCount: Math.max(
+                0,
+                toSafePositiveInt(ns[it.productId].reservedCount, 0) - toSafePositiveInt(it.qty, 1)
+              ),
+              updatedAt: now,
+            };
+          }
+        }
+        sObj.shopStock = ns;
+      }
+      // Atomically cancel superseded sub-orders so Shop App NEVER shows duplicate OTP boxes!
+      tx.update(osSnap.ref, {
+        status: 'CANCELLED',
+        failureReason: `Superseded by Admin manual assignment to ${shop.name}`,
+        stockReserved: false,
+        cancelledAt: now,
+        updatedAt: now,
+      });
+    }
+    for (const [sid, sObj] of oldShopDataMap.entries()) {
+      tx.update(doc(db, 'shops', sid), { shopStock: sObj.shopStock || {}, updatedAt: now });
+    }
+    for (const oaSnap of oldAssignSnaps) {
+      if (!oaSnap.exists()) continue;
+      const oa = oaSnap.data() as RiderAssignment;
+      if (!['DELIVERED', 'CANCELLED', 'FAILED', 'MISSED', 'REASSIGNED', 'REASSIGNED_BUSY'].includes(oa.status)) {
+        tx.update(oaSnap.ref, {
+          status: 'CANCELLED',
+          failedReason: `Superseded by Admin manual shop assignment`,
+          updatedAt: now,
+        });
+      }
+    }
+    if (prevRiderRef && prevRiderSnap && prevRiderSnap.exists()) {
+      const pr = prevRiderSnap.data() as Rider;
+      if (pr.currentOrderId === params.orderId) {
+        tx.update(prevRiderRef, {
+          status: 'online',
+          currentOrderId: null,
+          currentAssignmentId: null,
+          updatedAt: now,
+        });
+      }
+    }
+
     const otpData = otpSnap.exists() ? (otpSnap.data() as any) : {};
     const parentPickupOtp =
       String(otpData.pickupOtp || order.parentPickupOtp || '').trim() ||
@@ -1620,7 +1725,7 @@ export async function adminManualAssignWholeOrderToShopTx(params: {
     const subRef = doc(collection(db, 'subOrders'));
     const retryIdx = (order.subOrderIds?.length || 0) + 1;
     const subNumber = `${order.orderNumber || order.id}-M${retryIdx}`;
-    const deadline = new Date(Date.now() + 120 * 1000).toISOString();
+    const deadline = new Date(Date.now() + 60 * 1000).toISOString();
 
     const subDoc: SubOrder = stripUndefinedDeep({
       id: subRef.id,
@@ -2112,15 +2217,10 @@ export async function adminApproveAndRouteOrderTx(
   orderId: string,
   actorEmail: string
 ): Promise<{ shopNames: string[]; subOrderCount: number }> {
-  const [shopsSnap, productsSnap] = await Promise.all([
-    getDocs(collection(db, 'shops')),
-    getDocs(collection(db, 'products')),
-  ]);
+  // Only fetch shops + ordered product IDs (live tx.get below reads exact ordered items) -> saves 540+ reads!
+  const shopsSnap = await getDocs(collection(db, 'shops'));
   const allShopIds = shopsSnap.docs.map((d) => d.id);
   const masterMap = new Map<string, Product>();
-  productsSnap.docs.forEach((d) => {
-    masterMap.set(d.id, { id: d.id, ...(d.data() as Omit<Product, 'id'>) } as Product);
-  });
 
   let assignedShopNames: string[] = [];
   let createdSubCount = 0;
@@ -2550,10 +2650,12 @@ export async function assignRiderToClusterOrderTx(
   manualRiderId?: string,
   actorEmail = 'admin'
 ): Promise<{ riderName: string }> {
-  const [ridersSnap, subsSnap] = await Promise.all([
+  const [ridersSnap, subsSnap, priorAssignSnap] = await Promise.all([
     getDocs(collection(db, 'riders')),
     getDocs(query(collection(db, 'subOrders'), where('parentOrderId', '==', parentOrderId))),
+    getDocs(query(collection(db, 'riderAssignments'), where('orderId', '==', parentOrderId))),
   ]);
+  const priorAssignIds = priorAssignSnap.docs.map((d) => d.id);
 
   const candidateRiderIds = manualRiderId
     ? [manualRiderId]
@@ -2600,9 +2702,10 @@ export async function assignRiderToClusterOrderTx(
       throw new Error(`Cannot assign rider to ${parent.status} order.`);
     }
 
-    const subSnaps = await Promise.all(
-      subIds.map((sid) => tx.get(doc(db, 'subOrders', sid)))
-    );
+    const [subSnaps, priorAssignSnaps] = await Promise.all([
+      Promise.all(subIds.map((sid) => tx.get(doc(db, 'subOrders', sid)))),
+      Promise.all(priorAssignIds.map((aid) => tx.get(doc(db, 'riderAssignments', aid)))),
+    ]);
     const activeSubs = subSnaps
       .filter((s) => s.exists())
       .map((s) => ({ id: s.id, ...(s.data() as Omit<SubOrder, 'id'>) } as SubOrder))
@@ -2632,15 +2735,34 @@ export async function assignRiderToClusterOrderTx(
       parent.pickupStops?.[0]?.lng ?? activeSubs[0]?.shopLng ?? parent.deliveryAddress?.lng,
       85.0331
     );
+    const dropLat = toSafeNumber(parent.deliveryAddress?.lat, 27.4287);
+    const dropLng = toSafeNumber(parent.deliveryAddress?.lng, 85.0331);
+    const plannedRouteKm = computePlannedRouteDistanceKm(
+      activeSubs.map((s) => ({ lat: toSafeNumber(s.shopLat, anchorLat), lng: toSafeNumber(s.shopLng, anchorLng) })),
+      dropLat,
+      dropLng
+    );
+    const nowDate = new Date();
 
     const availableRiders = riderSnaps
       .filter((r) => r.exists())
       .map((r) => ({ id: r.id, ...(r.data() as Omit<Rider, 'id'>) } as Rider))
-      .filter((r) => r.isActive === true && (!r.currentOrderId || r.currentOrderId === parentOrderId))
+      .filter((r) => {
+        if (r.isActive !== true) return false;
+        if (r.currentOrderId && r.currentOrderId !== parentOrderId) return false;
+        if (!manualRiderId && (r.vehicleType || 'BIKE') === 'CYCLE') {
+          return plannedRouteKm <= toSafeNumber(r.maxDeliveryDistanceKm, 2.0);
+        }
+        return true;
+      })
       .sort((a, b) => {
         const dA = calculateDistanceKm(anchorLat, anchorLng, a.lat ?? 27.4212, a.lng ?? 85.0427);
         const dB = calculateDistanceKm(anchorLat, anchorLng, b.lat ?? 27.4212, b.lng ?? 85.0427);
-        return dA - dB;
+        const coolA = isRiderInSoftCooldown(a, 5, nowDate) ? 50 : 0;
+        const coolB = isRiderInSoftCooldown(b, 5, nowDate) ? 50 : 0;
+        const fairA = toSafeNumber(a.todayDeliveries, 0) * 0.4;
+        const fairB = toSafeNumber(b.todayDeliveries, 0) * 0.4;
+        return dA + coolA + fairA - (dB + coolB + fairB);
       });
 
     const chosen = availableRiders[0];
@@ -2648,40 +2770,41 @@ export async function assignRiderToClusterOrderTx(
       throw new Error('Selected rider is no longer available.');
     }
 
-    const now = new Date().toISOString();
+    const now = nowDate.toISOString();
     assignedRiderId = chosen.id;
     assignedRiderName = chosen.name;
     assignedRiderToken = (chosen as any).expoPushToken || chosen.fcmToken || '';
     assignedOrderNum = parent.orderNumber || parentOrderId;
     assignedFirstShop = activeSubs[0]?.shopName || 'Gozi Partner Shop';
 
-    // Free previously assigned rider if reassigning
-    if (parent.riderId && parent.riderId !== chosen.id) {
-      const prevRiderRef = doc(db, 'riders', parent.riderId);
-      const prevRiderSnap = await tx.get(prevRiderRef);
-      if (prevRiderSnap.exists()) {
-        const prevRider = prevRiderSnap.data() as Rider;
-        if (prevRider.currentAssignmentId) {
-          tx.update(doc(db, 'riderAssignments', prevRider.currentAssignmentId), {
-            status: 'REASSIGNED',
-            updatedAt: now,
-          });
-        }
-        tx.update(prevRiderRef, {
-          status: 'online',
-          currentOrderId: null,
-          currentAssignmentId: null,
+    // Read previous rider BEFORE any writes (Firestore tx rule: all reads before writes)
+    const prevRiderRef =
+      parent.riderId && parent.riderId !== chosen.id ? doc(db, 'riders', parent.riderId) : null;
+    const prevRiderSnap = prevRiderRef ? await tx.get(prevRiderRef) : null;
+
+    // Sweep ALL prior non-terminal riderAssignments for this order so duplicates never accumulate
+    for (const oaSnap of priorAssignSnaps) {
+      if (!oaSnap.exists()) continue;
+      const oa = oaSnap.data() as RiderAssignment;
+      if (!['DELIVERED', 'CANCELLED', 'FAILED', 'MISSED', 'REASSIGNED', 'REASSIGNED_BUSY'].includes(oa.status)) {
+        tx.update(oaSnap.ref, {
+          status: 'REASSIGNED',
           updatedAt: now,
         });
       }
     }
 
-    const dropLat = toSafeNumber(parent.deliveryAddress?.lat, 27.4287);
-    const dropLng = toSafeNumber(parent.deliveryAddress?.lng, 85.0331);
-    const distKm = Math.max(
-      0.5,
-      Number(calculateDistanceKm(anchorLat, anchorLng, dropLat, dropLng).toFixed(2))
-    );
+    // Free previously assigned rider if reassigning
+    if (prevRiderRef && prevRiderSnap && prevRiderSnap.exists()) {
+      tx.update(prevRiderRef, {
+        status: 'online',
+        currentOrderId: null,
+        currentAssignmentId: null,
+        updatedAt: now,
+      });
+    }
+
+    const distKm = Math.max(0.5, plannedRouteKm);
     const nightShift = isNightShiftTime(new Date(), riderCfg);
     const payout = calculateAlgorithmicRiderPayout({
       rider: chosen,
@@ -3005,16 +3128,15 @@ export async function approveOrderAndDiscoverShopsTx(
   orderId: string,
   actorEmail: string
 ): Promise<{ shopCount: number }> {
-  const [shopsSnap, productsSnap] = await Promise.all([
+  // Read only shops + ordered product IDs (saves 540+ Firestore reads per approved order!)
+  const [shopsSnap, preOrderSnap] = await Promise.all([
     getDocs(collection(db, 'shops')),
-    getDocs(collection(db, 'products')),
+    getDoc(doc(db, 'orders', orderId)),
   ]);
+  const preItems = preOrderSnap.exists() ? ((preOrderSnap.data() as Order).items || []) : [];
+  const masterProducts = await fetchProductDocsByIds(preItems.map((i) => i.productId));
 
   const allShops = shopsSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Shop, 'id'>) } as Shop));
-  const masterProducts = new Map<string, Product>();
-  for (const d of productsSnap.docs) {
-    masterProducts.set(d.id, { id: d.id, ...(d.data() as Omit<Product, 'id'>) } as Product);
-  }
 
   let shopCount = 0;
   let assignedShopTargets: Array<{

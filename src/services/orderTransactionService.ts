@@ -207,21 +207,24 @@ export async function assignRiderTx(
   let pushOrderNum = orderId;
   let customerUserId = '';
 
-  const subsSnap = await getDocs(
-    query(collection(db, 'subOrders'), where('parentOrderId', '==', orderId))
-  );
+  const [subsSnap, priorAssignSnap] = await Promise.all([
+    getDocs(query(collection(db, 'subOrders'), where('parentOrderId', '==', orderId))),
+    getDocs(query(collection(db, 'riderAssignments'), where('orderId', '==', orderId))),
+  ]);
   const subIds = subsSnap.docs.map((d) => d.id);
+  const priorAssignIds = priorAssignSnap.docs.map((d) => d.id);
 
   await runTransaction(db, async (tx) => {
     const orderRef = doc(db, 'orders', orderId);
     const riderRef = doc(db, 'riders', riderId);
     const otpRef = doc(db, 'orderOtps', orderId);
 
-    const [orderSnap, riderSnap, otpSnap, ...subSnaps] = await Promise.all([
+    const [orderSnap, riderSnap, otpSnap, priorAssignSnaps, subSnaps] = await Promise.all([
       tx.get(orderRef),
       tx.get(riderRef),
       tx.get(otpRef),
-      ...subIds.map((sid) => tx.get(doc(db, 'subOrders', sid))),
+      Promise.all(priorAssignIds.map((aid) => tx.get(doc(db, 'riderAssignments', aid)))),
+      Promise.all(subIds.map((sid) => tx.get(doc(db, 'subOrders', sid)))),
     ]);
     if (!orderSnap.exists()) throw new Error('Order not found');
     if (!riderSnap.exists()) throw new Error('Rider not found');
@@ -237,16 +240,26 @@ export async function assignRiderTx(
     }
 
     const nowIso = new Date().toISOString();
-    if (order.riderId && order.riderId !== riderId) {
-      const prevRiderRef = doc(db, 'riders', order.riderId);
-      const prevRiderSnap = await tx.get(prevRiderRef);
-      if (prevRiderSnap.exists()) {
-        tx.update(prevRiderRef, {
-          status: 'online',
-          currentOrderId: null,
-          updatedAt: nowIso,
-        });
+    const prevRiderRef =
+      order.riderId && order.riderId !== riderId ? doc(db, 'riders', order.riderId) : null;
+    const prevRiderSnap = prevRiderRef ? await tx.get(prevRiderRef) : null;
+
+    // Sweep ALL prior non-terminal riderAssignments so stale copies never show duplicate OTPs
+    for (const oaSnap of priorAssignSnaps) {
+      if (!oaSnap.exists()) continue;
+      const oa = oaSnap.data() as RiderAssignment;
+      if (!['DELIVERED', 'CANCELLED', 'FAILED', 'MISSED', 'REASSIGNED', 'REASSIGNED_BUSY'].includes(oa.status)) {
+        tx.update(oaSnap.ref, { status: 'REASSIGNED', updatedAt: nowIso });
       }
+    }
+
+    if (prevRiderRef && prevRiderSnap && prevRiderSnap.exists()) {
+      tx.update(prevRiderRef, {
+        status: 'online',
+        currentOrderId: null,
+        currentAssignmentId: null,
+        updatedAt: nowIso,
+      });
     }
 
     const nextTimeline = [
@@ -311,6 +324,7 @@ export async function assignRiderTx(
       status: 'ASSIGNED',
       attemptNumber: 1,
       assignedAt: nowIso,
+      acknowledgementDeadlineAt: new Date(Date.now() + 60 * 1000).toISOString(),
       createdAt: nowIso,
       updatedAt: nowIso,
     });

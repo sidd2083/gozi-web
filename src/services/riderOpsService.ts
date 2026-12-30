@@ -70,7 +70,7 @@ export const DEFAULT_RIDER_OPS_CONFIG: RiderOpsConfig = {
   nightShiftEndTime: '00:00',
   payoutNightMinRs: 30,
   payoutNightMaxRs: 60,
-  assignmentAckTimeoutSeconds: 120,
+  assignmentAckTimeoutSeconds: 60,
   missedAssignmentPenaltyRs: 50,
   slotCancellationWindowMinutes: 60,
   zones: ['Hetauda Central', 'Hetauda Main Road', 'Chaughada', 'Hatiya', 'Basamadi', 'TCN Road'],
@@ -627,15 +627,17 @@ export async function assignRiderWithEligibilityTx(params: {
   const today = todayDateString();
   const excludeSet = new Set(params.excludeRiderIds || []);
 
-  const [ridersSnap, bookingsSnap, otSnap, subsSnap] = await Promise.all([
+  const [ridersSnap, bookingsSnap, otSnap, subsSnap, priorAssignSnap] = await Promise.all([
     getDocs(collection(db, 'riders')),
     getDocs(query(collection(db, 'riderSlotBookings'), where('date', '==', today))),
     getDocs(query(collection(db, 'riderOvertimeRequests'), where('date', '==', today))),
     getDocs(query(collection(db, 'subOrders'), where('parentOrderId', '==', params.orderId))),
+    getDocs(query(collection(db, 'riderAssignments'), where('orderId', '==', params.orderId))),
   ]);
 
   const bookings = bookingsSnap.docs.map((d) => d.data() as RiderSlotBooking);
   const overtime = otSnap.docs.map((d) => d.data() as RiderOvertimeRequest);
+  const priorAssignIds = priorAssignSnap.docs.map((d) => d.id);
 
   const candidates = ridersSnap.docs
     .map((d) => ({ id: d.id, ...(d.data() as Omit<Rider, 'id'>) }))
@@ -655,10 +657,11 @@ export async function assignRiderWithEligibilityTx(params: {
   const assignResult = await runTransaction(db, async (tx) => {
     const orderRef = doc(db, 'orders', params.orderId);
     const otpRef = doc(db, 'orderOtps', params.orderId);
-    const [orderSnap, otpSnap, ...subSnaps] = await Promise.all([
+    const [orderSnap, otpSnap, priorAssignSnaps, subSnaps] = await Promise.all([
       tx.get(orderRef),
       tx.get(otpRef),
-      ...subIds.map((sid) => tx.get(doc(db, 'subOrders', sid))),
+      Promise.all(priorAssignIds.map((aid) => tx.get(doc(db, 'riderAssignments', aid)))),
+      Promise.all(subIds.map((sid) => tx.get(doc(db, 'subOrders', sid)))),
     ]);
     if (!orderSnap.exists()) return { assigned: false };
     const order = { id: orderSnap.id, ...(orderSnap.data() as Omit<Order, 'id'>) };
@@ -793,6 +796,15 @@ export async function assignRiderWithEligibilityTx(params: {
       createdAt: nowIso,
       updatedAt: nowIso,
     };
+
+    // Sweep any stale non-terminal assignments before creating the new assignment doc
+    for (const oaSnap of priorAssignSnaps) {
+      if (!oaSnap.exists()) continue;
+      const oa = oaSnap.data() as RiderAssignment;
+      if (!['DELIVERED', 'CANCELLED', 'FAILED', 'MISSED', 'REASSIGNED', 'REASSIGNED_BUSY'].includes(oa.status)) {
+        tx.update(oaSnap.ref, { status: 'REASSIGNED', updatedAt: nowIso });
+      }
+    }
 
     tx.set(assignmentRef, assignment);
     tx.set(

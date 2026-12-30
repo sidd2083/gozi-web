@@ -232,7 +232,10 @@ export interface FoodOrder {
   paymentMethod: 'COD';
   paymentStatus: 'pending' | 'collected' | 'refund_pending' | 'refunded';
   status: FoodOrderStatus;
-  acceptanceDeadlineAt: string;
+  adminApprovalStatus?: 'PENDING' | 'APPROVED' | 'REJECTED';
+  adminApprovedBy?: string | null;
+  adminApprovedAt?: string | null;
+  acceptanceDeadlineAt: string | null;
   requiresAdminIntervention: boolean;
   interventionReason?: string | null;
   rejectReason?: string | null;

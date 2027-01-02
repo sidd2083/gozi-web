@@ -47,6 +47,7 @@ import {
   adminAssignRiderToFoodOrderTx,
   adminCancelFoodOrderTx,
   adminRetrySameRestaurantTx,
+  autoAssignNearestRiderToFoodOrderTx,
   publishFoodImport,
   rebuildFoodMeta,
   settleRestaurantPayoutTx,
@@ -170,6 +171,16 @@ export const FoodManagementModule: React.FC<FoodManagementModuleProps> = ({
   const [settleRest, setSettleRest] = useState<Restaurant | null>(null);
   const [settleAmt, setSettleAmt] = useState('');
   const [settleNote, setSettleNote] = useState('');
+  // Quick Location Pin modal (2-click location saving for any of the 41 restaurants)
+  const [pinRest, setPinRest] = useState<{
+    id: string;
+    name: string;
+    lat: number;
+    lng: number;
+    hasLocation: boolean;
+    address: string;
+  } | null>(null);
+  const [savingPin, setSavingPin] = useState(false);
 
   useEffect(() => {
     if (initialSubTab) setSubTab(initialSubTab);
@@ -873,6 +884,8 @@ export const FoodManagementModule: React.FC<FoodManagementModuleProps> = ({
                 <ShopMapPicker
                   latitude={Number(editingRest.lat) || 27.4287}
                   longitude={Number(editingRest.lng) || 85.0331}
+                  hasLocation={Boolean(editingRest.lat && editingRest.lng)}
+                  label="Restaurant Pin"
                   onChange={(lat, lng, resolvedAddr) => {
                     setEditingRest((prev) =>
                       prev
@@ -880,7 +893,7 @@ export const FoodManagementModule: React.FC<FoodManagementModuleProps> = ({
                             ...prev,
                             lat,
                             lng,
-                            ...(resolvedAddr && !prev.address ? { address: resolvedAddr } : {}),
+                            ...(resolvedAddr ? { address: resolvedAddr } : {}),
                           }
                         : prev
                     );
@@ -1031,6 +1044,97 @@ export const FoodManagementModule: React.FC<FoodManagementModuleProps> = ({
             </div>
           )}
 
+          {pinRest && (
+            <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4">
+              <div className="bg-white rounded-2xl max-w-2xl w-full p-5 shadow-2xl space-y-4 max-h-[92vh] overflow-y-auto">
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <div className="text-sm font-black text-gray-900 flex items-center gap-1.5">
+                      <MapPin size={15} className="text-orange-500" /> Pin Location — {pinRest.name}
+                    </div>
+                    <p className="text-[11px] text-gray-500">
+                      Paste any Google Maps link (short or full), search area, use GPS, or click the map.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setPinRest(null)}
+                    className="px-2.5 py-1 rounded-lg bg-gray-100 text-xs font-bold text-gray-600"
+                  >
+                    Close ×
+                  </button>
+                </div>
+
+                <ShopMapPicker
+                  latitude={pinRest.lat}
+                  longitude={pinRest.lng}
+                  hasLocation={pinRest.hasLocation}
+                  label={pinRest.name}
+                  onChange={(lat, lng, resolvedAddr) =>
+                    setPinRest((prev) =>
+                      prev
+                        ? {
+                            ...prev,
+                            lat,
+                            lng,
+                            hasLocation: true,
+                            ...(resolvedAddr ? { address: resolvedAddr } : {}),
+                          }
+                        : prev
+                    )
+                  }
+                />
+
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
+                  <input
+                    value={pinRest.address}
+                    onChange={(e) => setPinRest({ ...pinRest, address: e.target.value })}
+                    placeholder="Street address / landmark"
+                    className="px-3 py-2 rounded-xl border border-gray-200 text-xs md:col-span-2"
+                  />
+                  <div className="px-3 py-2 rounded-xl border border-gray-200 bg-gray-50 text-[11px] font-mono text-gray-700 flex items-center">
+                    {pinRest.lat.toFixed(6)}, {pinRest.lng.toFixed(6)}
+                  </div>
+                </div>
+
+                <div className="flex justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setPinRest(null)}
+                    className="px-3.5 py-2 rounded-xl border border-gray-200 text-xs font-bold"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    disabled={savingPin}
+                    onClick={async () => {
+                      setSavingPin(true);
+                      try {
+                        await updateDoc(doc(db, 'restaurants', pinRest.id), {
+                          lat: pinRest.lat,
+                          lng: pinRest.lng,
+                          address: pinRest.address.trim(),
+                          locationVerifiedByAdmin: true,
+                          updatedAt: new Date().toISOString(),
+                        });
+                        showToast('ok', `Saved exact location for ${pinRest.name}.`);
+                        setPinRest(null);
+                      } catch (e: any) {
+                        showToast('err', e?.message || 'Could not save location.');
+                      } finally {
+                        setSavingPin(false);
+                      }
+                    }}
+                    className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-black"
+                  >
+                    {savingPin ? 'Saving...' : 'Save Exact Location'}
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+
           <div className="bg-white rounded-2xl border border-gray-200 overflow-x-auto">
             <table className="w-full text-left text-xs">
               <thead className="bg-gray-50 border-b border-gray-200 text-gray-500 uppercase text-[10px]">
@@ -1072,15 +1176,28 @@ export const FoodManagementModule: React.FC<FoodManagementModuleProps> = ({
                           <span className="text-gray-400">
                             {r.openingTime && r.closingTime ? `${r.openingTime} - ${r.closingTime}` : 'Hours unavailable'}
                           </span>
-                          <span
-                            className={`px-1.5 py-0.5 rounded font-bold ${
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setPinRest({
+                                id: r.id,
+                                name: r.name,
+                                lat: Number(r.lat) || 27.4287,
+                                lng: Number(r.lng) || 85.0331,
+                                hasLocation: Boolean(r.lat && r.lng),
+                                address: r.address || '',
+                              })
+                            }
+                            className={`px-2 py-0.5 rounded font-bold cursor-pointer hover:opacity-80 ${
                               r.lat && r.lng
-                                ? 'bg-emerald-50 text-emerald-700'
-                                : 'bg-amber-50 text-amber-700'
+                                ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                                : 'bg-amber-100 text-amber-800 border border-amber-300'
                             }`}
                           >
-                            {r.lat && r.lng ? `Pin ${Number(r.lat).toFixed(4)}, ${Number(r.lng).toFixed(4)}` : 'Set Pin'}
-                          </span>
+                            {r.lat && r.lng
+                              ? `Pin ${Number(r.lat).toFixed(4)}, ${Number(r.lng).toFixed(4)}`
+                              : 'Set Pin'}
+                          </button>
                           <span
                             className={`px-1.5 py-0.5 rounded font-bold ${
                               r.loginId
@@ -1322,25 +1439,44 @@ export const FoodManagementModule: React.FC<FoodManagementModuleProps> = ({
                       </button>
                     )}
                     {['ready_for_pickup', 'accepted', 'preparing'].includes(o.status) && !o.riderId && (
-                      <select
-                        defaultValue=""
-                        onChange={async (e) => {
-                          const rId = e.target.value;
-                          if (!rId) return;
-                          const r = riders.find((x) => x.id === rId);
-                          if (!r) return;
-                          await adminAssignRiderToFoodOrderTx(o.id, r.id, r.name, r.phone, 30, 'admin');
-                          showToast('ok', `Assigned ${r.name} to ${o.foodOrderNumber}.`);
-                        }}
-                        className="px-2.5 py-1.5 rounded-lg border border-gray-300 text-xs font-bold bg-white"
-                      >
-                        <option value="">Assign Rider...</option>
-                        {riders.filter((r) => r.isActive).map((r) => (
-                          <option key={r.id} value={r.id}>
-                            {r.name} ({r.status})
-                          </option>
-                        ))}
-                      </select>
+                      <>
+                        <button
+                          onClick={async () => {
+                            try {
+                              const res = await autoAssignNearestRiderToFoodOrderTx(o.id, 'admin');
+                              showToast('ok', `Auto-assigned ${res.riderName} (${res.distanceKm} km, Rs. ${res.earning}) to ${o.foodOrderNumber}.`);
+                            } catch (e: any) {
+                              showToast('err', e?.message || 'No online rider available.');
+                            }
+                          }}
+                          className="px-3 py-1.5 rounded-lg bg-orange-600 hover:bg-orange-700 text-white text-xs font-bold"
+                        >
+                          Auto-Assign Nearest Rider
+                        </button>
+                        <select
+                          defaultValue=""
+                          onChange={async (e) => {
+                            const rId = e.target.value;
+                            if (!rId) return;
+                            const r = riders.find((x) => x.id === rId);
+                            if (!r) return;
+                            try {
+                              await adminAssignRiderToFoodOrderTx(o.id, r.id, r.name, r.phone, 0, 'admin');
+                              showToast('ok', `Assigned ${r.name} to ${o.foodOrderNumber}.`);
+                            } catch (err: any) {
+                              showToast('err', err?.message || 'Could not assign rider.');
+                            }
+                          }}
+                          className="px-2.5 py-1.5 rounded-lg border border-gray-300 text-xs font-bold bg-white"
+                        >
+                          <option value="">Manual Assign Rider...</option>
+                          {riders.filter((r) => r.isActive).map((r) => (
+                            <option key={r.id} value={r.id}>
+                              {r.name} ({r.status}{r.currentOrderId ? ' · busy' : ''})
+                            </option>
+                          ))}
+                        </select>
+                      </>
                     )}
                     {o.riderName && (
                       <span className="text-xs font-bold text-emerald-700 flex items-center gap-1">

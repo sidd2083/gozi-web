@@ -16,7 +16,8 @@ import {
   computeFoodItemUnitPrice,
 } from '@/lib/foodStateMachine';
 import { stripUndefinedDeep } from '@/lib/orderStateMachine';
-import { toSafeNumber, toSafePositiveInt } from '@/lib/numberUtils';
+import { calculateDistanceKm, toSafeNumber, toSafePositiveInt } from '@/lib/numberUtils';
+import { isRiderInSoftCooldown } from '@/services/riderOpsService';
 import { dispatchIdempotentNotification } from '@/services/idempotentPushService';
 import {
   FoodCategory,
@@ -638,6 +639,11 @@ export async function adminCancelFoodOrderTx(
     const order = snap.data() as FoodOrder;
     const target: FoodOrderStatus = markRefundPending ? 'refund_pending' : 'cancelled';
     assertValidFoodOrderTransition(order.status, target);
+
+    // Read assigned rider BEFORE writes so cancelling frees them atomically
+    const riderRef = order.riderId ? doc(db, 'riders', order.riderId) : null;
+    const riderSnap = riderRef ? await tx.get(riderRef) : null;
+
     const now = new Date().toISOString();
     tx.update(ref, {
       status: target,
@@ -645,6 +651,9 @@ export async function adminCancelFoodOrderTx(
       cancelledAt: now,
       requiresAdminIntervention: false,
       adminNotes: reason,
+      riderId: null,
+      riderName: null,
+      riderPhone: null,
       updatedAt: now,
       timeline: [
         ...(order.timeline || []),
@@ -658,6 +667,17 @@ export async function adminCancelFoodOrderTx(
         },
       ],
     });
+    if (riderRef && riderSnap && riderSnap.exists()) {
+      const rData = riderSnap.data() as any;
+      if (rData.currentOrderId === foodOrderId) {
+        tx.update(riderRef, {
+          status: 'online',
+          currentOrderId: null,
+          currentAssignmentId: null,
+          updatedAt: now,
+        });
+      }
+    }
     appendFoodEventTx(tx, order, order.status, target, adminId, 'admin', reason);
     if (order.bill?.promoCode) {
       const redemptionRef = doc(db, 'promoRedemptions', `${foodOrderId}_${order.bill.promoCode}`);
@@ -681,42 +701,89 @@ export async function adminAssignRiderToFoodOrderTx(
   riderPhone: string,
   riderEstimatedEarning: number,
   adminId: string
-): Promise<void> {
+): Promise<{ riderName: string; distanceKm: number; earning: number }> {
   let foodOrderNumber = foodOrderId;
   let restaurantName = 'Restaurant';
   let riderToken = '';
+  let distanceKm = 1.5;
+  let earning = Math.max(20, Math.round(riderEstimatedEarning || 30));
 
   await runTransaction(db, async (tx) => {
     const ref = doc(db, 'foodOrders', foodOrderId);
-    const snap = await tx.get(ref);
+    const riderRef = doc(db, 'riders', riderId);
+    const [snap, riderSnap] = await Promise.all([tx.get(ref), tx.get(riderRef)]);
     if (!snap.exists()) throw new Error('Food order not found.');
+    if (!riderSnap.exists()) throw new Error('Selected rider not found.');
     const order = snap.data() as FoodOrder;
-    assertValidFoodOrderTransition(order.status, 'rider_assigned');
-    const riderSnap = await tx.get(doc(db, 'riders', riderId));
-    if (riderSnap.exists()) {
-      const rData = riderSnap.data() as any;
-      riderToken = String(rData.expoPushToken || rData.fcmToken || '');
+    const rider = riderSnap.data() as any;
+    if (rider.isActive === false) throw new Error('Selected rider is suspended.');
+    if (rider.currentOrderId && rider.currentOrderId !== foodOrderId) {
+      throw new Error(`${rider.name || 'Rider'} is busy on another active delivery.`);
     }
+    assertValidFoodOrderTransition(order.status, 'rider_assigned');
+
+    // Read previous rider before any writes so reassigning frees them cleanly
+    const prevRiderRef =
+      order.riderId && order.riderId !== riderId ? doc(db, 'riders', order.riderId) : null;
+    const prevRiderSnap = prevRiderRef ? await tx.get(prevRiderRef) : null;
+
+    riderToken = String(rider.expoPushToken || rider.fcmToken || '');
+    const restLat = toSafeNumber(order.restaurantLat, 27.4287);
+    const restLng = toSafeNumber(order.restaurantLng, 85.0331);
+    const dropLat = toSafeNumber(order.deliveryAddress?.lat, 27.4287);
+    const dropLng = toSafeNumber(order.deliveryAddress?.lng, 85.0331);
+    distanceKm = Math.max(0.5, Number(calculateDistanceKm(restLat, restLng, dropLat, dropLng).toFixed(2)));
+    earning =
+      riderEstimatedEarning > 0
+        ? Math.round(riderEstimatedEarning)
+        : Math.max(25, Math.min(60, Math.round(20 + distanceKm * 6)));
+
     const now = new Date().toISOString();
+    if (prevRiderRef && prevRiderSnap && prevRiderSnap.exists()) {
+      const pr = prevRiderSnap.data() as any;
+      if (pr.currentOrderId === foodOrderId) {
+        tx.update(prevRiderRef, {
+          status: 'online',
+          currentOrderId: null,
+          currentAssignmentId: null,
+          updatedAt: now,
+        });
+      }
+    }
+
+    // Lock rider atomically so Grocery dispatch won't double-book them while delivering Food!
+    tx.update(riderRef, {
+      status: 'busy',
+      currentOrderId: foodOrderId,
+      currentAssignmentId: null,
+      updatedAt: now,
+    });
+
     tx.update(ref, {
       status: 'rider_assigned',
       riderId,
       riderName,
       riderPhone,
-      riderEstimatedEarning: Math.max(0, Math.round(riderEstimatedEarning)),
+      riderEstimatedEarning: earning,
+      distanceKm,
+      riderAckedAt: null,
+      riderAckDeadlineAt: new Date(Date.now() + 60 * 1000).toISOString(),
+      arrivedAtRestaurantAt: null,
+      requiresAdminIntervention: false,
+      interventionReason: null,
       updatedAt: now,
       timeline: [
         ...(order.timeline || []),
         {
           status: 'rider_assigned',
-          label: `Rider ${riderName} assigned for restaurant pickup`,
+          label: `Delivery partner ${riderName} assigned`,
           actorRole: 'admin',
           actorId: adminId,
           timestamp: now,
         },
       ],
     });
-    appendFoodEventTx(tx, order, order.status, 'rider_assigned', adminId, 'admin', `Assigned ${riderName}`);
+    appendFoodEventTx(tx, order, order.status, 'rider_assigned', adminId, 'admin', `Assigned ${riderName} (${distanceKm} km)`);
     foodOrderNumber = order.foodOrderNumber;
     restaurantName = order.restaurantName;
   });
@@ -730,18 +797,140 @@ export async function adminAssignRiderToFoodOrderTx(
       recipientRole: 'RIDER',
       type: 'RIDER_FOOD_ASSIGNED',
       token: riderToken,
-      title: `New Food Pickup: ${foodOrderNumber}`,
-      body: `Pick up from ${restaurantName}. Open Gozi Rider.`,
+      title: `New Food Delivery: ${foodOrderNumber}`,
+      body: `Pickup at ${restaurantName}. Tap READY in Gozi Rider.`,
       channelId: 'gozi_rider_orders_alarm_v3',
       sound: 'order_alarm.wav',
       priority: 'high',
       data: {
         foodOrderId,
         orderNumber: foodOrderNumber,
+        vertical: 'food',
         type: 'RIDER_FOOD_ASSIGNED',
       },
     });
   }
+
+  return { riderName, distanceKm, earning };
+}
+
+/**
+ * Auto-assigns the best online rider to a Food order using the exact same unified
+ * scoring algorithm as Grocery: distanceToRestaurantKm + softCooldown(50km if <5m) + fairness(0.4km * todayDeliveries),
+ * respecting cycle <= 2.0km route cap.
+ */
+export async function autoAssignNearestRiderToFoodOrderTx(
+  foodOrderId: string,
+  adminId: string
+): Promise<{ riderName: string; distanceKm: number; earning: number }> {
+  const [orderSnap, ridersSnap] = await Promise.all([
+    getDoc(doc(db, 'foodOrders', foodOrderId)),
+    getDocs(collection(db, 'riders')),
+  ]);
+  if (!orderSnap.exists()) throw new Error('Food order not found.');
+  const order = orderSnap.data() as FoodOrder;
+  const restLat = toSafeNumber(order.restaurantLat, 27.4287);
+  const restLng = toSafeNumber(order.restaurantLng, 85.0331);
+  const dropLat = toSafeNumber(order.deliveryAddress?.lat, 27.4287);
+  const dropLng = toSafeNumber(order.deliveryAddress?.lng, 85.0331);
+  const routeKm = Math.max(0.5, Number(calculateDistanceKm(restLat, restLng, dropLat, dropLng).toFixed(2)));
+  const nowDate = new Date();
+
+  const ranked = ridersSnap.docs
+    .map((d) => ({ id: d.id, ...(d.data() as any) }))
+    .filter((r) => {
+      if (r.isActive === false || r.status !== 'online' || r.currentOrderId) return false;
+      if ((r.vehicleType || 'BIKE') === 'CYCLE' && routeKm > toSafeNumber(r.maxDeliveryDistanceKm, 2.0)) {
+        return false;
+      }
+      return true;
+    })
+    .sort((a, b) => {
+      const dA = calculateDistanceKm(restLat, restLng, toSafeNumber(a.lat, 27.4212), toSafeNumber(a.lng, 85.0427));
+      const dB = calculateDistanceKm(restLat, restLng, toSafeNumber(b.lat, 27.4212), toSafeNumber(b.lng, 85.0427));
+      const coolA = isRiderInSoftCooldown(a, 5, nowDate) ? 50 : 0;
+      const coolB = isRiderInSoftCooldown(b, 5, nowDate) ? 50 : 0;
+      const fairA = toSafeNumber(a.todayDeliveries, 0) * 0.4;
+      const fairB = toSafeNumber(b.todayDeliveries, 0) * 0.4;
+      return dA + coolA + fairA - (dB + coolB + fairB);
+    });
+
+  const best = ranked[0];
+  if (!best) {
+    throw new Error('No online eligible riders available right now.');
+  }
+
+  const estEarning = Math.max(25, Math.min(60, Math.round(20 + routeKm * 6)));
+  return adminAssignRiderToFoodOrderTx(
+    foodOrderId,
+    best.id,
+    String(best.name || 'Rider'),
+    String(best.phone || ''),
+    estEarning,
+    adminId
+  );
+}
+
+/**
+ * Sweeps Food orders where an assigned rider did not tap READY within 60 seconds,
+ * releases that rider cleanly, and escalates to Admin Intervention so orders never stall.
+ */
+export async function sweepExpiredFoodRiderAcks(candidateOrderIds: string[]): Promise<number> {
+  if (!Array.isArray(candidateOrderIds) || candidateOrderIds.length === 0) return 0;
+  let released = 0;
+  for (const id of Array.from(new Set(candidateOrderIds.filter(Boolean)))) {
+    try {
+      await runTransaction(db, async (tx) => {
+        const ref = doc(db, 'foodOrders', id);
+        const snap = await tx.get(ref);
+        if (!snap.exists()) return;
+        const fo = snap.data() as any;
+        if (fo.status !== 'rider_assigned' || fo.riderAckedAt || fo.pickupOtpVerified || !fo.riderId) return;
+        const dlMs = fo.riderAckDeadlineAt ? Date.parse(fo.riderAckDeadlineAt) : NaN;
+        if (!Number.isFinite(dlMs) || Date.now() <= dlMs) return;
+
+        const riderRef = doc(db, 'riders', fo.riderId);
+        const riderSnap = await tx.get(riderRef);
+        const now = new Date().toISOString();
+
+        if (riderSnap.exists()) {
+          const r = riderSnap.data() as any;
+          if (r.currentOrderId === id) {
+            tx.update(riderRef, {
+              status: 'online',
+              currentOrderId: null,
+              currentAssignmentId: null,
+              updatedAt: now,
+            });
+          }
+        }
+        tx.update(ref, {
+          status: 'ready_for_pickup',
+          riderId: null,
+          riderName: null,
+          riderPhone: null,
+          riderAckDeadlineAt: null,
+          requiresAdminIntervention: true,
+          interventionReason: 'RIDER_ACCEPTANCE_TIMEOUT',
+          updatedAt: now,
+          timeline: [
+            ...(Array.isArray(fo.timeline) ? fo.timeline : []),
+            {
+              status: 'ready_for_pickup',
+              label: `Rider ${fo.riderName || ''} did not tap READY in 60s — unassigned`,
+              actorRole: 'system',
+              timestamp: now,
+            },
+          ],
+        });
+        appendFoodEventTx(tx, fo, 'rider_assigned', 'ready_for_pickup', 'system', 'system', 'Food rider 60s ack timeout');
+      });
+      released++;
+    } catch {
+      // ignore concurrent updates
+    }
+  }
+  return released;
 }
 
 export async function completeFoodDeliveryTx(

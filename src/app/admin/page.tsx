@@ -46,7 +46,7 @@ import { LoadingBarProvider, useGlobalLoading } from '@/lib/loadingBar';
 import { setAudioMuted, isAudioMuted, unlockAudio, playFiveSecondBuzzAlert } from '@/lib/soundAlert';
 import { Rider } from '@/types';
 import { FoodOrder } from '@/types/food';
-import { sweepExpiredFoodOrders } from '@/services/foodService';
+import { sweepExpiredFoodOrders, sweepExpiredFoodRiderAcks } from '@/services/foodService';
 import { collection, onSnapshot, doc, query, where, limit } from 'firebase/firestore';
 import { db } from '@/lib/firebase';
 import { seedDefaultGoziCatalog } from '@/services/catalogSeeder';
@@ -110,6 +110,7 @@ const AdminDashboard: React.FC = () => {
   const seenFoodAlertIdsRef = React.useRef<Set<string>>(new Set());
   const foodInitDoneRef = React.useRef(false);
   const sentFoodOrdersRef = React.useRef<Array<{ id: string; deadlineMs: number }>>([]);
+  const foodRiderPendingRef = React.useRef<Array<{ id: string; deadlineMs: number }>>([]);
   const foodActionTotal = foodPendingApprovalCount + foodInterventionCount;
 
   // 1. Subscribe to Riders (single shared stream reused by LiveOrders, Food, Finance, Settlement, Riders!)
@@ -128,7 +129,12 @@ const AdminDashboard: React.FC = () => {
   useEffect(() => {
     const qFood = query(
       collection(db, 'foodOrders'),
-      where('status', 'in', ['pending_confirmation', 'sent_to_restaurant', 'awaiting_admin_intervention']),
+      where('status', 'in', [
+        'pending_confirmation',
+        'sent_to_restaurant',
+        'awaiting_admin_intervention',
+        'rider_assigned',
+      ]),
       limit(30)
     );
     const unsub = onSnapshot(
@@ -138,10 +144,11 @@ const AdminDashboard: React.FC = () => {
         let pendingCount = 0;
         let interventionCount = 0;
         const sentList: Array<{ id: string; deadlineMs: number }> = [];
+        const riderAckList: Array<{ id: string; deadlineMs: number }> = [];
         let shouldBuzz = false;
 
         snap.docs.forEach((d) => {
-          const f = d.data() as FoodOrder;
+          const f = d.data() as any;
           if (f.status === 'pending_confirmation') {
             pendingCount++;
             const alertKey = `pending:${d.id}`;
@@ -159,10 +166,14 @@ const AdminDashboard: React.FC = () => {
           } else if (f.status === 'sent_to_restaurant') {
             const ms = f.acceptanceDeadlineAt ? Date.parse(f.acceptanceDeadlineAt) : NaN;
             if (Number.isFinite(ms)) sentList.push({ id: d.id, deadlineMs: ms });
+          } else if (f.status === 'rider_assigned' && !f.riderAckedAt && !f.pickupOtpVerified) {
+            const ms = f.riderAckDeadlineAt ? Date.parse(f.riderAckDeadlineAt) : NaN;
+            if (Number.isFinite(ms)) riderAckList.push({ id: d.id, deadlineMs: ms });
           }
         });
 
         sentFoodOrdersRef.current = sentList;
+        foodRiderPendingRef.current = riderAckList;
         setFoodPendingApprovalCount(pendingCount);
         setFoodInterventionCount(interventionCount);
         foodInitDoneRef.current = true;
@@ -175,7 +186,7 @@ const AdminDashboard: React.FC = () => {
       }
     );
 
-    // Zero-idle-read 1-minute restaurant acceptance timeout sweeper
+    // Zero-idle-read 1-minute acceptance timeout sweepers (both restaurants & assigned food riders)
     const timer = setInterval(() => {
       const now = Date.now();
       const expiredIds = sentFoodOrdersRef.current
@@ -183,6 +194,12 @@ const AdminDashboard: React.FC = () => {
         .map((item) => item.id);
       if (expiredIds.length > 0) {
         void sweepExpiredFoodOrders(expiredIds);
+      }
+      const expiredRiderIds = foodRiderPendingRef.current
+        .filter((item) => now > item.deadlineMs)
+        .map((item) => item.id);
+      if (expiredRiderIds.length > 0) {
+        void sweepExpiredFoodRiderAcks(expiredRiderIds);
       }
     }, 10000);
 

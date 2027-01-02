@@ -94,7 +94,7 @@ test('Admin, Shop, and Rider apps all integrate Food Delivery without replacing 
   assert.match(shopApp, /key: 'food'/);
 
   const riderApp = fs.readFileSync(path.join(SCRATCH_ROOT, 'gozi-rider-app/App.tsx'), 'utf8');
-  assert.match(riderApp, /RiderFoodTasksPanel/);
+  assert.match(riderApp, /mapFoodOrderToAssignment/);
 });
 
 test('Dedicated Gozi Food v3 uses 1-read discovery, 1-read complete menus, lazy chunked search, and Gozi brand system', () => {

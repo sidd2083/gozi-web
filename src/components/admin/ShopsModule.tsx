@@ -769,6 +769,8 @@ export const ShopsModule: React.FC<ShopsModuleProps> = ({
               <ShopMapPicker
                 latitude={latInput}
                 longitude={lngInput}
+                hasLocation={Boolean(latInput && lngInput)}
+                label="Shop Pin"
                 onChange={(lat, lng, resolvedAddress) => {
                   setLatInput(lat);
                   setLngInput(lng);

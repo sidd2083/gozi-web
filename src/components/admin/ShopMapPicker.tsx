@@ -7,15 +7,23 @@ import { toSafeNumber } from '@/lib/numberUtils';
 interface ShopMapPickerProps {
   latitude: number;
   longitude: number;
+  hasLocation?: boolean;
+  label?: string;
   onChange: (lat: number, lng: number, resolvedAddress?: string) => void;
 }
 
 const HETAUDA_PRESETS = [
-  { label: 'School Road, Hetauda-4', lat: 27.4287, lng: 85.0331 },
-  { label: 'Buddha Chowk / Main Road', lat: 27.4252, lng: 85.0322 },
-  { label: 'Gozi Central Hub', lat: 27.421278, lng: 85.042722 },
-  { label: 'Bus Park / Chisapani', lat: 27.4314, lng: 85.0268 },
+  { label: 'School Road', lat: 27.4287, lng: 85.0331 },
+  { label: 'Buddha Chowk', lat: 27.4252, lng: 85.0322 },
+  { label: 'Gozi Hub', lat: 27.421278, lng: 85.042722 },
+  { label: 'Bus Park', lat: 27.4314, lng: 85.0268 },
   { label: 'Huprachaur', lat: 27.4296, lng: 85.0358 },
+  { label: 'TCN Road', lat: 27.4235, lng: 85.0351 },
+  { label: 'Sanopokhara', lat: 27.4335, lng: 85.0315 },
+  { label: 'Kamaldanda', lat: 27.4198, lng: 85.0375 },
+  { label: 'Chaughada', lat: 27.4178, lng: 85.0604 },
+  { label: 'Karra', lat: 27.4148, lng: 85.0398 },
+  { label: 'Basamadi', lat: 27.4465, lng: 84.9942 },
 ];
 
 declare global {
@@ -60,6 +68,8 @@ function parseCoordinatesOrGoogleMapsUrl(raw: string): { lat: number; lng: numbe
 export const ShopMapPicker: React.FC<ShopMapPickerProps> = ({
   latitude,
   longitude,
+  hasLocation = true,
+  label = 'Exact Pin',
   onChange,
 }) => {
   const safeLat = toSafeNumber(latitude, 27.4287);
@@ -85,6 +95,9 @@ export const ShopMapPicker: React.FC<ShopMapPickerProps> = ({
   >([]);
   const [searchingPlace, setSearchingPlace] = useState(false);
   const [resolvingAddress, setResolvingAddress] = useState(false);
+  const [resolvingLink, setResolvingLink] = useState(false);
+  const [gpsStatus, setGpsStatus] = useState<string | null>(null);
+  const searchDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const reverseGeocode = async (lat: number, lng: number): Promise<string | undefined> => {
     try {
@@ -104,8 +117,8 @@ export const ShopMapPicker: React.FC<ShopMapPickerProps> = ({
     return undefined;
   };
 
-  const handleSearchPlace = async () => {
-    const q = placeQuery.trim();
+  const handleSearchPlace = async (overrideQuery?: string) => {
+    const q = (overrideQuery ?? placeQuery).trim();
     if (!q) return;
 
     // Also allow searching coordinates directly inside search bar
@@ -179,18 +192,51 @@ export const ShopMapPicker: React.FC<ShopMapPickerProps> = ({
     }
   };
 
-  const handleApplyPaste = async () => {
-    const parsed = parseCoordinatesOrGoogleMapsUrl(gmapsPaste);
-    if (!parsed) {
-      setPasteNotice('Could not read coordinates. Paste a Google Maps link or "27.4287, 85.0331".');
+  const handleApplyPaste = async (overrideRaw?: string) => {
+    const raw = (overrideRaw ?? gmapsPaste).trim();
+    if (!raw) return;
+
+    const parsed = parseCoordinatesOrGoogleMapsUrl(raw);
+    if (parsed) {
+      const lat = Number(parsed.lat.toFixed(6));
+      const lng = Number(parsed.lng.toFixed(6));
+      setPasteNotice(`Pinned exact coordinates: ${lat}, ${lng}`);
+      const addr = await reverseGeocode(lat, lng);
+      onChange(lat, lng, addr);
+      mapInstanceRef.current?.setView([lat, lng], 19);
       return;
     }
-    const lat = Number(parsed.lat.toFixed(6));
-    const lng = Number(parsed.lng.toFixed(6));
-    setPasteNotice(`Pinned exact coordinates: ${lat}, ${lng}`);
-    const addr = await reverseGeocode(lat, lng);
-    onChange(lat, lng, addr);
-    mapInstanceRef.current?.setView([lat, lng], 19);
+
+    // Resolve short Google Maps links (maps.app.goo.gl / goo.gl/maps) server-side!
+    if (/^https?:\/\/.*(goo\.gl|g\.co|google\.com)/i.test(raw)) {
+      setResolvingLink(true);
+      setPasteNotice('Resolving Google Maps short link...');
+      try {
+        const res = await fetch('/api/resolve-map-link', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ url: raw }),
+        });
+        const data = await res.json();
+        if (data?.ok && Number.isFinite(Number(data.lat)) && Number.isFinite(Number(data.lng))) {
+          const lat = Number(Number(data.lat).toFixed(6));
+          const lng = Number(Number(data.lng).toFixed(6));
+          setPasteNotice(`Pinned from Google Maps: ${lat}, ${lng}`);
+          const addr = await reverseGeocode(lat, lng);
+          onChange(lat, lng, addr);
+          mapInstanceRef.current?.setView([lat, lng], 19);
+        } else {
+          setPasteNotice(data?.error || 'Could not extract coordinates from that link.');
+        }
+      } catch {
+        setPasteNotice('Could not reach link resolver. Open link in browser and copy full URL or lat, lng.');
+      } finally {
+        setResolvingLink(false);
+      }
+      return;
+    }
+
+    setPasteNotice('Paste any Google Maps link (even short maps.app.goo.gl links) or "27.4287, 85.0331".');
   };
 
   // Load Leaflet CSS & JS once and initialize interactive map
@@ -354,28 +400,42 @@ export const ShopMapPicker: React.FC<ShopMapPickerProps> = ({
   }, [layerMode]);
 
   const handleUseCurrentLocation = () => {
-    if (!navigator.geolocation) return;
+    if (!navigator.geolocation) {
+      setGpsStatus('GPS not supported in this browser.');
+      return;
+    }
+    setGpsStatus('Getting your GPS location...');
     navigator.geolocation.getCurrentPosition(
       async (pos) => {
         const lat = Number(pos.coords.latitude.toFixed(6));
         const lng = Number(pos.coords.longitude.toFixed(6));
+        setGpsStatus(`GPS pinned (±${Math.round(pos.coords.accuracy || 0)}m)`);
         const addr = await reverseGeocode(lat, lng);
         onChange(lat, lng, addr);
         mapInstanceRef.current?.setView([lat, lng], 18);
+        setTimeout(() => setGpsStatus(null), 4000);
       },
-      () => {},
-      { enableHighAccuracy: true, timeout: 6000 }
+      (err) => {
+        setGpsStatus(err?.message || 'Allow location permission in your browser to use GPS.');
+      },
+      { enableHighAccuracy: true, timeout: 8000 }
     );
   };
 
   return (
     <div className="space-y-3">
+      {!hasLocation && (
+        <div className="px-3 py-2 rounded-xl bg-amber-50 border border-amber-300 text-xs font-bold text-amber-900">
+          Location not saved yet — paste a Google Maps link, search the area, or click on the map below to pin.
+        </div>
+      )}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-700">
           <MapPin size={15} className="text-[#F26A1B]" />
           <span>
-            Exact Shop Pin: {safeLat.toFixed(6)}, {safeLng.toFixed(6)}
+            {label}: <span className="font-mono font-bold">{safeLat.toFixed(6)}, {safeLng.toFixed(6)}</span>
             {resolvingAddress ? ' (updating address...)' : ''}
+            {gpsStatus ? ` · ${gpsStatus}` : ''}
           </span>
         </div>
         <div className="flex items-center gap-2">
@@ -416,19 +476,28 @@ export const ShopMapPicker: React.FC<ShopMapPickerProps> = ({
               type="text"
               value={gmapsPaste}
               onChange={(e) => {
-                setGmapsPaste(e.target.value);
+                const next = e.target.value;
+                setGmapsPaste(next);
                 setPasteNotice(null);
+                // Auto-apply immediately when a Google Maps link or lat, lng pair is pasted!
+                if (
+                  parseCoordinatesOrGoogleMapsUrl(next) ||
+                  /^https?:\/\/(?:maps\.app\.goo\.gl|goo\.gl\/maps|g\.co\/maps)\/\S+/i.test(next.trim())
+                ) {
+                  void handleApplyPaste(next);
+                }
               }}
-              placeholder="Paste Google Maps URL or exact coordinates (e.g. 27.428712, 85.033145)..."
+              placeholder="Paste ANY Google Maps link (even maps.app.goo.gl) or 27.4287, 85.0331..."
               className="w-full pl-9 pr-3 py-1.5 border border-amber-200 rounded-lg text-xs bg-white"
             />
           </div>
           <button
             type="button"
-            onClick={handleApplyPaste}
-            className="px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold shrink-0"
+            disabled={resolvingLink}
+            onClick={() => void handleApplyPaste()}
+            className="px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 disabled:opacity-50 text-white text-xs font-bold shrink-0"
           >
-            Pin Exact Coords
+            {resolvingLink ? 'Resolving...' : 'Pin Exact'}
           </button>
         </div>
         {pasteNotice && <p className="text-[11px] font-semibold text-amber-900">{pasteNotice}</p>}
@@ -442,20 +511,29 @@ export const ShopMapPicker: React.FC<ShopMapPickerProps> = ({
             <input
               type="text"
               value={placeQuery}
-              onChange={(e) => setPlaceQuery(e.target.value)}
+              onChange={(e) => {
+                const v = e.target.value;
+                setPlaceQuery(v);
+                if (searchDebounceRef.current) clearTimeout(searchDebounceRef.current);
+                if (v.trim().length >= 3 && !parseCoordinatesOrGoogleMapsUrl(v)) {
+                  searchDebounceRef.current = setTimeout(() => {
+                    void handleSearchPlace(v);
+                  }, 420);
+                }
+              }}
               onKeyDown={(e) => {
                 if (e.key === 'Enter') {
                   e.preventDefault();
-                  handleSearchPlace();
+                  void handleSearchPlace();
                 }
               }}
-              placeholder="Search landmark in Hetauda (e.g. School Road, Main Road, Bus Park)..."
+              placeholder="Type landmark in Hetauda (auto-searches: School Road, Main Road, Bus Park)..."
               className="w-full pl-9 pr-3 py-2 border border-gray-200 rounded-xl text-xs bg-white"
             />
           </div>
           <button
             type="button"
-            onClick={handleSearchPlace}
+            onClick={() => void handleSearchPlace()}
             disabled={searchingPlace}
             className="px-3.5 py-2 rounded-xl bg-slate-900 text-white text-xs font-bold shrink-0 hover:bg-slate-800 disabled:opacity-50"
           >
